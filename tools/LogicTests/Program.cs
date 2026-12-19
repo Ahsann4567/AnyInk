@@ -640,6 +640,43 @@ Check(InkPalette.PreviewDotDiameter(0.8) >= 3 &&
           "updater accepts legacy AhsAnnotate.exe asset");
     Check(UpdateService.LegacyAssetName == "AhsAnnotate.exe",
           "legacy asset name pinned for old installs");
+    // Failure kinds stay distinct (v0.7.0): rate limit != no internet.
+    Check(UpdateService.ClassifyHttpStatus(403, "0", null)
+              == UpdateFailureKind.RateLimited,
+          "403 + remaining 0 = rate limited");
+    Check(UpdateService.ClassifyHttpStatus(429, null, "60")
+              == UpdateFailureKind.RateLimited,
+          "429 + Retry-After = rate limited");
+    Check(UpdateService.ClassifyHttpStatus(403, "42", null)
+              == UpdateFailureKind.Blocked,
+          "bare 403 = blocked, not rate limit");
+    Check(UpdateService.ClassifyHttpStatus(503, null, null)
+              == UpdateFailureKind.ServerError,
+          "5xx = server error");
+    Check(!UpdateService.FailureMessage(UpdateFailureKind.RateLimited)
+              .Contains("internet connection"),
+          "rate-limit message never blames internet");
+    // Redirect fallback parsing.
+    Check(UpdateService.ParseTagFromRedirect(
+              "https://github.com/Ahsann4567/AnyInk/releases/tag/v0.7.0")
+              ?.ToString() == "0.7.0",
+          "redirect tag parsed");
+    Check(UpdateService.ParseTagFromRedirect(
+              "https://evil.example/releases/tag/v9.9.9") == null,
+          "foreign redirect rejected");
+    Check(UpdateService.ParseTagFromRedirect(
+              "https://github.com/Ahsann4567/AnyInk/releases") == null,
+          "tagless redirect rejected");
+    var fb = UpdateService.ResultFromTag(new AppVersion(0, 7, 0),
+                                         new AppVersion(0, 6, 9));
+    Check(fb.Status == UpdateCheckStatus.UpdateAvailable &&
+          fb.Info!.AssetSize == 0 &&
+          fb.Info.DownloadUrl.EndsWith("/download/v0.7.0/AnyInk.exe"),
+          "fallback builds standard asset URL, unknown size");
+    Check(UpdateService.ResultFromTag(new AppVersion(0, 6, 9),
+                                      new AppVersion(0, 6, 9)).Status
+              == UpdateCheckStatus.UpToDate,
+          "fallback same version = up to date");
 }
 
 // ----- Trial v2: thickness range, cursor, prediction -----

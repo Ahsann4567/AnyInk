@@ -34,5 +34,6 @@
     <Compile Include="..\..\Services\ProjectFile.cs" Link="ProjectFile.cs" />
     <Compile Include="..\..\Services\ShellLogic.cs" Link="ShellLogic.cs" />
     <Compile Include="..\..\Services\UpdateService.cs" Link="UpdateService.cs" />
+    <Compile Include="..\..\Services\ErrorLog.cs" Link="ErrorLog.cs" />
   </ItemGroup>
 </Project>

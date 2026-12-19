@@ -90,7 +90,7 @@ public partial class MainWindow
                 default:
                     if (AboutUpdateStatus != null)
                         AboutUpdateStatus.Text =
-                            "Could not check for updates (internet?). Update check করা যায়নি।";
+                            UpdateService.FailureMessage(result.Failure);
                     break;
             }
         }
