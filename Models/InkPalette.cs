@@ -4,8 +4,10 @@ namespace AhsAnnotate.Models;
 /// Pure ink-settings logic (no WPF): the five front colours, their
 /// editable slots, and per-tool thickness ranges/presets. The toolbar
 /// front dots and the pen/highlighter popover grids are the SAME five
-/// slots; editing a slot (wheel / hex / recent / eyedropper) rewrites
-/// that slot, so the front colour changes with it. Headless-testable.
+/// slots. A colour pick (wheel / hex / recent / eyedropper) is a
+/// CUSTOM colour and never touches the main five; a slot changes
+/// only when the teacher explicitly arms that slot for editing
+/// (pencil badge) and then picks. Headless-testable.
 /// </summary>
 public static class InkPalette
 {
@@ -50,22 +52,57 @@ public static class InkPalette
         return -1;
     }
 
+    public const string DefaultCustomColor = "#FF8B5CF6"; // violet
+
+    /// <summary>Palette separation rule: with no slot armed for
+    /// editing, a pick is custom-only and the palette is untouched.
+    /// With a slot armed, the pick rewrites exactly that slot.
+    /// Returns true when the palette changed.</summary>
+    public static bool ApplyPick(List<string> palette, int? editingSlot, string hex)
+    {
+        string? parsed = ColorMath.ParseHex(hex);
+        if (parsed == null || editingSlot is not int slot ||
+            slot < 0 || slot >= palette.Count)
+            return false;
+        palette[slot] = parsed;
+        return true;
+    }
+
     // ----- Thickness: pen and highlighter are independent -----
 
     public const double PenThicknessMin = 0.5;
     public const double PenThicknessMax = 24.0;
-    public const double PenThicknessDefault = 3.0;
+    public const double PenThicknessDefault = 4.5;
 
     public const double HighlighterThicknessMin = 2.0;
     public const double HighlighterThicknessMax = 64.0;
-    public const double HighlighterThicknessDefault = 14.0;
+    public const double HighlighterThicknessDefault = 20.0;
 
-    /// <summary>Toolbar three circles, pen values (small/medium/large).</summary>
-    public static readonly double[] PenThicknessPresets = { 2.0, 4.5, 9.0 };
+    /// <summary>Toolbar three circles, pen values (small/medium/large).
+    /// Shifted one step up in v0.6.0 at the teacher's request: the old
+    /// thinnest (2) is gone, old medium is small, old large is medium,
+    /// and large is new and bolder.</summary>
+    public static readonly double[] PenThicknessPresets = { 4.5, 9.0, 14.0 };
 
     /// <summary>Same three toolbar circles while the highlighter is the
-    /// active tool: its own small/medium/large, around the old fixed 14.</summary>
-    public static readonly double[] HighlighterThicknessPresets = { 10.0, 20.0, 36.0 };
+    /// active tool, shifted up the same way (10 dropped).</summary>
+    public static readonly double[] HighlighterThicknessPresets = { 20.0, 36.0, 54.0 };
+
+    /// <summary>Shape/geometry stroke thickness: its own slider in the
+    /// shapes picker, independent of pen thickness.</summary>
+    public const double ShapeThicknessDefault = 4.5;
+    public static double ClampShapeThickness(double value) =>
+        ClampPenThickness(value);
+
+    /// <summary>Stamp half-size range: tiny rating stars to big
+    /// markers, teacher slider in the stamp panel.</summary>
+    public const double StampSizeMin = 4.0;
+    public const double StampSizeMax = 72.0;
+    public const double StampSizeDefault = 14.0;
+    public static double ClampStampSize(double value) =>
+        double.IsFinite(value)
+            ? Math.Clamp(value, StampSizeMin, StampSizeMax)
+            : StampSizeDefault;
 
     public static double ClampPenThickness(double value) =>
         double.IsFinite(value)

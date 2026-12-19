@@ -473,7 +473,7 @@ public sealed partial class PageCanvas
                 {
                     Kind = ShapeKind.Freehand,
                     Color = CurrentColor,
-                    Width = CurrentThickness,
+                    Width = ShapeThickness,
                     Opacity = 1,
                     PressureSensitive = false,
                     Points = GeometryMath.CompassArcPoints(
@@ -547,7 +547,7 @@ public sealed partial class PageCanvas
             {
                 Kind = ShapeKind.Line,
                 Color = CurrentColor,
-                Width = Math.Max(1.2, CurrentThickness * 0.7),
+                Width = Math.Max(1.2, ShapeThickness * 0.7),
                 Opacity = 1,
                 PressureSensitive = false,
                 Points =
@@ -776,7 +776,7 @@ public sealed partial class PageCanvas
         {
             var (a, r, g, b) = ColorMath.SplitHex(CurrentColor);
             var previewPen = new Pen(new SolidColorBrush(Color.FromArgb(205, r, g, b)),
-                Math.Max(1, CurrentThickness * ViewScale * 0.8))
+                Math.Max(1, ShapeThickness * ViewScale * 0.8))
             {
                 StartLineCap = PenLineCap.Round,
                 EndLineCap = PenLineCap.Round,

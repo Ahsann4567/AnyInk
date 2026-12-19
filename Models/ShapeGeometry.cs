@@ -20,8 +20,15 @@ public static class ShapeGeometry
             var c = s.Points[0];
             return (c.X - r, c.Y - r, c.X + r, c.Y + r);
         }
-        double minX = s.Points.Min(p => p.X), maxX = s.Points.Max(p => p.X);
-        double minY = s.Points.Min(p => p.Y), maxY = s.Points.Max(p => p.Y);
+        double minX = double.MaxValue, maxX = double.MinValue;
+        double minY = double.MaxValue, maxY = double.MinValue;
+        foreach (var p in s.Points)
+        {
+            if (p.X < minX) minX = p.X;
+            if (p.X > maxX) maxX = p.X;
+            if (p.Y < minY) minY = p.Y;
+            if (p.Y > maxY) maxY = p.Y;
+        }
         return (minX, minY, maxX, maxY);
     }
 
@@ -40,6 +47,8 @@ public static class ShapeGeometry
                 segs.Add(new Seg(s.Points[0].X, s.Points[0].Y, s.Points[0].X, s.Points[0].Y));
             return segs;
         }
+        if (s.Kind == ShapeKind.Stamp)
+            return StampGeometry.Segments(s);
         var a = s.Points[0];
         var b = s.Points[1];
         double minX = Math.Min(a.X, b.X), maxX = Math.Max(a.X, b.X);
@@ -241,7 +250,8 @@ public static class ShapeGeometry
         if (DistanceToOutline(s, x, y) <= tolerancePt + s.Width / 2) return true;
         if (s.Kind is ShapeKind.Rectangle or ShapeKind.Square or ShapeKind.Trapezoid
                 or ShapeKind.Ellipse or ShapeKind.Circle
-                or ShapeKind.Triangle or ShapeKind.RightTriangle)
+                or ShapeKind.Triangle or ShapeKind.RightTriangle
+                or ShapeKind.Stamp)
         {
             var b = Bounds(s);
             return x >= b.MinX && x <= b.MaxX && y >= b.MinY && y <= b.MaxY;
@@ -263,6 +273,20 @@ public static class ShapeGeometry
         foreach (var seg in Segments(s))
             best = Math.Min(best, DistanceToSegment(x, y, seg));
         return best;
+    }
+
+    /// <summary>Erase/hit fast path: bounds precheck + early exit the
+    /// moment a segment is within threshold (audit: erase scanned
+    /// every segment of every stroke per move).</summary>
+    public static bool NearOutline(Stroke s, double x, double y, double threshold)
+    {
+        var b = Bounds(s);
+        if (x < b.MinX - threshold || x > b.MaxX + threshold ||
+            y < b.MinY - threshold || y > b.MaxY + threshold)
+            return false;
+        foreach (var seg in Segments(s))
+            if (DistanceToSegment(x, y, seg) <= threshold) return true;
+        return false;
     }
 
     public static double DistanceToSegment(double px, double py, Seg seg)

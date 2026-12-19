@@ -80,8 +80,8 @@ def swoosh(img, px0, py1, px1):
                 u**3 * p0[1] + 3 * u * u * t * p1[1] +
                 3 * u * t * t * p2[1] + t**3 * p3[1])
 
-    pts = [bez((px0 + 56, py1 - 250), (px0 + 190, py1 - 400),
-               (px0 + 300, py1 - 190), (px1 - 70, py1 - 330), t / 70)
+    pts = [bez((px0 + 56, py1 - 470), (px0 + 190, py1 - 600),
+               (px0 + 300, py1 - 420), (px1 - 70, py1 - 540), t / 70)
            for t in range(71)]
     for i in range(len(pts) - 1):
         w = 26 * (0.55 + 0.45 * math.sin(math.pi * i / len(pts)))
@@ -93,11 +93,11 @@ def swoosh(img, px0, py1, px1):
 
 def ribbon(img, text, color):
     d = ImageDraw.Draw(img, "RGBA")
-    font = ImageFont.truetype(FONT, 215)
+    font = ImageFont.truetype(FONT, 310)
     bbox = d.textbbox((0, 0), text, font=font)
     tw, th = bbox[2] - bbox[0], bbox[3] - bbox[1]
-    rx0, ry0 = (S - tw) // 2 - 64, S - 300
-    rx1, ry1 = (S + tw) // 2 + 64, S - 300 + th + 72
+    rx0, ry0 = (S - tw) // 2 - 56, S - 430
+    rx1, ry1 = (S + tw) // 2 + 56, S - 430 + th + 84
     shadow = Image.new("RGBA", (S, S), (0, 0, 0, 0))
     ImageDraw.Draw(shadow).rounded_rectangle(
         [rx0 + 8, ry0 + 16, rx1 + 8, ry1 + 16], radius=44,
@@ -121,5 +121,5 @@ def make(text, color, out):
 
 
 os.makedirs(ROOT, exist_ok=True)
-make("PDF", (220, 38, 38, 255), "pdf.ico")
+make("PDF", (220, 38, 38, 255), "pdf-v2.ico")
 make("INK", (79, 70, 229, 255), "project.ico")

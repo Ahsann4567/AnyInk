@@ -31,7 +31,7 @@ public partial class MainWindow
         if (_responsiveInit) return;
         _responsiveInit = true;
         // Popovers scroll instead of clipping on short stages.
-        foreach (var pop in new[] { PenPop, HighlighterPop, EraserPop, ShapesPop, PageColourPop, AboutOverlay })
+        foreach (var pop in new[] { PenPop, HighlighterPop, EraserPop, SelectPop, ShapesPop, PageColourPop, AboutOverlay })
             MakeScrollable(pop);
         SizeChanged += (_, _) => ApplyResponsive();
         ApplyResponsive();
@@ -73,7 +73,7 @@ public partial class MainWindow
             foreach (var el in new FrameworkElement?[]
                      {
                          TopBarContent, TabBarContent, Toolbar, SelectionBar, ThumbsPanel,
-                         LibraryPanel, PenPop, HighlighterPop, EraserPop, ShapesPop,
+                         LibraryPanel, PenPop, HighlighterPop, EraserPop, SelectPop, ShapesPop,
                          PageColourPop, AboutOverlay, StartScreen,
                          RestoreBanner, UpdateBanner, BatchOverlay,
                          GoToOverlay, BusyOverlay, ToolbarPill, ClockText,
@@ -85,6 +85,15 @@ public partial class MainWindow
                 TopBar.Padding = _uiScale >= 0.999
                     ? new Thickness(12, 8, 12, 8)
                     : new Thickness(8, 5, 8, 5);
+            // Toolbar cache crispness under the UiScale transform:
+            // only touch RenderAtScale on a real change (setting it
+            // invalidates the cache for one re-raster).
+            if (_toolbarCache != null)
+            {
+                double want = RenderPolicy.CacheRenderAtScale(_uiScale);
+                if (Math.Abs(_toolbarCache.RenderAtScale - want) > 0.01)
+                    _toolbarCache.RenderAtScale = want;
+            }
             AnchorToolbar(); // fixed bottom-centre, always
 
             if (stageW > 0 && stageH > 0)
@@ -122,7 +131,8 @@ public partial class MainWindow
         }
         ClampPop(PenPop, 470, 110, stageW, stageH, bottom: true);
         ClampPop(HighlighterPop, 470, 150, stageW, stageH, bottom: true);
-        ClampPop(EraserPop, 256, 230, stageW, stageH, bottom: true);
+        ClampPop(EraserPop, 340, 230, stageW, stageH, bottom: true);
+        ClampPop(SelectPop, 320, 330, stageW, stageH, bottom: true);
         ClampPop(ShapesPop, 580, 140, stageW, stageH, bottom: true);
         ClampPop(PageColourPop, 286, 256, stageW, stageH, bottom: false);
         if (AboutOverlay != null)

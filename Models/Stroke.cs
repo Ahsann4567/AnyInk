@@ -13,7 +13,27 @@ public enum ToolKind
     Laser,
     /// <summary>Freeform lasso selection (appended: old values keep
     /// their meaning in persisted settings).</summary>
-    Lasso
+    Lasso,
+    /// <summary>Tap-to-place stamp (star/check/...), appended v0.6.0.</summary>
+    Stamp
+}
+
+/// <summary>How the eraser removes ink (persisted).</summary>
+public enum EraserMode
+{
+    /// <summary>Only the touched part goes; the rest of the stroke stays.</summary>
+    Partial,
+    /// <summary>Touching a stroke removes the whole stroke.</summary>
+    Stroke,
+    /// <summary>One tap clears all ink on the page (undoable).</summary>
+    ClearAll
+}
+
+/// <summary>Stamp icons placed by tap (Note-style). Appended values
+/// only; stored in autosave/project files.</summary>
+public enum StampKind
+{
+    Star, Check, Cross, Heart, Sun, Moon, Arrow, Exclaim
 }
 
 /// <summary>How the page may move. Fullscreen defaults to VerticalOnly.</summary>
@@ -55,10 +75,14 @@ public enum ShapeKind
     /// <summary>Straight dotted line between the two endpoints.</summary>
     DottedLine,
     /// <summary>Smooth open curve; Points are the smoothed path.</summary>
-    Curve
+    Curve,
+    /// <summary>Stamp icon; Points are its four box corners
+    /// (TL, TR, BR, BL) so move/resize/rotate transform it exactly.</summary>
+    Stamp
 }
 
-/// <summary>Note-style pen types. They scale the chosen thickness and set ink opacity.</summary>
+/// <summary>Note-style pen types. They scale the chosen thickness;
+/// every pen type lays 100% opaque ink.</summary>
 public enum PenType
 {
     Fountain,
@@ -69,15 +93,15 @@ public enum PenType
 
 public static class PenTypeInfo
 {
-    public static (double WidthFactor, double Opacity, bool PressureSensitive) Of(PenType type) => type switch
+    public static (double WidthFactor, bool PressureSensitive) Of(PenType type) => type switch
     {
-        // All pen ink fully opaque: semi-transparent ink darkened
-        // wherever a stroke crossed itself. Only the highlighter
-        // (separate tool) is translucent.
-        PenType.Brush => (1.9, 1.0, true),
-        PenType.Pencil => (0.65, 1.0, true),
-        PenType.Marker => (2.6, 1.0, false),
-        _ => (1.0, 1.0, true) // Fountain
+        // No opacity dimension: semi-transparent pen ink showed
+        // through itself wherever strokes overlapped. Only the
+        // highlighter (separate tool) is translucent.
+        PenType.Brush => (1.9, true),
+        PenType.Pencil => (0.65, true),
+        PenType.Marker => (2.6, false),
+        _ => (1.0, true) // Fountain
     };
 }
 
@@ -126,14 +150,25 @@ public sealed class Stroke
     /// <summary>Stroke width in PDF points (before pressure modulation).</summary>
     public double Width { get; set; } = 3;
 
+    /// <summary>Stored opacity. Only highlighter ink may be below
+    /// 1; pen/shape ink is forced opaque by EffectiveOpacity, which
+    /// also repairs legacy translucent pencil/brush strokes.</summary>
     public double Opacity { get; set; } = 1;
+
+    /// <summary>True only for highlighter ink (appended v0.5.9;
+    /// legacy highlighter strokes are recognised by signature).</summary>
+    public bool IsHighlighter { get; set; }
 
     public bool PressureSensitive { get; set; } = true;
 
     /// <summary>Pen type that laid this ink (v0.4.0, appended: old
     /// autosaves default to Fountain and render as before). Brush
-    /// strokes render/export with brush taper + opacity dynamics.</summary>
+    /// strokes render/export with brush taper (width dynamics only;
+    /// ink itself is always fully opaque).</summary>
     public PenType Pen { get; set; } = PenType.Fountain;
+
+    /// <summary>Which stamp icon (only when Kind == Stamp).</summary>
+    public StampKind Stamp { get; set; } = StampKind.Star;
 
     [JsonIgnore]
     public InkProfile Profile =>
@@ -141,8 +176,19 @@ public sealed class Stroke
 
     public List<InkPoint> Points { get; set; } = new();
 
+    /// <summary>Highlighter is the ONLY translucent ink. Legacy
+    /// files have no IsHighlighter flag: their highlighter strokes
+    /// are the freehand, non-pressure, ~0.45-opacity ones (marker
+    /// is non-pressure too but stored opaque, so it stays opaque).</summary>
     [JsonIgnore]
-    public double EffectiveOpacity => Math.Clamp(Opacity, 0.05, 1.0);
+    public bool IsHighlighterInk => IsHighlighter ||
+        (Kind == ShapeKind.Freehand && !PressureSensitive &&
+         Opacity <= 0.5);
+
+    [JsonIgnore]
+    public double EffectiveOpacity => IsHighlighterInk
+        ? Math.Clamp(Opacity, 0.05, 1.0)
+        : 1.0;
 
     [JsonIgnore]
     public bool IsShape => Kind != ShapeKind.Freehand;
@@ -158,9 +204,31 @@ public sealed class Stroke
         Color = Color,
         Width = Width,
         Opacity = Opacity,
+        IsHighlighter = IsHighlighter,
         PressureSensitive = PressureSensitive,
         Pen = Pen,
+        Stamp = Stamp,
         Points = Points.Select(pt => new InkPoint(pt.X + dx, pt.Y + dy, pt.P)).ToList()
+    };
+
+    /// <summary>Copy of every field EXCEPT the points (empty
+    /// list). The eraser cutter builds surviving pieces this way:
+    /// Clone() deep-copied every point of a long stroke only for
+    /// the caller to throw the copy away and install the piece's
+    /// points — a full wasted clone per piece per cut (v0.6.7).</summary>
+    public Stroke CloneShell() => new()
+    {
+        Page = Page,
+        PageId = PageId,
+        Kind = Kind,
+        Color = Color,
+        Width = Width,
+        Opacity = Opacity,
+        IsHighlighter = IsHighlighter,
+        PressureSensitive = PressureSensitive,
+        Pen = Pen,
+        Stamp = Stamp,
+        Points = new List<InkPoint>()
     };
 }
 

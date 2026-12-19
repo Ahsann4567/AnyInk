@@ -154,6 +154,34 @@ public static class ColorMath
         return lum < 0.52 ? ("#FFFFFFFF", shadow) : ("#FF111827", shadow);
     }
 
+    /// <summary>
+    /// Adaptive glass toolbar stops for the sampled slide colour
+    /// behind it: the glass darkens on light slides and pales on
+    /// dark slides, so white icons and the toolbar edge stay
+    /// readable on both while the translucent glass vibe (slide
+    /// showing through, highlight border) is kept. Returns three
+    /// gradient stops + border as #AARRGGBB.
+    /// </summary>
+    public static (string Top, string Mid, string Bottom, string Border)
+        GlassStopsFor(byte r, byte g, byte b)
+    {
+        double lum = Luminance(r, g, b);
+        // t=0 dark slide -> pale steel glass; t=1 light slide ->
+        // deep navy glass. Smooth between, no pop on page change.
+        double t = Math.Clamp((lum - 0.08) / 0.75, 0, 1);
+        string Mix(byte a1, byte r1, byte g1, byte b1,
+                   byte a2, byte r2, byte g2, byte b2) =>
+            $"#{(byte)(a1 + (a2 - a1) * t):X2}" +
+            $"{(byte)(r1 + (r2 - r1) * t):X2}" +
+            $"{(byte)(g1 + (g2 - g1) * t):X2}" +
+            $"{(byte)(b1 + (b2 - b1) * t):X2}";
+        return (
+            Mix(0xA6, 0x8A, 0xA3, 0xC4, 0x8C, 0x46, 0x5A, 0x7D),
+            Mix(0x8C, 0x6B, 0x82, 0xA6, 0x66, 0x36, 0x4A, 0x68),
+            Mix(0xB3, 0x4A, 0x5E, 0x7D, 0x99, 0x20, 0x2E, 0x47),
+            Mix(0xE6, 0xFF, 0xFF, 0xFF, 0xB8, 0xFF, 0xFF, 0xFF));
+    }
+
     /// <summary>Average colour of a BGRA pixel region (clamped to the
     /// bitmap). Null when the region does not intersect the bitmap.</summary>
     public static (byte R, byte G, byte B)? AverageRegion(

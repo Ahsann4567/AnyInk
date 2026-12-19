@@ -17,6 +17,10 @@ public sealed class InkSettings
     public int HighlighterSlot { get; set; } = 1;
     public string PenColor { get; set; } = InkPalette.DefaultFrontColors[0];
     public string HighlighterColor { get; set; } = InkPalette.DefaultFrontColors[1];
+    /// <summary>Custom (non-slot) colours: picking wheel/hex/eyedropper
+    /// sets these, never the main five.</summary>
+    public string CustomPenColor { get; set; } = InkPalette.DefaultCustomColor;
+    public string CustomHighlighterColor { get; set; } = InkPalette.DefaultCustomColor;
     public double PenThickness { get; set; } = InkPalette.PenThicknessDefault;
     public double HighlighterThickness { get; set; } =
         InkPalette.HighlighterThicknessDefault;
@@ -27,6 +31,21 @@ public sealed class InkSettings
     /// concrete shape or toggling it off is remembered.</summary>
     public bool IntelligentIdentification { get; set; } = true;
 
+    /// <summary>Shape/geometry stroke thickness (own slider).</summary>
+    public double ShapeThickness { get; set; } =
+        InkPalette.ShapeThicknessDefault;
+
+    /// <summary>Eraser behaviour: Partial / Stroke / ClearAll.</summary>
+    public EraserMode EraserMode { get; set; } = EraserMode.Partial;
+
+    /// <summary>Last stamp icon chosen in the pen tray.</summary>
+    public StampKind Stamp { get; set; } = StampKind.Star;
+    /// <summary>Stamp half-size (own slider, wide range).</summary>
+    public double StampSize { get; set; } = InkPalette.StampSizeDefault;
+
+    /// <summary>Last selection flavour: Lasso (priority) or Rectangle.</summary>
+    public bool SelectionLasso { get; set; } = true;
+
     /// <summary>Canonicalise everything after load (or before save).</summary>
     public InkSettings Normalized()
     {
@@ -35,8 +54,14 @@ public sealed class InkSettings
         HighlighterSlot = InkPalette.NormalizeSlot(HighlighterSlot);
         PenColor = ColorMath.ParseHex(PenColor) ?? Palette[PenSlot];
         HighlighterColor = ColorMath.ParseHex(HighlighterColor) ?? Palette[HighlighterSlot];
+        CustomPenColor = ColorMath.ParseHex(CustomPenColor) ?? InkPalette.DefaultCustomColor;
+        CustomHighlighterColor = ColorMath.ParseHex(CustomHighlighterColor) ?? InkPalette.DefaultCustomColor;
         PenThickness = InkPalette.ClampPenThickness(PenThickness);
         HighlighterThickness = InkPalette.ClampHighlighterThickness(HighlighterThickness);
+        ShapeThickness = InkPalette.ClampShapeThickness(ShapeThickness);
+        if (!Enum.IsDefined(EraserMode)) EraserMode = EraserMode.Partial;
+        if (!Enum.IsDefined(Stamp)) Stamp = StampKind.Star;
+        StampSize = InkPalette.ClampStampSize(StampSize);
         return this;
     }
 }

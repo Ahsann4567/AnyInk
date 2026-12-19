@@ -102,7 +102,15 @@ public partial class MainWindow : Window
         HighlighterBtn ??= FindName("HighlighterBtn") as Button;
         EraserBtn ??= FindName("EraserBtn") as Button;
         SelectBtn ??= FindName("SelectBtn") as Button;
-        LassoBtn ??= FindName("LassoBtn") as Button;
+        SelectPop ??= FindName("SelectPop") as Border;
+        SelectBtnIcon ??= FindName("SelectBtnIcon") as System.Windows.Shapes.Path;
+        SelectLassoBtn ??= FindName("SelectLassoBtn") as Button;
+        SelectRectBtn ??= FindName("SelectRectBtn") as Button;
+        EraserPartialBtn ??= FindName("EraserPartialBtn") as Button;
+        EraserStrokeBtn ??= FindName("EraserStrokeBtn") as Button;
+        EraserClearBtn ??= FindName("EraserClearBtn") as Button;
+        StampPanel ??= FindName("StampPanel") as System.Windows.Controls.Primitives.UniformGrid;
+        StampPanelBorder ??= FindName("StampPanelBorder") as Border;
         ShapesBtn ??= FindName("ShapesBtn") as Button;
         ShapeSlotPanel ??= FindName("ShapeSlotPanel") as System.Windows.Controls.Primitives.UniformGrid;
         ShapeThickSlider ??= FindName("ShapeThickSlider") as Slider;
@@ -144,8 +152,6 @@ public partial class MainWindow : Window
         ThumbsPanel ??= FindName("ThumbsPanel") as Border;
         LibraryPanel ??= FindName("LibraryPanel") as Border;
         GoToOverlay ??= FindName("GoToOverlay") as Border;
-        AddPageBtn ??= FindName("AddPageBtn") as Button;
-        DeletePageBtn ??= FindName("DeletePageBtn") as Button;
         ThumbAddBtn ??= FindName("ThumbAddBtn") as Button;
         ThumbDeleteBtn ??= FindName("ThumbDeleteBtn") as Button;
         ThumbsList ??= FindName("ThumbsList") as ListBox;
@@ -195,17 +201,13 @@ public partial class MainWindow : Window
         ClockText ??= FindName("ClockText") as OutlinedText;
         ClockBtn ??= FindName("ClockBtn") as Button;
         ClockBtnText ??= FindName("ClockBtnText") as TextBlock;
-        ScreenAnnotateBtn ??= FindName("ScreenAnnotateBtn") as Button;
         TopBarContent ??= FindName("TopBarContent") as Grid;
         ToolbarContent ??= FindName("ToolbarContent") as StackPanel;
-        AppTitleText ??= FindName("AppTitleText") as TextBlock;
-        FileChipBorder ??= FindName("FileChipBorder") as Border;
-        OpenBtn ??= FindName("OpenBtn") as Button;
-        OpenBtnText ??= FindName("OpenBtnText") as TextBlock;
+        OpenBtn ??= FindName("OpenBtn") as MenuItem;
         TabBar ??= FindName("TabBar") as Border;
         TabBarContent ??= FindName("TabBarContent") as DockPanel;
         TabStrip ??= FindName("TabStrip") as StackPanel;
-        SaveProjectBtn ??= FindName("SaveProjectBtn") as Button;
+        SaveProjectBtn ??= FindName("SaveProjectBtn") as MenuItem;
     }
 
     public MainWindow(string? initialFile)
@@ -222,7 +224,7 @@ public partial class MainWindow : Window
         _autosaveTimer.Tick += (_, _) =>
         {
             _autosaveTimer.Stop();
-            SaveCurrentSync();
+            SaveCurrentBackground();
         };
 
         BuildToolbar();
@@ -255,8 +257,29 @@ public partial class MainWindow : Window
         };
         Canvas.StrokesErased += erased =>
         {
+            // Clear-all is one-shot: back to Partial after the tap.
+            if (_eraserMode == EraserMode.ClearAll)
+            {
+                _eraserMode = EraserMode.Partial;
+                Canvas.EraserMode = EraserMode.Partial;
+                UpdateEraserModeButtons();
+                ScheduleInkSave();
+            }
             foreach (var s in erased) _strokes.Remove(s);
             PushUndo(new UndoEntry(new(), erased));
+            RefreshCanvasStrokes();
+            ScheduleAutosave();
+        };
+        Canvas.StrokesReplaced += (removed, added) =>
+        {
+            foreach (var s in removed) _strokes.Remove(s);
+            foreach (var s in added)
+            {
+                s.Page = _page;
+                s.PageId = CurrentEntry?.Id ?? s.PageId;
+                if (!_strokes.Contains(s)) _strokes.Add(s);
+            }
+            PushUndo(new UndoEntry(added, removed));
             RefreshCanvasStrokes();
             ScheduleAutosave();
         };
@@ -316,7 +339,7 @@ public partial class MainWindow : Window
         {
             Title = "Open PDFs, images or projects (select many)",
             Multiselect = true,
-            Filter = "PDF, images and projects|*.pdf;*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.webp;*.anyink;*.ahsa|PDF files|*.pdf|Images|*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.webp|AnyInk project|*.anyink;*.ahsa|All files|*.*"
+            Filter = "PDF, images and projects|*.pdf;*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.webp;*.ink;*.AhsAn;*.anyink;*.ahsa|PDF files|*.pdf|Images|*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.webp|AnyInk project|*.ink;*.AhsAn;*.anyink;*.ahsa|All files|*.*"
         };
         if (dialog.ShowDialog(this) == true && dialog.FileNames.Length > 0)
             await AddPathsAsync(dialog.FileNames, recursiveFolders: false, activate: true);
@@ -423,6 +446,10 @@ public partial class MainWindow : Window
         double pageWidthPt = CurrentEntry.WidthPt;
         double targetPx = pageWidthPt * Canvas.ViewScale * dpiScale * 1.15;
         targetPx = Math.Min(targetPx, 6500);
+        // Total-pixel cap too: tall pages at high zoom were 65 MiB+.
+        double heightPx = CurrentEntry.HeightPt * Canvas.ViewScale * dpiScale * 1.15;
+        if (targetPx * heightPx > 16_000_000)
+            targetPx *= Math.Sqrt(16_000_000 / (targetPx * heightPx));
         int dpi = (int)Math.Round(targetPx / pageWidthPt * 72);
         dpi = Math.Clamp(dpi, 72, 420);
         // Bucket to 25-DPI steps so small zoom changes reuse the cache
@@ -470,7 +497,13 @@ public partial class MainWindow : Window
         var token = _renderCts.Token;
         try
         {
-            var image = await Task.Run(() => DocumentService.RenderEntry(doc, entry, dpi), token);
+            // Latest-wins INSIDE the delegate: stale queued renders
+            // never start PDFium work (audit H4).
+            var image = await Task.Run(() =>
+                seq != _renderSeq || token.IsCancellationRequested
+                    ? null
+                    : DocumentService.RenderEntry(doc, entry, dpi), token);
+            if (image == null) return false;
             if (seq != _renderSeq || token.IsCancellationRequested ||
                 page != _page || !ReferenceEquals(doc, _doc))
                 return false; // stale: a newer slide/zoom request wins
@@ -549,11 +582,12 @@ public partial class MainWindow : Window
     {
         // Let the just-opened page paint and the UI settle before
         // neighbour renders compete for PDFium/CPU.
-        try { await Task.Delay(350); } catch { }
-        if (!ReferenceEquals(doc, _doc)) return;
+        if (dpi > 250) return; // neighbours at zoom DPI: pure waste
         _prefetchCts?.Cancel();
         _prefetchCts = new CancellationTokenSource();
         var token = _prefetchCts.Token;
+        try { await Task.Delay(350, token); } catch { return; }
+        if (!ReferenceEquals(doc, _doc) || token.IsCancellationRequested) return;
         int center = _page;
         foreach (int page in new[] { center + 1, center - 1 })
         {
@@ -631,10 +665,13 @@ public partial class MainWindow : Window
         try
         {
             var pages = _pages.ToList();
-            for (int i = 0; i < pages.Count; i++)
+            // Current page outward, so the visible thumbs land first
+            // on a 500-page document instead of page 1..N in order.
+            var order = Enumerable.Range(0, pages.Count)
+                .OrderBy(i => Math.Abs(i - _page)).ToList();
+            foreach (int page in order)
             {
                 if (token.IsCancellationRequested) return;
-                int page = i;
                 var entry = pages[page];
                 int dpi = (int)Math.Clamp(260.0 / entry.WidthPt * 72, 24, 150);
                 var image = await Task.Run(() => DocumentService.RenderEntry(doc, entry, dpi), token);
@@ -1177,6 +1214,14 @@ public partial class MainWindow : Window
     private void PushUndo(UndoEntry entry)
     {
         _undo.Push(entry);
+        // Cap history (audit: unbounded undo retained every stroke
+        // clone forever). 100 actions is plenty for a lesson.
+        if (_undo.Count > 100)
+        {
+            var keep = _undo.Take(100).Reverse().ToList();
+            _undo.Clear();
+            foreach (var e in keep) _undo.Push(e);
+        }
         _redo.Clear();
         UpdateUndoButtons();
     }
@@ -1318,8 +1363,10 @@ public partial class MainWindow : Window
             case Key.P when !ctrl: SelectTool(ToolKind.Pen); break;
             case Key.H when ctrl: ToggleToolbarCollapsed(); break;
             case Key.H when !ctrl: SelectTool(ToolKind.Highlighter); break;
-            case Key.S when !ctrl: SelectTool(ToolKind.Select); break;
-            case Key.Q when !ctrl: SelectTool(ToolKind.Lasso); break;
+            case Key.S when !ctrl:
+                _selectionLasso = false; SelectTool(ToolKind.Select); break;
+            case Key.Q when !ctrl:
+                _selectionLasso = true; SelectTool(ToolKind.Lasso); break;
             case Key.T when !ctrl: SelectTool(ToolKind.Shapes); break;
             case Key.L when ctrl: Library_Click(this, e); break;
             case Key.L when !ctrl: SelectTool(ToolKind.Laser); break;
@@ -1350,6 +1397,7 @@ public partial class MainWindow : Window
             case Key.Tab when ctrl: CycleTab(shift ? -1 : 1); break;
             case Key.W when ctrl: CloseCurrentFile(); break;
             case Key.N when ctrl && shift: AddPageAfterCurrent(); break;
+            case Key.N when ctrl: NewBlankPage_Click(this, e); break;
             case Key.Delete when ctrl: DeletePageAt(_page); break;
             case Key.Z when ctrl && shift: Redo_Click(this, e); break;
             case Key.Z when ctrl: Undo_Click(this, e); break;

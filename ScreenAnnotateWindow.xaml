@@ -7,7 +7,7 @@
         AllowsTransparency="True" Background="#01000000"
         Topmost="True" ShowInTaskbar="False">
     <Grid>
-        <controls:ScreenInkCanvas x:Name="Ink" Cursor="None"/>
+        <controls:ScreenInkCanvas x:Name="Ink" Cursor="Arrow"/>
 
         <!-- Transient status (screenshot saved etc.) -->
         <Border x:Name="StatusPill" Visibility="Collapsed"
@@ -26,25 +26,38 @@
              The Screen toggle stays visible/active here; clicking it
              returns to AnyInk exactly where the teacher was. -->
         <Border x:Name="OverlayToolbar" HorizontalAlignment="Center" VerticalAlignment="Bottom"
-                Margin="0" Background="{StaticResource PanelBrush}"
-                BorderBrush="{StaticResource BorderBrush2}" BorderThickness="1,1,1,0"
-                CornerRadius="17,17,0,0" Padding="9,7,9,5">
+                Margin="0" BorderBrush="#B8FFFFFF" BorderThickness="1,1,1,0"
+                CornerRadius="19,19,0,0" Padding="9,7,9,5">
+            <Border.Background>
+                <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+                    <GradientStop Color="#8C465A7D" Offset="0"/>
+                    <GradientStop Color="#66364A68" Offset="0.45"/>
+                    <GradientStop Color="#99202E47" Offset="1"/>
+                </LinearGradientBrush>
+            </Border.Background>
             <Border.Effect>
-                <DropShadowEffect BlurRadius="26" ShadowDepth="6" Opacity="0.55" Color="Black"/>
+                <DropShadowEffect BlurRadius="30" ShadowDepth="7" Opacity="0.62" Color="Black"/>
             </Border.Effect>
             <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                 <Border x:Name="OverlayGrip" Cursor="Hand" Padding="9,12" Background="Transparent"
-                        ToolTip="Drag to move the toolbar">
+                        ToolTip="Drag to move · tap to collapse to the round bubble">
                     <UniformGrid Columns="2" Rows="3">
-                        <Ellipse Width="4" Height="4" Margin="1.5" Fill="#475569"/>
-                        <Ellipse Width="4" Height="4" Margin="1.5" Fill="#475569"/>
-                        <Ellipse Width="4" Height="4" Margin="1.5" Fill="#475569"/>
-                        <Ellipse Width="4" Height="4" Margin="1.5" Fill="#475569"/>
-                        <Ellipse Width="4" Height="4" Margin="1.5" Fill="#475569"/>
-                        <Ellipse Width="4" Height="4" Margin="1.5" Fill="#475569"/>
+                        <Ellipse Width="4" Height="4" Margin="1.5" Fill="#CBD5E1"/>
+                        <Ellipse Width="4" Height="4" Margin="1.5" Fill="#CBD5E1"/>
+                        <Ellipse Width="4" Height="4" Margin="1.5" Fill="#CBD5E1"/>
+                        <Ellipse Width="4" Height="4" Margin="1.5" Fill="#CBD5E1"/>
+                        <Ellipse Width="4" Height="4" Margin="1.5" Fill="#CBD5E1"/>
+                        <Ellipse Width="4" Height="4" Margin="1.5" Fill="#CBD5E1"/>
                     </UniformGrid>
                 </Border>
 
+                <Button x:Name="OvPointerBtn" Style="{StaticResource ToolButton}"
+                        ToolTip="Pointer (V) — mouse visible, no ink" Click="OvPointer_Click">
+                    <Path Data="{StaticResource IconPointer}" Width="18" Height="18" Stretch="Uniform"
+                          Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
+                          StrokeThickness="1.9" StrokeLineJoin="Round" StrokeStartLineCap="Round"
+                          StrokeEndLineCap="Round" Fill="Transparent"/>
+                </Button>
                 <Button x:Name="OvPenBtn" Style="{StaticResource ToolButton}"
                         ToolTip="Pen (P)" Click="OvPen_Click">
                     <Path Data="{StaticResource IconPen}" Width="18" Height="18" Stretch="Uniform"
@@ -60,7 +73,7 @@
                           StrokeEndLineCap="Round" Fill="Transparent"/>
                 </Button>
                 <Button x:Name="OvEraserBtn" Style="{StaticResource ToolButton}"
-                        ToolTip="Eraser (E) — rub a stroke to remove it" Click="OvEraser_Click">
+                        ToolTip="Eraser (E) — only the touched part is erased" Click="OvEraser_Click">
                     <Path Data="{StaticResource IconEraser}" Width="18" Height="18" Stretch="Uniform"
                           Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
                           StrokeThickness="1.9" StrokeLineJoin="Round" StrokeStartLineCap="Round"
@@ -118,7 +131,7 @@
                 </Button>
                 <Button x:Name="OvBubbleBtn" Style="{StaticResource ToolButton}" Content="●"
                         FontSize="15" Foreground="{StaticResource AccentSoftBrush}"
-                        ToolTip="Back to bubble — ink stays, use any app behind (Esc)"
+                        ToolTip="Collapse to round bubble — ink stays, use any app behind (Esc)"
                         Click="OvBubble_Click"/>
                 <Button x:Name="OvCloseBtn" Style="{StaticResource ToolButton}" Content="✕"
                         FontSize="14"

@@ -21,9 +21,10 @@ public static class ShellLogic
     public const string ProgIdCommandKey = ProgIdKey + @"\shell\open\command";
     public const string PdfOpenWithKey = @"Software\Classes\.pdf\OpenWithProgids";
 
-    // .anyink project "Open with" (same per-user pattern as PDF; the
-    // default app, if any, is never stolen). Legacy .ahsa projects
-    // register under the same ProgId so old files still open.
+    // .ink project "Open with" (same per-user pattern as PDF; the
+    // default app, if any, is never stolen). Legacy .AhsAn,
+    // .anyink and .ahsa projects register under the same ProgId
+    // so old files still open.
     public const string ProjectProgId = "AnyInk.Project";
     public const string ProjectProgIdDescription =
         "AnyInk project (editable annotations)";
@@ -33,14 +34,35 @@ public static class ShellLogic
     public const string ProjectProgIdCommandKey =
         ProjectProgIdKey + @"\shell\open\command";
     public const string ProjectOpenWithKey =
-        @"Software\Classes\.anyink\OpenWithProgids";
+        @"Software\Classes\.ink\OpenWithProgids";
     public const string LegacyProjectOpenWithKey =
+        @"Software\Classes\.AhsAn\OpenWithProgids";
+    public const string OlderLegacyProjectOpenWithKey =
+        @"Software\Classes\.anyink\OpenWithProgids";
+    public const string OldestLegacyProjectOpenWithKey =
         @"Software\Classes\.ahsa\OpenWithProgids";
 
     // File-type icons shipped in the exe and extracted beside the
     // app data on registration: PDF files show a bold "PDF" page in
     // AnyInk style, projects an "INK" page — recognisable at a glance.
-    public const string PdfIconFileName = "pdf.ico";
+    // Versioned name: Explorer caches icons by path, so a new file
+    // name forces the refreshed design to show instead of a stale one.
+    public const string PdfIconFileName = "pdf-v2.ico";
+
+    // Default-apps capability registration: without this Windows
+    // never lists AnyInk in Settings > Default apps, and PDF files
+    // keep showing the CURRENT default app's icon (OpenWithProgids
+    // alone never changes a file's icon). The user still chooses.
+    public const string CapabilitiesKey = @"Software\AnyInk\Capabilities";
+    public const string CapabilitiesFileAssocKey =
+        CapabilitiesKey + @"\FileAssociations";
+    public const string RegisteredApplicationsKey =
+        @"Software\RegisteredApplications";
+    public const string AppDisplayName = "AnyInk";
+    public const string AppDescription =
+        "Annotate PDFs your way. Your page. Your zoom. Your ink.";
+    public const string DefaultAppsUri =
+        "ms-settings:defaultapps?registeredAppUser=AnyInk";
     public const string ProjectIconFileName = "project.ico";
 
     public static string IconPath(string appDataDir, string fileName) =>

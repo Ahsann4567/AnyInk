@@ -47,7 +47,12 @@
             <RowDefinition Height="*"/>
         </Grid.RowDefinitions>
 
-        <!-- Top bar: only when NOT fullscreen -->
+        <!-- Top bar: only when NOT fullscreen. Professional clean:
+             File menu | Close | Library | Export PDF | fit tools |
+             Clock | Fullscreen. Add/Delete page are in the thumbnail
+             panel, Screen is in the bottom toolbar, file name is on
+             its tab, version/About (always the word) in File menu.
+             Fullscreen stays clean: this bar hides entirely. -->
         <Border x:Name="TopBar" Grid.Row="0" Background="#111C30"
                 BorderBrush="{StaticResource BorderBrush2}" BorderThickness="0,0,0,1"
                 Padding="12,8">
@@ -55,65 +60,111 @@
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="Auto"/>
                     <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="Auto"/>
                     <ColumnDefinition Width="*"/>
-                    <ColumnDefinition Width="Auto"/>
-                    <ColumnDefinition Width="Auto"/>
-                    <ColumnDefinition Width="Auto"/>
-                    <ColumnDefinition Width="Auto"/>
-                    <ColumnDefinition Width="Auto"/>
-                    <ColumnDefinition Width="Auto"/>
-                    <ColumnDefinition Width="Auto"/>
-                    <ColumnDefinition Width="Auto"/>
-                    <ColumnDefinition Width="Auto"/>
-                    <ColumnDefinition Width="Auto"/>
-                    <ColumnDefinition Width="Auto"/>
                     <ColumnDefinition Width="Auto"/>
                     <ColumnDefinition Width="Auto"/>
                     <ColumnDefinition Width="Auto"/>
                     <ColumnDefinition Width="Auto"/>
                 </Grid.ColumnDefinitions>
 
-                <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
-                    <Image Source="Assets/icon.png" Width="30" Height="30"
-                           RenderOptions.BitmapScalingMode="HighQuality"/>
-                    <TextBlock x:Name="AppTitleText" Text="AnyInk" Foreground="{StaticResource TextBrush}"
-                               FontWeight="Bold" FontSize="15" Margin="9,0,0,0" VerticalAlignment="Center"/>
-                    <TextBlock x:Name="VersionLabel" Text="v0.5.0" Foreground="{StaticResource MutedBrush}"
-                               FontSize="11.5" Margin="6,2,0,0" VerticalAlignment="Center"/>
-                </StackPanel>
+                <!-- Corner File menu (touch-friendly items, shortcuts
+                     shown at the right of each item) -->
+                <Menu Grid.Column="0" Background="Transparent" VerticalAlignment="Center"
+                      ToolTip="File menu: open, save, export, library, About, exit">
+                    <MenuItem Header="File  ▾" Style="{StaticResource FileMenuTopItem}">
+                        <MenuItem x:Name="OpenBtn" Header="Open files..."
+                                  InputGestureText="Ctrl+O"
+                                  Style="{StaticResource FileMenuItem}"
+                                  ToolTip="Open PDFs or images — select many at once"
+                                  Click="Open_Click"/>
+                        <MenuItem Header="New blank page"
+                                  InputGestureText="Ctrl+N"
+                                  Style="{StaticResource FileMenuItem}"
+                                  ToolTip="Start annotating on a blank landscape page — no PDF needed"
+                                  Click="NewBlankPage_Click"/>
+                        <MenuItem Header="Open project (.ink)..."
+                                  Style="{StaticResource FileMenuItem}"
+                                  ToolTip="Open a saved AnyInk project with editable annotations"
+                                  Click="OpenProject_Click"/>
+                        <MenuItem Header="Import folder..."
+                                  Style="{StaticResource FileMenuItem}"
+                                  ToolTip="Import PDFs from a folder"
+                                  Click="ImportFolder_Click"/>
+                        <Separator Style="{StaticResource FileMenuSeparator}"/>
+                        <MenuItem x:Name="SaveProjectBtn" Header="Save"
+                                  InputGestureText="Ctrl+S" IsEnabled="False"
+                                  Style="{StaticResource FileMenuItem}"
+                                  ToolTip="Save editable project (.ink): document + annotations together, re-editable on any PC"
+                                  Click="SaveProject_Click"/>
+                        <MenuItem x:Name="SaveProjectAsBtn" Header="Save As..."
+                                  InputGestureText="Ctrl+Shift+S" IsEnabled="False"
+                                  Style="{StaticResource FileMenuItem}"
+                                  ToolTip="Save project as a new .ink file"
+                                  Click="SaveProjectAs_Click"/>
+                        <Separator Style="{StaticResource FileMenuSeparator}"/>
+                        <MenuItem x:Name="ExportPdfMenuBtn" Header="Export PDF"
+                                  InputGestureText="Ctrl+Shift+E" IsEnabled="False"
+                                  Style="{StaticResource FileMenuItem}"
+                                  ToolTip="Export annotated PDF"
+                                  Click="ExportPdf_Click"/>
+                        <MenuItem x:Name="ExportPngBtn" Header="Export PNG"
+                                  IsEnabled="False"
+                                  Style="{StaticResource FileMenuItem}"
+                                  ToolTip="Export current page as PNG"
+                                  Click="ExportPng_Click"/>
+                        <Separator Style="{StaticResource FileMenuSeparator}"/>
+                        <MenuItem Header="Library" InputGestureText="Ctrl+L"
+                                  Style="{StaticResource FileMenuItem}"
+                                  ToolTip="Document library — 500+ PDFs"
+                                  Click="Library_Click"/>
+                        <MenuItem Header="Desktop shortcut"
+                                  Style="{StaticResource FileMenuItem}"
+                                  ToolTip="Create/repair Desktop shortcut + PDF Open with"
+                                  Click="Shortcut_Click"/>
+                        <Separator Style="{StaticResource FileMenuSeparator}"/>
+                        <MenuItem Header="About"
+                                  Style="{StaticResource FileMenuItem}"
+                                  ToolTip="About AnyInk — version, updates, creator"
+                                  Click="About_Click"/>
+                        <MenuItem Header="Exit"
+                                  InputGestureText="Alt+F4"
+                                  Style="{StaticResource FileMenuItem}"
+                                  ToolTip="Close AnyInk (annotations are autosaved)"
+                                  Click="Exit_Click"/>
+                    </MenuItem>
+                </Menu>
 
-                <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center"
-                            Margin="14,0,0,0">
-                    <Button x:Name="CloseFileBtn" Style="{StaticResource LabelButton}"
-                            Visibility="Collapsed" Margin="0,0,8,0"
-                            ToolTip="Close this file and go back (Ctrl+W). Annotations are autosaved; the file stays in the library."
-                            Click="CloseFile_Click">
-                        <StackPanel Orientation="Horizontal">
-                            <TextBlock Text="←" FontSize="14" VerticalAlignment="Center"/>
-                            <TextBlock Text="Close" Margin="6,0,0,0" VerticalAlignment="Center"/>
-                        </StackPanel>
-                    </Button>
-                    <Border x:Name="FileChipBorder" Background="{StaticResource PanelAltBrush}"
-                            BorderBrush="{StaticResource BorderBrush2}" BorderThickness="1"
-                            CornerRadius="12" Padding="11,5" VerticalAlignment="Center">
-                        <TextBlock x:Name="FileChip" Text="No file open" Foreground="{StaticResource MutedBrush}"
-                                   FontSize="12" MaxWidth="200" TextTrimming="CharacterEllipsis"/>
-                    </Border>
-                </StackPanel>
+                <Button x:Name="CloseFileBtn" Grid.Column="1"
+                        Style="{StaticResource LabelButton}"
+                        Visibility="Collapsed" Margin="12,0,0,0"
+                        ToolTip="Close this file and go back (Ctrl+W). Annotations are autosaved; the file stays in the library."
+                        Click="CloseFile_Click">
+                    <StackPanel Orientation="Horizontal">
+                        <TextBlock Text="←" FontSize="14" VerticalAlignment="Center"/>
+                        <TextBlock Text="Close" Margin="6,0,0,0" VerticalAlignment="Center"/>
+                    </StackPanel>
+                </Button>
 
-                <Button x:Name="AddPageBtn" Grid.Column="3" Style="{StaticResource LabelButton}"
-                        Margin="10,0,0,0" IsEnabled="False"
-                        ToolTip="Add a blank page after this one, matching the slide colour (Ctrl+Shift+N)"
-                        Click="AddPage_Click">
-                    <TextBlock Text="＋ Page"/>
+                <!-- Library + Export PDF stay in front: single click.
+                     Add/Delete page live in the thumbnail panel,
+                     Screen lives in the bottom toolbar, the file
+                     name lives on its tab. -->
+                <Button x:Name="LibraryBtn" Grid.Column="2"
+                        Style="{StaticResource LabelButton}" Margin="10,0,0,0"
+                        ToolTip="Document library — 500+ PDFs (Ctrl+L)"
+                        Click="Library_Click">
+                    <TextBlock x:Name="LibraryBtnText" Text="Library"/>
                 </Button>
-                <Button x:Name="DeletePageBtn" Grid.Column="4" Style="{StaticResource LabelButton}"
-                        Margin="8,0,0,0" IsEnabled="False"
-                        ToolTip="Delete this page — original or added (Ctrl+Delete). Ctrl+Z brings it back."
-                        Click="DeletePage_Click">
-                    <Path Data="{StaticResource IconTrash}" Width="17" Height="17" Stretch="Uniform" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="1.9" StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Fill="Transparent"/>
+                <Button x:Name="ExportPdfBtn" Grid.Column="4"
+                        Style="{StaticResource LabelButton}" Margin="8,0,0,0"
+                        IsEnabled="False"
+                        ToolTip="Export annotated PDF (Ctrl+Shift+E). PNG is in the File menu."
+                        Click="ExportPdf_Click">
+                    <TextBlock Text="Export PDF"/>
                 </Button>
-                <Border Grid.Column="5" Background="{StaticResource PanelAltBrush}"
+
+                <Border Grid.Column="5" Margin="14,0,0,0" Background="{StaticResource PanelAltBrush}"
                         BorderBrush="{StaticResource BorderBrush2}" BorderThickness="1"
                         CornerRadius="16" Padding="3" VerticalAlignment="Center">
                     <StackPanel Orientation="Horizontal">
@@ -126,66 +177,8 @@
                     </StackPanel>
                 </Border>
 
-                <Button x:Name="OpenBtn" Grid.Column="8" Style="{StaticResource LabelButton}" Margin="10,0,0,0"
-                        ToolTip="Open PDFs or images — select many at once (Ctrl+O)" Click="Open_Click">
-                    <StackPanel Orientation="Horizontal">
-                        <Path Data="{StaticResource IconOpen}" Width="15" Height="15" Stretch="Uniform"
-                              Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
-                              StrokeThickness="1.9" StrokeLineJoin="Round" Fill="Transparent"/>
-                        <TextBlock x:Name="OpenBtnText" Text="Open" Margin="7,0,0,0"/>
-                    </StackPanel>
-                </Button>
-                <Button x:Name="ExportPdfBtn" Grid.Column="9" Style="{StaticResource LabelButton}" Margin="8,0,0,0"
-                        ToolTip="Export annotated PDF (Ctrl+Shift+E)" Click="ExportPdf_Click" IsEnabled="False">
-                    <StackPanel Orientation="Horizontal">
-                        <Path Data="{StaticResource IconExport}" Width="15" Height="15" Stretch="Uniform"
-                              Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
-                              StrokeThickness="1.9" StrokeLineJoin="Round" StrokeStartLineCap="Round"
-                              StrokeEndLineCap="Round" Fill="Transparent"/>
-                        <TextBlock Text="Export PDF" Margin="7,0,0,0"/>
-                    </StackPanel>
-                </Button>
-                <Button x:Name="ExportPngBtn" Grid.Column="10" Style="{StaticResource LabelButton}" Margin="8,0,0,0"
-                        ToolTip="Export current page as PNG" Click="ExportPng_Click" IsEnabled="False">
-                    <TextBlock Text="PNG"/>
-                </Button>
-                <Button x:Name="SaveProjectBtn" Grid.Column="6" Style="{StaticResource LabelButton}"
-                        Margin="10,0,0,0" IsEnabled="False"
-                        ToolTip="Save editable project (.anyink): document + annotations together, re-editable on any PC (Ctrl+S; Ctrl+Shift+S = Save as)"
-                        Click="SaveProject_Click">
-                    <StackPanel Orientation="Horizontal">
-                        <Path Data="{StaticResource IconExport}" Width="15" Height="15" Stretch="Uniform"
-                              Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
-                              StrokeThickness="1.9" StrokeLineJoin="Round" StrokeStartLineCap="Round"
-                              StrokeEndLineCap="Round" Fill="Transparent"/>
-                        <TextBlock Text="Project" Margin="7,0,0,0"/>
-                    </StackPanel>
-                </Button>
-                <Button x:Name="LibraryBtn" Grid.Column="7" Style="{StaticResource LabelButton}" Margin="10,0,0,0"
-                        ToolTip="Document library — 500+ PDFs (Ctrl+L)" Click="Library_Click">
-                    <StackPanel Orientation="Horizontal">
-                        <Path Data="{StaticResource IconLibrary}" Width="15" Height="15" Stretch="Uniform"
-                              Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
-                              StrokeThickness="1.9" StrokeLineJoin="Round" Fill="Transparent"/>
-                        <TextBlock x:Name="LibraryBtnText" Text="Library" Margin="7,0,0,0"/>
-                    </StackPanel>
-                </Button>
-                <Button x:Name="CheckUpdatesBtn" Grid.Column="11" Style="{StaticResource LabelButton}"
-                        Margin="8,0,0,0" ToolTip="Check for updates" Click="CheckUpdates_Click">
-                    <Path Data="{StaticResource IconRefresh}" Width="17" Height="17" Stretch="Uniform" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="1.9" StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Fill="Transparent"/>
-                </Button>
-                <Button x:Name="ShortcutBtn" Grid.Column="12" Style="{StaticResource LabelButton}"
-                        Margin="8,0,0,0"
-                        ToolTip="Create/repair Desktop shortcut + PDF Open with"
-                        Click="Shortcut_Click">
-                    <Path Data="{StaticResource IconShortcut}" Width="17" Height="17" Stretch="Uniform" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="1.9" StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Fill="Transparent"/>
-                </Button>
-                <Button x:Name="AboutBtn" Grid.Column="13" Style="{StaticResource LabelButton}"
-                        Margin="8,0,0,0" ToolTip="About AnyInk" Click="About_Click">
-                    <Path Data="{StaticResource IconInfo}" Width="17" Height="17" Stretch="Uniform" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="1.9" StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Fill="Transparent"/>
-                </Button>
-                <Button x:Name="ClockBtn" Grid.Column="14" Style="{StaticResource LabelButton}"
-                        Margin="8,0,0,0"
+                <Button x:Name="ClockBtn" Grid.Column="6" Style="{StaticResource LabelButton}"
+                        Margin="16,0,0,0"
                         ToolTip="Clock on/off — shows the time top-right, also in fullscreen"
                         Click="Clock_Click">
                     <StackPanel Orientation="Horizontal">
@@ -196,19 +189,7 @@
                         <TextBlock x:Name="ClockBtnText" Text="Clock: On" Margin="7,0,0,0"/>
                     </StackPanel>
                 </Button>
-                <Button x:Name="ScreenAnnotateBtn" Grid.Column="15" Style="{StaticResource LabelButton}"
-                        Margin="8,0,0,0"
-                        ToolTip="Screen annotate: shrink AnyInk to a floating bubble, use any app/browser behind it, tap the bubble to draw over the screen"
-                        Click="ScreenAnnotate_Click">
-                    <StackPanel Orientation="Horizontal">
-                        <Path Data="{StaticResource IconScreen}" Width="15" Height="15" Stretch="Uniform"
-                              Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
-                              StrokeThickness="1.9" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
-                              StrokeLineJoin="Round" Fill="Transparent"/>
-                        <TextBlock Text="Screen" Margin="7,0,0,0"/>
-                    </StackPanel>
-                </Button>
-                <Button Grid.Column="16" Style="{StaticResource ToolButton}" Margin="8,0,0,0"
+                <Button Grid.Column="7" Style="{StaticResource ToolButton}" Margin="8,0,0,0"
                         ToolTip="Fullscreen (F11)" Click="Fullscreen_Click">
                     <Path Data="{StaticResource IconFullscreen}" Width="17" Height="17" Stretch="Uniform"
                           Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
@@ -263,22 +244,25 @@
                     <TextBlock Text="Your page. Your zoom. Your ink."
                                Foreground="{StaticResource AccentSoftBrush}" FontSize="14"
                                HorizontalAlignment="Center" Margin="0,6,0,0"/>
-                    <TextBlock Text="Open PDFs or images (500+ at once), import a folder, or drag and drop here."
+                    <TextBlock Text="Start on a blank page, open PDFs or images (500+ at once), import a folder, or drag and drop here."
                                Foreground="{StaticResource MutedBrush}" FontSize="13"
                                HorizontalAlignment="Center" Margin="0,18,0,0"/>
                     <WrapPanel HorizontalAlignment="Center" Margin="0,16,0,0" MaxWidth="640">
                         <Button Style="{StaticResource AccentButton}" Content="Open files  (Ctrl+O)"
-                                Padding="22,10" FontSize="14" Click="Open_Click"/>
-                        <Button Style="{StaticResource LabelButton}" Content="Open project (.anyink)"
-                                Padding="22,10" FontSize="14" Margin="10,0,0,0" Click="OpenProject_Click"
+                                Padding="22,10" FontSize="14" Margin="6" Click="Open_Click"/>
+                        <Button Style="{StaticResource AccentButton}" Content="New blank page  (Ctrl+N)"
+                                Padding="22,10" FontSize="14" Margin="6" Click="NewBlankPage_Click"
+                                ToolTip="Start annotating on a blank landscape page — no PDF needed"/>
+                        <Button Style="{StaticResource LabelButton}" Content="Open project (.ink)"
+                                Padding="22,10" FontSize="14" Margin="6" Click="OpenProject_Click"
                                 ToolTip="Open a saved AnyInk project with editable annotations"/>
                         <Button Style="{StaticResource LabelButton}" Content="Import folder"
-                                Padding="22,10" FontSize="14" Margin="10,0,0,0" Click="ImportFolder_Click"/>
+                                Padding="22,10" FontSize="14" Margin="6" Click="ImportFolder_Click"/>
                         <Button Style="{StaticResource LabelButton}" Content="Desktop shortcut"
-                                Padding="22,10" FontSize="14" Margin="10,0,0,0" Click="Shortcut_Click"
+                                Padding="22,10" FontSize="14" Margin="6" Click="Shortcut_Click"
                                 ToolTip="Create Desktop shortcut + PDF Open with"/>
                         <Button Style="{StaticResource LabelButton}" Content="About"
-                                Padding="22,10" FontSize="14" Margin="10,0,0,0" Click="About_Click"
+                                Padding="22,10" FontSize="14" Margin="6" Click="About_Click"
                                 ToolTip="About AnyInk and its creator"/>
                     </WrapPanel>
                     <TextBlock x:Name="StartVersionText" Text="Free and open source (MIT) · by AhsAn"
@@ -528,8 +512,8 @@
             </Border>
 
             <!-- Document library (500+ files, path-only sessions) -->
-            <Border x:Name="LibraryPanel" Visibility="Collapsed" HorizontalAlignment="Right"
-                    VerticalAlignment="Stretch" Width="320" Margin="0,12,12,62"
+            <Border x:Name="LibraryPanel" Visibility="Collapsed" HorizontalAlignment="Left"
+                    VerticalAlignment="Stretch" Width="320" Margin="12,12,0,62"
                     Background="{StaticResource PanelBrush}" BorderBrush="{StaticResource BorderBrush2}"
                     BorderThickness="1" CornerRadius="14" Padding="14">
                 <DockPanel>
@@ -711,6 +695,8 @@
                             <ColumnDefinition Width="140"/>
                         </Grid.ColumnDefinitions>
                         <StackPanel Margin="0,0,12,0">
+                            <TextBlock Text="Shape thickness" Foreground="{StaticResource TextBrush}"
+                                       FontSize="12.5" FontWeight="Bold" Margin="2,2,0,2"/>
                             <!-- Thickness slider + preview dot (top) -->
                             <Grid>
                                 <Grid.ColumnDefinitions>
@@ -720,7 +706,7 @@
                                 <Slider x:Name="ShapeThickSlider" Minimum="0.5" Maximum="24"
                                         TickFrequency="0.1" IsSnapToTickEnabled="True"
                                         VerticalAlignment="Center"
-                                        ToolTip="Shape thickness (same as pen thickness)"/>
+                                        ToolTip="Shape thickness — drag to change, works live"/>
                                 <Grid Grid.Column="1" Width="52" Height="52" Margin="10,0,0,0"
                                       ToolTip="Ink size preview">
                                     <Ellipse Fill="#1E293B" Stroke="{StaticResource BorderBrush2}"
@@ -757,7 +743,7 @@
                                     BorderThickness="1" CornerRadius="12" Padding="7" Margin="0,5,0,0">
                                 <UniformGrid x:Name="ShapeSlotPanel" Columns="3"/>
                             </Border>
-                            <TextBlock Text="Tap a colour, then eyedropper picks from the slide into that slot."
+                            <TextBlock Text="Eyedropper picks a custom colour. Pencil badge edits a front colour."
                                        Foreground="{StaticResource MutedBrush}" FontSize="10.5"
                                        TextWrapping="Wrap" Margin="2,7,0,0"/>
                             <!-- Geometry colour wheel + hex: edits the
@@ -943,6 +929,8 @@
                             <ColumnDefinition Width="140"/>
                         </Grid.ColumnDefinitions>
                         <StackPanel Margin="0,0,12,0">
+                            <TextBlock Text="Pen thickness" Foreground="{StaticResource TextBrush}"
+                                       FontSize="12.5" FontWeight="Bold" Margin="2,2,0,2"/>
                             <!-- Thickness slider + preview dot (top) -->
                             <Grid>
                                 <Grid.ColumnDefinitions>
@@ -970,6 +958,25 @@
                                     Margin="0,8,0,0">
                                 <UniformGrid x:Name="PenTypePanel" Columns="4"/>
                             </Border>
+                            <!-- Stamp icons (replace Marker): tap one,
+                                 then tap the slide to place it. -->
+                            <Border x:Name="StampPanelBorder" Visibility="Collapsed"
+                                    Background="#0A101F" BorderBrush="{StaticResource BorderBrush2}"
+                                    BorderThickness="1" CornerRadius="12" Padding="6"
+                                    Margin="0,8,0,0">
+                                <StackPanel>
+                                    <TextBlock Text="STAMP — tap the slide to place it"
+                                               Foreground="{StaticResource MutedBrush}"
+                                               FontSize="10.5" FontWeight="Bold" Margin="4,2,0,6"/>
+                                    <UniformGrid x:Name="StampPanel" Columns="4"/>
+                                    <TextBlock Text="Stamp size" Foreground="{StaticResource TextBrush}"
+                                               FontSize="12.5" FontWeight="Bold" Margin="4,8,0,2"/>
+                                    <Slider x:Name="StampSizeSlider" Minimum="4" Maximum="72"
+                                            TickFrequency="1" IsSnapToTickEnabled="True"
+                                            VerticalAlignment="Center"
+                                            ToolTip="Stamp size — tiny stars to big markers"/>
+                                </StackPanel>
+                            </Border>
                         </StackPanel>
                         <!-- Colour grid (right): 5 front slots + eyedropper -->
                         <StackPanel Grid.Column="1">
@@ -987,7 +994,7 @@
                                     BorderThickness="1" CornerRadius="12" Padding="7" Margin="0,5,0,0">
                                 <UniformGrid x:Name="PenSlotPanel" Columns="3"/>
                             </Border>
-                            <TextBlock Text="Tap a colour, then wheel / hex / eyedropper edits that slot."
+                            <TextBlock Text="Wheel / hex / eyedropper = custom colour. Pencil badge on a slot edits that front colour."
                                        Foreground="{StaticResource MutedBrush}" FontSize="10.5"
                                        TextWrapping="Wrap" Margin="2,7,0,0"/>
                         </StackPanel>
@@ -999,7 +1006,7 @@
                             <ColumnDefinition Width="*"/>
                         </Grid.ColumnDefinitions>
                         <controls:ColorWheel x:Name="ColorWheelControl" Width="150" Height="150"
-                                             ToolTip="Drag to pick any colour for the selected front slot"/>
+                                             ToolTip="Drag to pick any custom colour (front five unchanged)"/>
                         <StackPanel Grid.Column="1" Margin="14,0,0,0">
                             <TextBlock Text="COLOUR WHEEL" Foreground="{StaticResource MutedBrush}"
                                        FontSize="11" FontWeight="Bold"/>
@@ -1093,7 +1100,7 @@
                                     BorderThickness="1" CornerRadius="12" Padding="7" Margin="0,5,0,0">
                                 <UniformGrid x:Name="HlSlotPanel" Columns="3"/>
                             </Border>
-                            <TextBlock Text="Tap a colour, then wheel / hex / eyedropper edits that slot."
+                            <TextBlock Text="Wheel / hex / eyedropper = custom colour. Pencil badge on a slot edits that front colour."
                                        Foreground="{StaticResource MutedBrush}" FontSize="10.5"
                                        TextWrapping="Wrap" Margin="2,7,0,0"/>
                         </StackPanel>
@@ -1105,7 +1112,7 @@
                             <ColumnDefinition Width="*"/>
                         </Grid.ColumnDefinitions>
                         <controls:ColorWheel x:Name="HlColorWheelControl" Width="150" Height="150"
-                                             ToolTip="Drag to pick any colour for the selected front slot"/>
+                                             ToolTip="Drag to pick any custom colour (front five unchanged)"/>
                         <StackPanel Grid.Column="1" Margin="14,0,0,0">
                             <TextBlock Text="COLOUR WHEEL" Foreground="{StaticResource MutedBrush}"
                                        FontSize="11" FontWeight="Bold"/>
@@ -1134,9 +1141,10 @@
                 </StackPanel>
             </Border>
 
-            <!-- Eraser options popover -->
+            <!-- Eraser options: three modes, each labelled with
+                 what it does (teacher request). -->
             <Border x:Name="EraserPop" Visibility="Collapsed" HorizontalAlignment="Left"
-                    VerticalAlignment="Bottom" Width="256" Margin="230,0,0,72"
+                    VerticalAlignment="Bottom" Width="340" Margin="230,0,0,72"
                     Background="{StaticResource PanelBrush}" BorderBrush="{StaticResource BorderBrush2}"
                     BorderThickness="1" CornerRadius="14" Padding="14">
                 <Border.Effect>
@@ -1145,16 +1153,81 @@
                 <StackPanel>
                     <TextBlock Text="ERASER" Foreground="{StaticResource MutedBrush}" FontSize="11"
                                FontWeight="Bold" Margin="0,0,0,9"/>
-                    <UniformGrid Columns="2">
-                        <Button Style="{StaticResource LabelButton}" MinHeight="56" Margin="0,0,4,0"
-                                ToolTip="Stroke eraser — tap ink to remove whole strokes" Click="StrokeEraser_Click">
-                            <Path Data="{StaticResource IconEraser}" Width="28" Height="28" Stretch="Uniform" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="1.9" StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Fill="Transparent"/>
-                        </Button>
-                        <Button Style="{StaticResource LabelButton}" MinHeight="56" Margin="4,0,0,0"
-                                ToolTip="Clear all ink on this page" Click="ClearPage_Click">
-                            <Path Data="{StaticResource IconClearInk}" Width="28" Height="28" Stretch="Uniform" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="1.9" StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Fill="Transparent"/>
-                        </Button>
-                    </UniformGrid>
+                    <Button x:Name="EraserPartialBtn" Style="{StaticResource LabelButton}"
+                            MinHeight="58" Margin="0,0,0,7" HorizontalContentAlignment="Left"
+                            ToolTip="Partial erase: only the part you touch is erased, the rest of the stroke stays"
+                            Click="EraserPartial_Click">
+                        <StackPanel Orientation="Horizontal">
+                            <Path Data="{StaticResource IconEraser}" Width="26" Height="26" Stretch="Uniform" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="1.9" StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Fill="Transparent" VerticalAlignment="Center"/>
+                            <StackPanel Margin="12,0,0,0" VerticalAlignment="Center">
+                                <TextBlock Text="Partial" FontWeight="Bold" FontSize="13.5"/>
+                                <TextBlock Text="Only the touched part is erased" FontSize="11.5" Opacity="0.75"/>
+                            </StackPanel>
+                        </StackPanel>
+                    </Button>
+                    <Button x:Name="EraserStrokeBtn" Style="{StaticResource LabelButton}"
+                            MinHeight="58" Margin="0,0,0,7" HorizontalContentAlignment="Left"
+                            ToolTip="Stroke erase: touching a stroke removes the whole stroke"
+                            Click="EraserStroke_Click">
+                        <StackPanel Orientation="Horizontal">
+                            <Path Data="{StaticResource IconEraser}" Width="26" Height="26" Stretch="Uniform" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="1.9" StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Fill="Transparent" VerticalAlignment="Center"/>
+                            <StackPanel Margin="12,0,0,0" VerticalAlignment="Center">
+                                <TextBlock Text="Whole stroke" FontWeight="Bold" FontSize="13.5"/>
+                                <TextBlock Text="Touch a stroke to remove it all" FontSize="11.5" Opacity="0.75"/>
+                            </StackPanel>
+                        </StackPanel>
+                    </Button>
+                    <Button x:Name="EraserClearBtn" Style="{StaticResource LabelButton}"
+                            MinHeight="58" HorizontalContentAlignment="Left"
+                            ToolTip="Clear all: one tap clears all ink on this page (Ctrl+Z brings it back)"
+                            Click="EraserClear_Click">
+                        <StackPanel Orientation="Horizontal">
+                            <Path Data="{StaticResource IconClearInk}" Width="26" Height="26" Stretch="Uniform" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="1.9" StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Fill="Transparent" VerticalAlignment="Center"/>
+                            <StackPanel Margin="12,0,0,0" VerticalAlignment="Center">
+                                <TextBlock Text="Clear all" FontWeight="Bold" FontSize="13.5"/>
+                                <TextBlock Text="One tap clears the whole page" FontSize="11.5" Opacity="0.75"/>
+                            </StackPanel>
+                        </StackPanel>
+                    </Button>
+                </StackPanel>
+            </Border>
+
+            <!-- Selection options: Lasso first (priority), Rectangle
+                 inside — one toolbar button for both. -->
+            <Border x:Name="SelectPop" Visibility="Collapsed" HorizontalAlignment="Left"
+                    VerticalAlignment="Bottom" Width="320" Margin="330,0,0,72"
+                    Background="{StaticResource PanelBrush}" BorderBrush="{StaticResource BorderBrush2}"
+                    BorderThickness="1" CornerRadius="14" Padding="14">
+                <Border.Effect>
+                    <DropShadowEffect BlurRadius="24" ShadowDepth="5" Opacity="0.5" Color="Black"/>
+                </Border.Effect>
+                <StackPanel>
+                    <TextBlock Text="SELECT" Foreground="{StaticResource MutedBrush}" FontSize="11"
+                               FontWeight="Bold" Margin="0,0,0,9"/>
+                    <Button x:Name="SelectLassoBtn" Style="{StaticResource LabelButton}"
+                            MinHeight="58" Margin="0,0,0,7" HorizontalContentAlignment="Left"
+                            ToolTip="Lasso (Q): draw a loop around annotations to select them"
+                            Click="SelectLasso_Click">
+                        <StackPanel Orientation="Horizontal">
+                            <Path Data="{StaticResource IconLasso}" Width="26" Height="26" Stretch="Uniform" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="1.9" StrokeLineJoin="Round" StrokeDashArray="3 2" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Fill="Transparent" VerticalAlignment="Center"/>
+                            <StackPanel Margin="12,0,0,0" VerticalAlignment="Center">
+                                <TextBlock Text="Lasso" FontWeight="Bold" FontSize="13.5"/>
+                                <TextBlock Text="Draw a loop around the ink" FontSize="11.5" Opacity="0.75"/>
+                            </StackPanel>
+                        </StackPanel>
+                    </Button>
+                    <Button x:Name="SelectRectBtn" Style="{StaticResource LabelButton}"
+                            MinHeight="58" HorizontalContentAlignment="Left"
+                            ToolTip="Rectangle (S): drag a box to select annotations"
+                            Click="SelectRect_Click">
+                        <StackPanel Orientation="Horizontal">
+                            <Path Data="{StaticResource IconSelect}" Width="26" Height="26" Stretch="Uniform" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="1.9" StrokeLineJoin="Round" StrokeDashArray="3 2" Fill="Transparent" VerticalAlignment="Center"/>
+                            <StackPanel Margin="12,0,0,0" VerticalAlignment="Center">
+                                <TextBlock Text="Rectangle" FontWeight="Bold" FontSize="13.5"/>
+                                <TextBlock Text="Drag a box around the ink" FontSize="11.5" Opacity="0.75"/>
+                            </StackPanel>
+                        </StackPanel>
+                    </Button>
                 </StackPanel>
             </Border>
 
@@ -1175,9 +1248,12 @@
                     <TextBlock Text="Your page. Your zoom. Your ink."
                                Foreground="{StaticResource AccentSoftBrush}" FontSize="13"
                                HorizontalAlignment="Center" Margin="0,4,0,0"/>
-                    <TextBlock x:Name="AboutVersionText" Text="Version 0.5.0"
+                    <TextBlock x:Name="AboutVersionText" Text="Version 0.6.0"
                                Foreground="{StaticResource MutedBrush}" FontSize="12"
                                HorizontalAlignment="Center" Margin="0,6,0,0"/>
+                    <TextBlock x:Name="AboutGraphicsText" Text="Graphics: -"
+                               Foreground="{StaticResource MutedBrush}" FontSize="12"
+                               HorizontalAlignment="Center" Margin="0,3,0,0"/>
                     <Ellipse Width="104" Height="104" HorizontalAlignment="Center" Margin="0,16,0,0"
                              Stroke="{StaticResource AccentSoftBrush}" StrokeThickness="2.5"
                              RenderOptions.BitmapScalingMode="HighQuality">
@@ -1191,13 +1267,29 @@
                     <TextBlock Text="Annotating A4 PDFs in the browser was painful: pages shrank small on a wide monitor and writing on them was a struggle. AnyInk was made to solve that problem, free for every teacher and student."
                                Foreground="{StaticResource MutedBrush}" FontSize="12.5"
                                TextWrapping="Wrap" TextAlignment="Center" Margin="0,10,0,0"/>
+                    <TextBlock Text="Editable project files use the short .ink extension."
+                               Foreground="{StaticResource MutedBrush}" FontSize="12"
+                               TextWrapping="Wrap" TextAlignment="Center" Margin="0,10,0,0"/>
                     <TextBlock Text="Free and open source · MIT License"
                                Foreground="{StaticResource MutedBrush}" FontSize="12"
                                HorizontalAlignment="Center" Margin="0,14,0,0"/>
                     <TextBlock Text="Built with PDFtoImage (PDFium/SkiaSharp) and PdfSharpCore. Thank you to their authors."
                                Foreground="{StaticResource MutedBrush}" FontSize="11"
                                TextWrapping="Wrap" TextAlignment="Center" Margin="0,6,0,0"/>
-                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Margin="0,20,0,0">
+                    <Button x:Name="AboutCheckUpdatesBtn" Style="{StaticResource LabelButton}"
+                            Content="Check for updates"
+                            Padding="20,9" Margin="0,18,0,0"
+                            Click="CheckUpdates_Click"
+                            ToolTip="Check GitHub for a newer AnyInk version"/>
+                    <TextBlock x:Name="AboutUpdateStatus" Text=""
+                               Foreground="{StaticResource MutedBrush}" FontSize="12"
+                               TextWrapping="Wrap" TextAlignment="Center" Margin="0,8,0,0"/>
+                    <Button Style="{StaticResource AccentButton}"
+                            Content="Set AnyInk for PDF files"
+                            Padding="20,9" Margin="0,12,0,0"
+                            Click="SetPdfDefault_Click"
+                            ToolTip="Make PDF files show the AnyInk PDF icon (opens Windows Default apps)"/>
+                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Margin="0,12,0,0">
                         <Button Style="{StaticResource AccentButton}" Content="GitHub"
                                 Padding="20,9" Click="AboutGitHub_Click"
                                 ToolTip="github.com/Ahsann4567/AnyInk"/>
@@ -1301,24 +1393,44 @@
             <Canvas x:Name="RadialCanvas" Visibility="Collapsed" Background="Transparent"/>
 
             <!-- Bottom-center floating toolbar -->
+            <!-- Light glass: translucent gradient + highlight border
+                 + soft shadow. NO blur effect (board lag); the slide
+                 shows through gently, icons stay readable. -->
+            <!-- Cache host (v0.6.9): BitmapCache is set on this outer
+                 border in code so the glass + drop shadow raster is
+                 cached instead of re-rastered over the moving page.
+                 The transparent 44px padding gives the shadow room
+                 inside the cache bounds (a cache on the glass border
+                 itself would clip the shadow to its bounds); no
+                 Background, so the padding never blocks writing.
+                 Bottom padding 0 keeps the glass flush with the
+                 bottom edge exactly as before. -->
             <Border x:Name="Toolbar" HorizontalAlignment="Center" VerticalAlignment="Bottom"
-                    Margin="0" Background="{StaticResource PanelBrush}"
-                    BorderBrush="{StaticResource BorderBrush2}" BorderThickness="1,1,1,0"
-                    CornerRadius="17,17,0,0" Padding="9,7,9,5">
+                    Margin="0" Padding="44,44,44,0">
+            <Border x:Name="ToolbarGlass"
+                    BorderBrush="#B8FFFFFF" BorderThickness="1,1,1,0"
+                    CornerRadius="19,19,0,0" Padding="9,7,9,5">
+                <Border.Background>
+                    <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+                        <GradientStop Color="#8C465A7D" Offset="0"/>
+                        <GradientStop Color="#66364A68" Offset="0.45"/>
+                        <GradientStop Color="#99202E47" Offset="1"/>
+                    </LinearGradientBrush>
+                </Border.Background>
                 <Border.Effect>
-                    <DropShadowEffect BlurRadius="26" ShadowDepth="6" Opacity="0.55" Color="Black"/>
+                    <DropShadowEffect BlurRadius="30" ShadowDepth="7" Opacity="0.62" Color="Black"/>
                 </Border.Effect>
                 <StackPanel x:Name="ToolbarContent" Orientation="Horizontal" VerticalAlignment="Center">
                     <Border x:Name="Grip" Cursor="Hand" Padding="9,12" Background="Transparent"
                             ToolTip="Tap the dots to hide the toolbar into a bubble (Ctrl+H)"
                             MouseLeftButtonDown="Grip_MouseLeftButtonDown">
                         <UniformGrid Columns="2" Rows="3">
-                            <Ellipse Width="4" Height="4" Margin="1.5" Fill="#475569"/>
-                            <Ellipse Width="4" Height="4" Margin="1.5" Fill="#475569"/>
-                            <Ellipse Width="4" Height="4" Margin="1.5" Fill="#475569"/>
-                            <Ellipse Width="4" Height="4" Margin="1.5" Fill="#475569"/>
-                            <Ellipse Width="4" Height="4" Margin="1.5" Fill="#475569"/>
-                            <Ellipse Width="4" Height="4" Margin="1.5" Fill="#475569"/>
+                            <Ellipse Width="4" Height="4" Margin="1.5" Fill="#CBD5E1"/>
+                            <Ellipse Width="4" Height="4" Margin="1.5" Fill="#CBD5E1"/>
+                            <Ellipse Width="4" Height="4" Margin="1.5" Fill="#CBD5E1"/>
+                            <Ellipse Width="4" Height="4" Margin="1.5" Fill="#CBD5E1"/>
+                            <Ellipse Width="4" Height="4" Margin="1.5" Fill="#CBD5E1"/>
+                            <Ellipse Width="4" Height="4" Margin="1.5" Fill="#CBD5E1"/>
                         </UniformGrid>
                     </Border>
 
@@ -1366,17 +1478,12 @@
                               StrokeThickness="1.9" StrokeLineJoin="Round" StrokeStartLineCap="Round"
                               StrokeEndLineCap="Round" Fill="Transparent"/>
                     </Button>
-                    <Button x:Name="SelectBtn" Style="{StaticResource ToolButton}" Tag="Select"
-                            ToolTip="Select (S): drag a box, then move / resize / Delete annotations"
-                            Click="Tool_Click">
-                        <Path Data="{StaticResource IconSelect}" Width="18" Height="18" Stretch="Uniform"
-                              Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
-                              StrokeThickness="1.9" StrokeLineJoin="Round" StrokeDashArray="3 2" Fill="Transparent"/>
-                    </Button>
-                    <Button x:Name="LassoBtn" Style="{StaticResource ToolButton}" Tag="Lasso"
-                            ToolTip="Lasso (Q): draw a loop around annotations to select them, then move / resize / duplicate / delete"
-                            Click="Tool_Click">
-                        <Path Data="{StaticResource IconLasso}" Width="18" Height="18" Stretch="Uniform"
+                    <!-- One Select button: Lasso first (priority),
+                         Rectangle inside its options. -->
+                    <Button x:Name="SelectBtn" Style="{StaticResource ToolButton}" Tag="Lasso"
+                            ToolTip="Select: Lasso loop (Q) — click again for Lasso / Rectangle options"
+                            Click="SelectTool_Click">
+                        <Path x:Name="SelectBtnIcon" Data="{StaticResource IconLasso}" Width="18" Height="18" Stretch="Uniform"
                               Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
                               StrokeThickness="1.9" StrokeLineJoin="Round" StrokeDashArray="3 2"
                               StrokeStartLineCap="Round" StrokeEndLineCap="Round" Fill="Transparent"/>
@@ -1486,6 +1593,7 @@
                     </Button>
                 </StackPanel>
             </Border>
+            </Border>
 
             <!-- Collapsed toolbar bubble: round pen bubble, defaults to
                  the LEFT side. Tap to expand, drag to move.
@@ -1494,7 +1602,7 @@
                     Width="56" Height="56"
                     HorizontalAlignment="Left" VerticalAlignment="Top"
                     CornerRadius="28" Cursor="Hand"
-                    BorderBrush="#C7D2FE" BorderThickness="1.5"
+                    BorderBrush="#40FFFFFF" BorderThickness="1"
                     ToolTip="Tap to show the toolbar · drag to move it (Ctrl+H)">
                 <Border.Background>
                     <RadialGradientBrush Center="0.35,0.3" GradientOrigin="0.35,0.3" RadiusX="0.85" RadiusY="0.85">
@@ -1503,9 +1611,6 @@
                         <GradientStop Color="#312E81" Offset="1"/>
                     </RadialGradientBrush>
                 </Border.Background>
-                <Border.Effect>
-                    <DropShadowEffect BlurRadius="22" ShadowDepth="5" Opacity="0.55" Color="Black"/>
-                </Border.Effect>
                 <Grid>
                     <Ellipse Width="44" Height="44" HorizontalAlignment="Center" VerticalAlignment="Center"
                              Stroke="#66FFFFFF" StrokeThickness="1.2" Fill="#1AFFFFFF"/>

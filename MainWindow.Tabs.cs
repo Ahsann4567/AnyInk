@@ -9,7 +9,7 @@ using AhsAnnotate.Services;
 namespace AhsAnnotate;
 
 /// <summary>
-/// Document tabs (v0.4.0) + raw/editable .ahsa project files.
+/// Document tabs (v0.4.0) + raw/editable .ink project files.
 ///
 /// Each tab owns its document, page sequence, ink, current page,
 /// undo/redo stacks and view (zoom + pan). The MainWindow fields
@@ -32,7 +32,7 @@ public partial class MainWindow
         public Stack<UndoEntry> Undo { get; set; } = new();
         public Stack<UndoEntry> Redo { get; set; } = new();
         public LibraryEntry? Entry { get; set; }
-        /// <summary>.ahsa path when this tab came from / was saved as a
+        /// <summary>Project (.ink) path when this tab came from / was saved as a
         /// project (Ctrl+S then saves straight back to it).</summary>
         public string? ProjectPath { get; set; }
         /// <summary>Original source file name (project manifest).</summary>
@@ -110,7 +110,6 @@ public partial class MainWindow
         _thumbCts?.Cancel();
         _thumbsLoaded = false;
 
-        FileChip.Text = tab.Doc.DisplayName;
         Title = tab.Doc.DisplayName + " — AnyInk";
         StartScreen.Visibility = Visibility.Collapsed;
         CloseFileBtn.Visibility = Visibility.Visible;
@@ -148,11 +147,13 @@ public partial class MainWindow
     {
         bool open = _doc != null;
         ExportPdfBtn.IsEnabled = open;
+        if (ExportPdfMenuBtn != null) ExportPdfMenuBtn.IsEnabled = open;
         ExportPngBtn.IsEnabled = open;
-        if (AddPageBtn != null) AddPageBtn.IsEnabled = open;
-        if (DeletePageBtn != null) DeletePageBtn.IsEnabled = open;
+        
+        
         if (AddPageToolbarBtn != null) AddPageToolbarBtn.IsEnabled = open;
         if (SaveProjectBtn != null) SaveProjectBtn.IsEnabled = open;
+        if (SaveProjectAsBtn != null) SaveProjectAsBtn.IsEnabled = open;
     }
 
     /// <summary>Closes one tab (autosaved first; the file/project on
@@ -312,7 +313,39 @@ public partial class MainWindow
     private void TabPlus_Click(object sender, RoutedEventArgs e) =>
         Open_Click(sender, e);
 
-    // ----- Project file (.anyink): save / open -----
+    /// <summary>New blank page (most important start): annotation
+    /// with no PDF at all — one blank landscape 16:9 page in a new
+    /// tab, add pages and use every tool, save .ink / export as
+    /// usual. Each click is a fresh blank document.</summary>
+    private void NewBlankPage_Click(object sender, RoutedEventArgs e)
+    {
+        if (_closing) return;
+        SaveCurrentSync();
+        CaptureActiveTab();
+        var doc = DocumentService.CreateBlankLandscape();
+        var tab = new DocumentTab
+        {
+            Doc = doc,
+            // The first page is a real blank entry (not the generated
+            // PDF's original page): page colour must recolour it at
+            // once, exactly like an added page. The generated PDF is
+            // only the export/project carrier.
+            Pages = new List<PageEntry>
+            {
+                PageEntry.Blank(960, 540, "#FFFFFFFF")
+            },
+            Strokes = new List<Stroke>(),
+            Page = 0,
+            Entry = null,
+            SourceName = doc.DisplayName,
+            Mode = ViewMode.FitPage,
+        };
+        _tabs.Add(tab);
+        _activeTab = null; // force full activation path
+        _ = ActivateTabAsync(tab);
+    }
+
+    // ----- Project file (.ink): save / open -----
 
     private void SaveProject_Click(object sender, RoutedEventArgs e) =>
         _ = SaveProjectAsync(saveAs: false);
@@ -321,7 +354,7 @@ public partial class MainWindow
         _ = SaveProjectAsync(saveAs: true);
 
     /// <summary>
-    /// Saves the active tab as a raw/editable .ahsa project: embedded
+    /// Saves the active tab as a raw/editable .ink project: embedded
     /// source document + page sequence + ink + page images. Ctrl+S
     /// saves straight back to the project path when there is one;
     /// otherwise (or Ctrl+Shift+S) a save dialog asks where.
@@ -334,8 +367,8 @@ public partial class MainWindow
         {
             var dialog = new SaveFileDialog
             {
-                Title = "Save editable project (.anyink)",
-                Filter = "AnyInk project|*.anyink|Legacy project (.ahsa)|*.ahsa",
+                Title = "Save editable project (.ink)",
+                Filter = "AnyInk project (.ink)|*.ink",
                 FileName = Path.GetFileNameWithoutExtension(
                                _doc.DisplayName) + ProjectFile.Extension,
                 DefaultExt = ProjectFile.Extension,
@@ -428,15 +461,15 @@ public partial class MainWindow
     {
         var dialog = new OpenFileDialog
         {
-            Title = "Open AnyInk project (.anyink)",
-            Filter = "AnyInk project|*.anyink;*.ahsa|All files|*.*",
+            Title = "Open AnyInk project (.ink)",
+            Filter = "AnyInk project|*.ink;*.AhsAn;*.anyink;*.ahsa|All files|*.*",
         };
         if (dialog.ShowDialog(this) == true)
             _ = OpenProjectAsync(dialog.FileName);
     }
 
     /// <summary>
-    /// Opens a .ahsa project as a new tab (or activates its existing
+    /// Opens a .ink project as a new tab (or activates its existing
     /// tab): embedded document, page sequence and re-editable ink
     /// restored, page images extracted beside the autosave, exact
     /// page/view from the manifest. A newer autosave for the same

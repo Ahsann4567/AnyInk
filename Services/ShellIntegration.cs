@@ -85,8 +85,9 @@ public static class ShellIntegration
                                   : ShellLogic.DefaultIcon(exe));
         SetKey(ShellLogic.ProgIdCommandKey, "", ShellLogic.OpenCommand(exe));
         SetKey(ShellLogic.PdfOpenWithKey, ShellLogic.ProgId, "");
-        // .anyink projects open the same way (double-click / Open
-        // with); legacy .ahsa files register under the same ProgId.
+        // .ink projects open the same way (double-click / Open
+        // with); legacy .AhsAn/.anyink/.ahsa files register under
+        // the same ProgId.
         SetKey(ShellLogic.ProjectProgIdKey, "",
                ShellLogic.ProjectProgIdDescription);
         SetKey(ShellLogic.ProjectProgIdIconKey, "",
@@ -98,10 +99,58 @@ public static class ShellIntegration
         SetKey(ShellLogic.ProjectOpenWithKey, ShellLogic.ProjectProgId, "");
         SetKey(ShellLogic.LegacyProjectOpenWithKey,
                ShellLogic.ProjectProgId, "");
+        SetKey(ShellLogic.OlderLegacyProjectOpenWithKey,
+               ShellLogic.ProjectProgId, "");
+        SetKey(ShellLogic.OldestLegacyProjectOpenWithKey,
+               ShellLogic.ProjectProgId, "");
+
+        // Default-apps capability registration. This is the missing
+        // piece behind "PDF files don't show our icon": Explorer
+        // shows the DEFAULT app's icon, and Windows only offers an
+        // app as a default choice when it registers capabilities.
+        // We register; the user chooses in Settings.
+        SetKey(ShellLogic.CapabilitiesKey, "ApplicationName",
+               ShellLogic.AppDisplayName);
+        SetKey(ShellLogic.CapabilitiesKey, "ApplicationDescription",
+               ShellLogic.AppDescription);
+        SetKey(ShellLogic.CapabilitiesKey, "ApplicationIcon",
+               ShellLogic.DefaultIcon(exe));
+        SetKey(ShellLogic.CapabilitiesFileAssocKey, ".pdf",
+               ShellLogic.ProgId);
+        SetKey(ShellLogic.CapabilitiesFileAssocKey, ".ink",
+               ShellLogic.ProjectProgId);
+        SetKey(ShellLogic.CapabilitiesFileAssocKey, ".AhsAn",
+               ShellLogic.ProjectProgId);
+        SetKey(ShellLogic.CapabilitiesFileAssocKey, ".anyink",
+               ShellLogic.ProjectProgId);
+        SetKey(ShellLogic.CapabilitiesFileAssocKey, ".ahsa",
+               ShellLogic.ProjectProgId);
+        SetKey(ShellLogic.RegisteredApplicationsKey,
+               ShellLogic.AppDisplayName, ShellLogic.CapabilitiesKey);
 
         // Tell Explorer the association list changed so "Open with"
         // picks it up without a sign-out.
         SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, IntPtr.Zero, IntPtr.Zero);
+    }
+
+    /// <summary>Opens Windows Settings at AnyInk's default-apps page
+    /// (falls back to the general Default apps page).</summary>
+    public static void OpenDefaultAppsSettings()
+    {
+        foreach (string uri in new[]
+                 { ShellLogic.DefaultAppsUri, "ms-settings:defaultapps" })
+        {
+            try
+            {
+                System.Diagnostics.Process.Start(
+                    new System.Diagnostics.ProcessStartInfo(uri)
+                    { UseShellExecute = true });
+                return;
+            }
+            catch { /* try the next URI */ }
+        }
+        throw new InvalidOperationException(
+            "Windows Settings could not be opened.");
     }
 
     /// <summary>Extracts a bundled file-type icon (WPF resource) to

@@ -15,7 +15,7 @@ public sealed class OpenDocument
     public byte[]? PdfBytes { get; init; }
     public BitmapSource? ImageBitmap { get; init; }
     /// <summary>Original image file bytes (image documents), kept so a
-    /// .ahsa project can embed the source exactly as it was.</summary>
+    /// .ink project can embed the source exactly as it was.</summary>
     public byte[]? ImageBytes { get; init; }
 
     /// <summary>Page sizes in PDF points.</summary>
@@ -54,11 +54,36 @@ public static class DocumentService
         };
     }
 
+    /// <summary>Blank landscape start (no PDF needed): a real
+    /// one-page 16:9 PDF (960x540 pt = 1920x1080 ratio) generated
+    /// in memory, so every existing path — tabs, add page, tools,
+    /// autosave, .ink save, PDF/PNG export — works unchanged.
+    /// SourcePath is a unique AppData path (autosave identity);
+    /// the file itself need not exist.</summary>
+    public static OpenDocument CreateBlankLandscape()
+    {
+        using var pdf = new PdfSharpCore.Pdf.PdfDocument();
+        pdf.Info.Title = "Blank page";
+        pdf.Info.Creator = "AnyInk";
+        var page = pdf.AddPage();
+        page.Width = PdfSharpCore.Drawing.XUnit.FromPoint(960);
+        page.Height = PdfSharpCore.Drawing.XUnit.FromPoint(540);
+        using (var gfx = PdfSharpCore.Drawing.XGraphics.FromPdfPage(page))
+            gfx.DrawRectangle(PdfSharpCore.Drawing.XBrushes.White,
+                0, 0, 960, 540);
+        using var ms = new MemoryStream();
+        pdf.Save(ms, closeStream: false);
+        string sourcePath = Path.Combine(AnnotationStore.AppDataDir,
+            "blank-pages",
+            "blank-" + Guid.NewGuid().ToString("N") + ".pdf");
+        return OpenPdf(sourcePath, ms.ToArray(), "Blank page");
+    }
+
     public static OpenDocument OpenImage(string path) =>
         OpenImageBytes(path, File.ReadAllBytes(path), Path.GetFileName(path));
 
     /// <summary>Image document from embedded bytes (project file):
-    /// SourcePath is the .ahsa path, DisplayName the original name.</summary>
+    /// SourcePath is the .ink path, DisplayName the original name.</summary>
     public static OpenDocument OpenImageBytes(string sourcePath, byte[] bytes,
                                               string displayName)
     {
@@ -107,7 +132,20 @@ public static class DocumentService
         if (entry.IsImagePage)
         {
             var image = LoadPageImage(doc.SourcePath, entry);
-            if (image != null) return image;
+            if (image != null)
+            {
+                // Thumbnail renders (low dpi) must not retain a full
+                // 4K screenshot bitmap per page (audit H1).
+                if (dpi <= 60 && image.PixelWidth > 320)
+                {
+                    double scale = 320.0 / image.PixelWidth;
+                    var small = new System.Windows.Media.Imaging.TransformedBitmap(
+                        image, new System.Windows.Media.ScaleTransform(scale, scale));
+                    small.Freeze();
+                    return small;
+                }
+                return image;
+            }
             // Missing image file: fall through to the fill so the page
             // (and its ink) still shows instead of crashing.
         }
@@ -138,6 +176,13 @@ public static class DocumentService
         double pxPerPt = Math.Clamp(dpi, 36, 600) / 72.0;
         int widthPx = Math.Max(1, (int)Math.Round(entry.WidthPt * pxPerPt));
         int heightPx = Math.Max(1, (int)Math.Round(entry.HeightPt * pxPerPt));
+        // Solid colour: cap at ~1600px wide, stretched to the page.
+        // A 420-DPI blank was a 65 MiB bitmap of one colour.
+        if (widthPx > 1600)
+        {
+            heightPx = Math.Max(1, heightPx * 1600 / widthPx);
+            widthPx = 1600;
+        }
         var (_, r, g, b) = Models.ColorMath.SplitHex(entry.FillColor);
         var bitmap = new WriteableBitmap(widthPx, heightPx, 96, 96,
             System.Windows.Media.PixelFormats.Bgra32, null);
@@ -169,11 +214,30 @@ public static class DocumentService
                 ? bitmap
                 : new FormatConvertedBitmap(bitmap,
                     System.Windows.Media.PixelFormats.Bgra32, null, 0);
-            int stride = bgra.PixelWidth * 4;
-            var pixels = new byte[stride * bgra.PixelHeight];
-            bgra.CopyPixels(pixels, stride, 0);
-            return Models.ColorMath.ExactBorderColor(
-                pixels, bgra.PixelWidth, bgra.PixelHeight, stride);
+            // Border strips only (audit: full-frame copy per add-page).
+            int w = bgra.PixelWidth, h = bgra.PixelHeight;
+            var counts = new Dictionary<int, int>();
+            void CountStrip(int x, int y, int sw, int sh)
+            {
+                if (sw <= 0 || sh <= 0) return;
+                var px = new byte[sw * sh * 4];
+                bgra.CopyPixels(new Int32Rect(x, y, sw, sh), px, sw * 4, 0);
+                for (int i = 0; i + 3 < px.Length; i += 4)
+                {
+                    int key = (px[i + 3] << 24) | (px[i + 2] << 16) |
+                              (px[i + 1] << 8) | px[i];
+                    counts[key] = counts.TryGetValue(key, out int n) ? n + 1 : 1;
+                }
+            }
+            int strip = Math.Max(1, Math.Min(4, h / 2));
+            CountStrip(0, 0, w, strip);
+            CountStrip(0, h - strip, w, strip);
+            CountStrip(0, 0, strip, h);
+            CountStrip(w - strip, 0, strip, h);
+            if (counts.Count == 0) return "#FFFFFFFF";
+            int best = counts.MaxBy(kv => kv.Value).Key;
+            return $"#{(best >> 24) & 255:X2}{(best >> 16) & 255:X2}" +
+                   $"{(best >> 8) & 255:X2}{best & 255:X2}";
         }
         catch
         {

@@ -1,4 +1,6 @@
 using System.Windows;
+using System.Windows.Interop;
+using System.Windows.Media;
 using System.Windows.Threading;
 using AhsAnnotate.Services;
 
@@ -10,6 +12,22 @@ public partial class App : Application
 
     protected override void OnStartup(StartupEventArgs e)
     {
+        // GPU rendering, explicitly: Default lets WPF use hardware
+        // acceleration whenever the machine offers it (never forced
+        // SoftwareOnly). Must be set before any window is created.
+        // The tier is logged so a lag report can be checked against
+        // whether the GPU was actually in use (About shows it too).
+        try
+        {
+            RenderOptions.ProcessRenderMode = RenderMode.Default;
+            ErrorLog.AppendInfo(
+                $"{GraphicsInfo.Label}; ProcessRenderMode=Default",
+                "Startup");
+            RenderCapability.TierChanged += (_, _) =>
+                ErrorLog.AppendInfo(GraphicsInfo.Label, "TierChanged");
+        }
+        catch { /* diagnostics must never block startup */ }
+
         base.OnStartup(e);
 
         // Last-resort safety: on any unhandled exception, try to autosave

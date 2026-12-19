@@ -7,7 +7,7 @@ namespace AhsAnnotate;
 
 /// <summary>
 /// In-app updating: silent background check shortly after startup, manual
-/// "Check for updates" in the top bar, non-blocking banner (hidden in
+/// "Check for updates" in the About dialog, non-blocking banner (hidden in
 /// fullscreen, reappears after), download with progress + cancel, then a
 /// detached helper swaps the portable exe and relaunches. Annotations are
 /// autosaved and the session is marked clean before exit, so crash
@@ -24,9 +24,10 @@ public partial class MainWindow
     private void InitUpdate()
     {
         string version = "v" + UpdateService.CurrentVersion;
-        VersionLabel.Text = version;
         StartVersionText.Text = $"Free and open source (MIT) · by AhsAn · {version}";
-        CheckUpdatesBtn.ToolTip = $"Check for updates (current {version})";
+        if (AboutVersionText != null) AboutVersionText.Text = "Version " + UpdateService.CurrentVersion;
+        if (AboutUpdateStatus != null)
+            AboutUpdateStatus.Text = $"Current version {version}";
 
         // Automatic check once, a few seconds after startup, fully silent:
         // offline or any failure simply shows nothing.
@@ -60,7 +61,8 @@ public partial class MainWindow
     {
         if (_updateCheckRunning || _closing) return;
         _updateCheckRunning = true;
-        CheckUpdatesBtn.IsEnabled = false;
+        if (AboutCheckUpdatesBtn != null) AboutCheckUpdatesBtn.IsEnabled = false;
+        if (AboutUpdateStatus != null) AboutUpdateStatus.Text = "Checking for updates...";
         try
         {
             var result = await UpdateService.CheckAsync();
@@ -68,6 +70,8 @@ public partial class MainWindow
             {
                 case UpdateCheckStatus.UpdateAvailable when result.Info != null:
                     // Manual check ignores the dismissed version.
+                    if (AboutUpdateStatus != null)
+                        AboutUpdateStatus.Text = $"New version v{result.Info.Version} available — see the update banner.";
                     ShowUpdateBanner(result.Info);
                     break;
                 case UpdateCheckStatus.NoAsset:
@@ -79,31 +83,27 @@ public partial class MainWindow
                         OpenInBrowser(result.ReleasePageUrl ?? UpdateService.ReleasesPageUrl);
                     break;
                 case UpdateCheckStatus.UpToDate:
-                    MessageBox.Show(this,
-                        $"You are up to date — AnyInk v{UpdateService.CurrentVersion} " +
-                        "is the latest version.\n\nসর্বশেষ version-ই চলছে।",
-                        "AnyInk update", MessageBoxButton.OK, MessageBoxImage.Information);
+                    if (AboutUpdateStatus != null)
+                        AboutUpdateStatus.Text =
+                            $"You are up to date — v{UpdateService.CurrentVersion} is the latest. সর্বশেষ version-ই চলছে।";
                     break;
                 default:
-                    MessageBox.Show(this,
-                        "Could not check for updates (no internet connection?).\n\n" +
-                        "Update check করা যায়নি, internet আছে কি না দেখুন।",
-                        "AnyInk update", MessageBoxButton.OK, MessageBoxImage.Warning);
+                    if (AboutUpdateStatus != null)
+                        AboutUpdateStatus.Text =
+                            "Could not check for updates (internet?). Update check করা যায়নি।";
                     break;
             }
         }
         catch (Exception ex)
         {
             ErrorLog.Append(ex, "ManualUpdateCheck");
-            if (!_closing)
-                MessageBox.Show(this,
-                    "Could not check for updates.\n\n" + ex.Message,
-                    "AnyInk update", MessageBoxButton.OK, MessageBoxImage.Warning);
+            if (!_closing && AboutUpdateStatus != null)
+                AboutUpdateStatus.Text = "Could not check for updates. " + ex.Message;
         }
         finally
         {
             _updateCheckRunning = false;
-            if (!_closing && CheckUpdatesBtn != null) CheckUpdatesBtn.IsEnabled = true;
+            if (!_closing && AboutCheckUpdatesBtn != null) AboutCheckUpdatesBtn.IsEnabled = true;
         }
     }
 

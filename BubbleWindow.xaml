@@ -8,7 +8,7 @@
         Topmost="True" ShowInTaskbar="False" ShowActivated="False">
     <Grid Margin="4" Cursor="Hand"
           ToolTip="Tap to annotate over the screen · drag to move · right-click for options">
-        <Border CornerRadius="30" BorderBrush="#C7D2FE" BorderThickness="1.5">
+        <Border CornerRadius="30" BorderBrush="#40FFFFFF" BorderThickness="1">
             <Border.Background>
                 <RadialGradientBrush Center="0.35,0.3" GradientOrigin="0.35,0.3" RadiusX="0.85" RadiusY="0.85">
                     <GradientStop Color="#818CF8" Offset="0"/>
@@ -16,9 +16,6 @@
                     <GradientStop Color="#312E81" Offset="1"/>
                 </RadialGradientBrush>
             </Border.Background>
-            <Border.Effect>
-                <DropShadowEffect BlurRadius="18" ShadowDepth="4" Opacity="0.55" Color="Black"/>
-            </Border.Effect>
             <Grid>
                 <Ellipse Width="47" Height="47" HorizontalAlignment="Center" VerticalAlignment="Center"
                          Stroke="#66FFFFFF" StrokeThickness="1.2" Fill="#1AFFFFFF"/>

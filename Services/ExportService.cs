@@ -14,42 +14,18 @@ namespace AhsAnnotate.Services;
 /// PDF export is vector: original pages are imported untouched with
 /// PdfSharpCore and strokes are drawn on top as polylines in PDF point
 /// coordinates (XGraphics origin is the page top-left, matching how ink is
-/// stored), preserving pen width, colour and alpha (highlighter translucency).
+/// stored), preserving pen width and colour. Pen ink exports 100%
+/// opaque; only highlighter translucency is preserved.
 /// </summary>
 public static class ExportService
 {
-    // Smoothed-points cache: committed strokes are already smoothed at
-    // capture, yet every base-layer repaint used to re-smooth every
-    // stroke on the page (allocating a fresh point list each time) —
-    // pure lag on ink-heavy slides. Cache keyed by a cheap content
-    // hash so Select-tool transforms (which mutate points in place)
-    // invalidate naturally.
-    private sealed record CachedPoints(double Hash, List<InkPoint> Points);
-    private static readonly System.Runtime.CompilerServices
-        .ConditionalWeakTable<Stroke, CachedPoints> SmoothCache = new();
-
-    private static double PointsHash(IReadOnlyList<InkPoint> pts)
-    {
-        double hash = pts.Count * 7919.0;
-        for (int i = 0; i < pts.Count; i++)
-            hash += (pts[i].X * 31.7 + pts[i].Y * 17.3 + pts[i].P * 101.0)
-                    * (1 + (i % 13) * 0.001);
-        return hash;
-    }
-
-    /// <summary>Points to draw for a stroke. Live ink is already
-    /// input-filtered, so it draws as-is (no per-point re-smoothing —
-    /// that was O(n^2) over a stroke); committed ink uses the cache.</summary>
+    /// <summary>Points to draw for a stroke (stored = final).</summary>
     internal static List<InkPoint> InkPointsFor(Stroke stroke, bool live)
     {
-        if (live) return stroke.Points;
-        double hash = PointsHash(stroke.Points);
-        if (SmoothCache.TryGetValue(stroke, out var cached) &&
-            cached.Hash == hash)
-            return cached.Points;
-        var smoothed = InkSmoothing.Smooth(stroke.Points);
-        SmoothCache.AddOrUpdate(stroke, new CachedPoints(hash, smoothed));
-        return smoothed;
+        // Stored points ARE the final curve samples (v0.5.4): live
+        // ink, committed ink and export draw the identical points.
+        // Re-smoothing here changed width/shape on lift.
+        return stroke.Points;
     }
 
     /// <summary>
@@ -148,7 +124,9 @@ public static class ExportService
         {
             if (stroke.Points.Count == 0) continue;
             var (a, r, g, b) = ParseColor(stroke.Color);
-            int alpha = (int)Math.Round(a * stroke.EffectiveOpacity);
+            int alpha = stroke.IsHighlighterInk
+                ? (int)Math.Round(a * stroke.EffectiveOpacity)
+                : 255;
             var color = XColor.FromArgb(alpha, r, g, b);
 
             if (stroke.IsShape)
@@ -160,46 +138,23 @@ public static class ExportService
             var inkPoints = InkPointsFor(stroke, live: false);
             if (inkPoints.Count == 1)
             {
-                double d = Math.Max(1, stroke.Width);
+                double dotR = stroke.PressureSensitive
+                    ? InkGeometry.HalfWidth(stroke.Width, inkPoints[0].P, stroke.Profile)
+                    : Math.Max(0.5, stroke.Width / 2);
                 var brush = new XSolidBrush(color);
-                gfx.DrawEllipse(brush, inkPoints[0].X - d / 2, inkPoints[0].Y - d / 2, d, d);
+                gfx.DrawEllipse(brush, inkPoints[0].X - dotR, inkPoints[0].Y - dotR, dotR * 2, dotR * 2);
                 continue;
             }
 
             if (!stroke.PressureSensitive)
             {
-                var pen = MakePen(color, stroke.Width);
-                gfx.DrawLines(pen, inkPoints.Select(p => new XPoint(p.X, p.Y)).ToArray());
-            }
-            else if (stroke.Profile == InkProfile.Brush)
-            {
-                // Brush: pointed taper + pressure opacity dynamics,
-                // exported exactly as drawn on screen. Base fill at
-                // the lightest opacity, then alpha slices on top.
                 var outline = InkGeometry.RibbonOutline(
-                    inkPoints, stroke.Width, InkProfile.Brush);
+                    inkPoints, stroke.Width, stroke.Profile,
+                    pressureSensitive: false);
                 if (outline.Count >= 3)
-                {
-                    int baseAlpha = (int)Math.Round(
-                        alpha * InkGeometry.BrushBaseOpacity);
-                    gfx.DrawPolygon(
-                        new XSolidBrush(XColor.FromArgb(baseAlpha, r, g, b)),
+                    gfx.DrawPolygon(new XSolidBrush(color),
                         outline.Select(o => new XPoint(o.X, o.Y)).ToArray(),
                         XFillMode.Winding);
-                    foreach (var slice in InkGeometry.BrushSlices(
-                                 inkPoints, stroke.Width))
-                    {
-                        int sliceAlpha = (int)Math.Round(alpha *
-                            InkGeometry.SliceAlpha(slice.Opacity));
-                        if (sliceAlpha <= 0) continue;
-                        gfx.DrawPolygon(
-                            new XSolidBrush(
-                                XColor.FromArgb(sliceAlpha, r, g, b)),
-                            slice.Polygon
-                                .Select(o => new XPoint(o.X, o.Y)).ToArray(),
-                            XFillMode.Winding);
-                    }
-                }
             }
             else
             {
@@ -218,6 +173,25 @@ public static class ExportService
     /// <summary>Vector shape drawing for PDF export (line/arrow/rect/ellipse/triangle/axes).</summary>
     private static void DrawShapePdf(XGraphics gfx, Stroke shape, XColor color)
     {
+        if (shape.Kind == ShapeKind.Stamp)
+        {
+            var brush = new XSolidBrush(color);
+            double box = ShapeGeometry.Bounds(shape) is var bb
+                ? Math.Max(bb.MaxX - bb.MinX, bb.MaxY - bb.MinY) : 20;
+            var thick = MakePen(color, Math.Max(2, box * 0.2));
+            foreach (var line in StampGeometry.MapToPage(shape))
+            {
+                var pts = line.Select(q => new XPoint(q.X, q.Y)).ToArray();
+                if (StampGeometry.IsFilled(shape.Stamp) && pts.Length >= 3 &&
+                    Math.Abs(line[0].X - line[^1].X) < 0.01 &&
+                    Math.Abs(line[0].Y - line[^1].Y) < 0.01)
+                    gfx.DrawPolygon(brush, pts, XFillMode.Winding);
+                else
+                    for (int i = 1; i < pts.Length; i++)
+                        gfx.DrawLine(thick, pts[i - 1], pts[i]);
+            }
+            return;
+        }
         var pen = MakePen(color, shape.Width);
         if (shape.Kind is ShapeKind.Ellipse or ShapeKind.Circle)
         {
@@ -268,12 +242,47 @@ public static class ExportService
     {
         if (stroke.Points.Count == 0) return;
         var (a, r, g, b) = ParseColor(stroke.Color);
-        byte alpha = (byte)Math.Round(a * stroke.EffectiveOpacity);
+        byte alpha = stroke.IsHighlighterInk
+            ? (byte)Math.Round(a * stroke.EffectiveOpacity)
+            : (byte)255;
         var brush = new SolidColorBrush(Color.FromArgb(alpha, r, g, b));
         brush.Freeze();
 
         Point Map(InkPoint p) => new(p.X * scale, p.Y * scale);
 
+        if (stroke.Kind == ShapeKind.Stamp)
+        {
+            double box = ShapeGeometry.Bounds(stroke) is var bb
+                ? Math.Max(bb.MaxX - bb.MinX, bb.MaxY - bb.MinY) : 20;
+            var thick = new Pen(brush, Math.Max(1.5, box * 0.2) * scale)
+            { StartLineCap = PenLineCap.Round, EndLineCap = PenLineCap.Round,
+              LineJoin = PenLineJoin.Round };
+            thick.Freeze();
+            foreach (var line in StampGeometry.MapToPage(stroke))
+            {
+                bool closed = line.Count >= 3 &&
+                    Math.Abs(line[0].X - line[^1].X) < 0.01 &&
+                    Math.Abs(line[0].Y - line[^1].Y) < 0.01;
+                if (StampGeometry.IsFilled(stroke.Stamp) && closed)
+                {
+                    var geo = new StreamGeometry { FillRule = FillRule.Nonzero };
+                    using (var ctx = geo.Open())
+                    {
+                        ctx.BeginFigure(new Point(line[0].X * scale, line[0].Y * scale), true, true);
+                        ctx.PolyLineTo(line.Skip(1).Select(q =>
+                            new Point(q.X * scale, q.Y * scale)).ToList(), true, false);
+                    }
+                    geo.Freeze();
+                    dc.DrawGeometry(brush, null, geo);
+                }
+                else
+                    for (int i = 1; i < line.Count; i++)
+                        dc.DrawLine(thick,
+                            new Point(line[i - 1].X * scale, line[i - 1].Y * scale),
+                            new Point(line[i].X * scale, line[i].Y * scale));
+            }
+            return;
+        }
         if (stroke.IsShape)
         {
             var shapePen = new Pen(brush, Math.Max(0.25, stroke.Width * scale))
@@ -301,12 +310,14 @@ public static class ExportService
         var inkPoints = InkPointsFor(stroke, live);
         if (inkPoints.Count == 1)
         {
-            double radius = Math.Max(0.5, stroke.Width * scale / 2);
+            double radius = (stroke.PressureSensitive
+                ? InkGeometry.HalfWidth(stroke.Width, inkPoints[0].P, stroke.Profile)
+                : Math.Max(0.5, stroke.Width / 2)) * scale;
             dc.DrawEllipse(brush, null, Map(inkPoints[0]), radius, radius);
             return;
         }
 
-        if (!stroke.PressureSensitive)
+        if (false && !stroke.PressureSensitive)
         {
             // True vector curve: quadratic Bézier through segment
             // midpoints, round caps/joins — smooth at any zoom.
@@ -351,17 +362,10 @@ public static class ExportService
             // where the ribbon crossed itself, showing the dark slide
             // through as black blotches in the overlap.
             var outline = InkGeometry.RibbonOutline(
-                inkPoints, stroke.Width, stroke.Profile);
+                inkPoints, stroke.Width, stroke.Profile,
+                stroke.PressureSensitive);
             if (outline.Count < 3) return;
 
-            Brush FillBrush(double opacityScale)
-            {
-                if (opacityScale >= 0.999) return brush;
-                var fill = new SolidColorBrush(Color.FromArgb(
-                    (byte)Math.Round(alpha * opacityScale), r, g, b));
-                fill.Freeze();
-                return fill;
-            }
             StreamGeometry Polygon(List<(double X, double Y)> pts)
             {
                 var geo = new StreamGeometry { FillRule = FillRule.Nonzero };
@@ -370,38 +374,22 @@ public static class ExportService
                     ctx.BeginFigure(
                         new Point(pts[0].X * scale, pts[0].Y * scale),
                         true, true);
-                    ctx.PolyLineTo(pts.Skip(1)
-                        .Select(o => new Point(o.X * scale, o.Y * scale))
-                        .ToList(), true, false);
+                    // Array fill, no LINQ: this runs for every
+                    // member of every visual an erase cut re-records.
+                    var rest = new Point[pts.Count - 1];
+                    for (int i = 1; i < pts.Count; i++)
+                        rest[i - 1] = new Point(
+                            pts[i].X * scale, pts[i].Y * scale);
+                    ctx.PolyLineTo(rest, true, false);
                 }
                 geo.Freeze();
                 return geo;
             }
 
-            if (stroke.Profile == InkProfile.Brush && !live)
-            {
-                // Brush opacity dynamics: base fill at the lightest
-                // touch opacity, pressure alpha slices stacked on top
-                // (shared edges, no overlap darkening; hairlines show
-                // the base hue). Live brush ink uses the incremental
-                // slice renderer in PageCanvas instead.
-                dc.DrawGeometry(
-                    FillBrush(InkGeometry.BrushBaseOpacity), null,
-                    Polygon(outline));
-                foreach (var slice in InkGeometry.BrushSlices(
-                             inkPoints, stroke.Width))
-                {
-                    double sliceAlpha =
-                        InkGeometry.SliceAlpha(slice.Opacity);
-                    if (sliceAlpha <= 0.003) continue;
-                    dc.DrawGeometry(FillBrush(sliceAlpha), null,
-                                    Polygon(slice.Polygon));
-                }
-            }
-            else
-            {
-                dc.DrawGeometry(brush, null, Polygon(outline));
-            }
+            // One opaque fill (highlighter: its translucent brush).
+            // No base+slice alpha compositing: overlap of pen ink
+            // with itself must stay one uniform colour.
+            dc.DrawGeometry(brush, null, Polygon(outline));
         }
     }
 

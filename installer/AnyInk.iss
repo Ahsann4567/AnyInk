@@ -13,7 +13,7 @@
   #define SourceExe "..\publish\AnyInk.exe"
 #endif
 #ifndef AppVersion
-  #define AppVersion "0.5.3"
+  #define AppVersion "0.6.9"
 #endif
 
 #define AppName "AnyInk"
@@ -72,12 +72,12 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [Tasks]
 Name: "desktopicon"; Description: "Create a &Desktop shortcut"; GroupDescription: "Shortcuts:"; Flags: checkedonce
-Name: "pdfopenwith"; Description: "Add AnyInk to the PDF and .anyink project ""Open with"" menus (does not change your default PDF app)"; GroupDescription: "Integration:"; Flags: checkedonce
+Name: "pdfopenwith"; Description: "Add AnyInk to the PDF and .ink project ""Open with"" menus (does not change your default PDF app)"; GroupDescription: "Integration:"; Flags: checkedonce
 
 [Files]
 Source: "{#SourceExe}"; DestDir: "{app}"; DestName: "{#AppExeName}"; Flags: ignoreversion
 Source: "..\LICENSE"; DestDir: "{app}"; DestName: "LICENSE.txt"; Flags: ignoreversion
-Source: "..\Assets\pdf.ico"; DestDir: "{app}"; DestName: "pdf.ico"; Flags: ignoreversion
+Source: "..\Assets\pdf-v2.ico"; DestDir: "{app}"; DestName: "pdf-v2.ico"; Flags: ignoreversion
 Source: "..\Assets\project.ico"; DestDir: "{app}"; DestName: "project.ico"; Flags: ignoreversion
 
 [Icons]
@@ -90,13 +90,25 @@ Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExeName}"; WorkingDir: "
 ; This only adds AnyInk to the Open with list; the default PDF app
 ; is never changed. Removed on uninstall.
 Root: HKCU; Subkey: "Software\Classes\AnyInk.PDF"; ValueType: string; ValueName: ""; ValueData: "PDF document (AnyInk)"; Flags: uninsdeletekey; Tasks: pdfopenwith
-Root: HKCU; Subkey: "Software\Classes\AnyInk.PDF\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: """{app}\pdf.ico"",0"; Flags: uninsdeletekey; Tasks: pdfopenwith
+Root: HKCU; Subkey: "Software\Classes\AnyInk.PDF\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: """{app}\pdf-v2.ico"",0"; Flags: uninsdeletekey; Tasks: pdfopenwith
 Root: HKCU; Subkey: "Software\Classes\AnyInk.PDF\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#AppExeName}"" ""%1"""; Flags: uninsdeletekey; Tasks: pdfopenwith
 Root: HKCU; Subkey: "Software\Classes\.pdf\OpenWithProgids"; ValueType: string; ValueName: "AnyInk.PDF"; ValueData: ""; Flags: uninsdeletevalue; Tasks: pdfopenwith
-; .anyink project "Open with" registration (per-user, same pattern; legacy .ahsa too).
+; Default-apps capability: lets Windows list AnyInk in Settings > Default
+; apps so the user can choose it for .pdf (then PDF files show our icon).
+Root: HKCU; Subkey: "Software\AnyInk\Capabilities"; ValueType: string; ValueName: "ApplicationName"; ValueData: "AnyInk"; Flags: uninsdeletekey; Tasks: pdfopenwith
+Root: HKCU; Subkey: "Software\AnyInk\Capabilities"; ValueType: string; ValueName: "ApplicationDescription"; ValueData: "Annotate PDFs your way. Your page. Your zoom. Your ink."; Tasks: pdfopenwith
+Root: HKCU; Subkey: "Software\AnyInk\Capabilities\FileAssociations"; ValueType: string; ValueName: ".pdf"; ValueData: "AnyInk.PDF"; Tasks: pdfopenwith
+Root: HKCU; Subkey: "Software\AnyInk\Capabilities\FileAssociations"; ValueType: string; ValueName: ".ink"; ValueData: "AnyInk.Project"; Tasks: pdfopenwith
+Root: HKCU; Subkey: "Software\AnyInk\Capabilities\FileAssociations"; ValueType: string; ValueName: ".AhsAn"; ValueData: "AnyInk.Project"; Tasks: pdfopenwith
+Root: HKCU; Subkey: "Software\AnyInk\Capabilities\FileAssociations"; ValueType: string; ValueName: ".anyink"; ValueData: "AnyInk.Project"; Tasks: pdfopenwith
+Root: HKCU; Subkey: "Software\AnyInk\Capabilities\FileAssociations"; ValueType: string; ValueName: ".ahsa"; ValueData: "AnyInk.Project"; Tasks: pdfopenwith
+Root: HKCU; Subkey: "Software\RegisteredApplications"; ValueType: string; ValueName: "AnyInk"; ValueData: "Software\AnyInk\Capabilities"; Flags: uninsdeletevalue; Tasks: pdfopenwith
+; .ink project "Open with" registration (per-user, same pattern; legacy .AhsAn/.anyink/.ahsa too).
 Root: HKCU; Subkey: "Software\Classes\AnyInk.Project"; ValueType: string; ValueName: ""; ValueData: "AnyInk project (editable annotations)"; Flags: uninsdeletekey; Tasks: pdfopenwith
 Root: HKCU; Subkey: "Software\Classes\AnyInk.Project\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: """{app}\project.ico"",0"; Flags: uninsdeletekey; Tasks: pdfopenwith
 Root: HKCU; Subkey: "Software\Classes\AnyInk.Project\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#AppExeName}"" ""%1"""; Flags: uninsdeletekey; Tasks: pdfopenwith
+Root: HKCU; Subkey: "Software\Classes\.ink\OpenWithProgids"; ValueType: string; ValueName: "AnyInk.Project"; ValueData: ""; Flags: uninsdeletevalue; Tasks: pdfopenwith
+Root: HKCU; Subkey: "Software\Classes\.AhsAn\OpenWithProgids"; ValueType: string; ValueName: "AnyInk.Project"; ValueData: ""; Flags: uninsdeletevalue; Tasks: pdfopenwith
 Root: HKCU; Subkey: "Software\Classes\.anyink\OpenWithProgids"; ValueType: string; ValueName: "AnyInk.Project"; ValueData: ""; Flags: uninsdeletevalue; Tasks: pdfopenwith
 Root: HKCU; Subkey: "Software\Classes\.ahsa\OpenWithProgids"; ValueType: string; ValueName: "AnyInk.Project"; ValueData: ""; Flags: uninsdeletevalue; Tasks: pdfopenwith
 

@@ -44,18 +44,18 @@ public partial class ScreenAnnotateWindow : Window
         SetActive(OvScreenBtn, true); // Screen toggle visibly on
     }
 
-    private enum OvTool { Pen, Highlighter, Eraser, Laser }
+    private enum OvTool { Pointer, Pen, Highlighter, Eraser, Laser }
 
     private OvTool _tool = OvTool.Pen;
     private string _color = "#FFDC2626";
     private string _highlighterColor = "#FFFACC15";
-    private double _thickness = 3.5;
+    private double _thickness = 4.5;
 
     private readonly List<(Button Button, string Color)> _colorDots = new();
     private readonly List<(Button Button, double Thickness)> _thicknessButtons = new();
     private static readonly string[] Palette =
         { "#FFDC2626", "#FF2563EB", "#FF16A34A", "#FFF97316", "#FF111827", "#FFFFFFFF", "#FFFACC15" };
-    private static readonly double[] Thicknesses = { 2.0, 4.5, 9.0 };
+    private static readonly double[] Thicknesses = InkPalette.PenThicknessPresets;
 
     // Undo entries: strokes added by an action, strokes removed by it.
     private readonly Stack<(List<Stroke> Added, List<Stroke> Removed)> _undo = new();
@@ -63,7 +63,9 @@ public partial class ScreenAnnotateWindow : Window
     private bool _drawing;
     private bool _touchDrawing;
     private bool _erasing;
-    private List<Stroke> _eraseSession = new();
+    // Erase drag = mask preview only; path cut once on lift.
+    private List<Stroke>? _eraseSnapshot;
+    private bool _commitEraseWhenDrained;
     private bool _stylusDown;
     private readonly Dictionary<int, (Point Pos, double Size)> _touches = new();
     private readonly PalmGestureMachine _palm = new();
@@ -74,6 +76,7 @@ public partial class ScreenAnnotateWindow : Window
         OvTool.Pen => ToolKind.Pen,
         OvTool.Highlighter => ToolKind.Highlighter,
         OvTool.Eraser => ToolKind.Eraser,
+        OvTool.Pointer => ToolKind.Pointer,
         _ => ToolKind.Laser,
     };
 
@@ -83,12 +86,21 @@ public partial class ScreenAnnotateWindow : Window
     private bool _toolbarDragging;
     private Point _toolbarDragStart;
     private Point _toolbarStartPos;
+    private Point _gripTouchStart;
 
     public ScreenAnnotateWindow()
     {
         InitializeComponent();
         BuildColorAndThickness();
         SelectTool(OvTool.Pen);
+        Ink.EraseQueueDrained += () =>
+        {
+            if (_commitEraseWhenDrained)
+            {
+                _commitEraseWhenDrained = false;
+                CommitErase();
+            }
+        };
         UpdateUndoButton();
 
         Ink.MouseLeftButtonDown += (_, e) =>
@@ -113,7 +125,7 @@ public partial class ScreenAnnotateWindow : Window
         Ink.StylusDown += (_, e) =>
         {
             _stylusDown = true;
-            CancelTouchStroke(); // stylus wins over finger ink
+            if (_touchDrawing) { _touchDrawing = false; EndInput(); } // commit finger ink
             if (_palmActive) EndPalm();
             BeginInput(e.GetPosition(Ink), PressureOf(e));
             Ink.CaptureStylus();
@@ -162,9 +174,30 @@ public partial class ScreenAnnotateWindow : Window
         };
         OverlayGrip.MouseLeftButtonUp += (_, e) =>
         {
+            bool wasDragging = _toolbarDragging;
             _toolbarDragging = false;
             OverlayGrip.ReleaseMouseCapture();
             e.Handled = true;
+            // Tap (no drag) on the six dots collapses the toolbar
+            // into the round corner bubble, like the main window;
+            // tapping that bubble reopens the overlay in place.
+            var pos = e.GetPosition(this);
+            if (wasDragging && ChromeLogic.IsTap(
+                    pos.X - _toolbarDragStart.X, pos.Y - _toolbarDragStart.Y))
+                MinimizeToBubbleRequested?.Invoke();
+        };
+        OverlayGrip.TouchDown += (_, e) =>
+        {
+            _gripTouchStart = e.GetTouchPoint(this).Position;
+            e.Handled = true;
+        };
+        OverlayGrip.TouchUp += (_, e) =>
+        {
+            var pos = e.GetTouchPoint(this).Position;
+            e.Handled = true;
+            if (ChromeLogic.IsTap(pos.X - _gripTouchStart.X,
+                                  pos.Y - _gripTouchStart.Y))
+                MinimizeToBubbleRequested?.Invoke();
         };
 
         _laserTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(50) };
@@ -228,7 +261,7 @@ public partial class ScreenAnnotateWindow : Window
                 else
                 {
                     _color = captured;
-                    if (_tool is OvTool.Eraser or OvTool.Laser) SelectTool(OvTool.Pen);
+                    if (_tool is OvTool.Pointer or OvTool.Eraser or OvTool.Laser) SelectTool(OvTool.Pen);
                 }
                 UpdateColorDots();
             };
@@ -300,6 +333,8 @@ public partial class ScreenAnnotateWindow : Window
     private void SelectTool(OvTool tool)
     {
         _tool = tool;
+        Ink.Cursor = Cursors.Arrow; // visible unless actively writing
+        SetActive(OvPointerBtn, tool == OvTool.Pointer);
         SetActive(OvPenBtn, tool == OvTool.Pen);
         SetActive(OvHighlighterBtn, tool == OvTool.Highlighter);
         SetActive(OvEraserBtn, tool == OvTool.Eraser);
@@ -307,6 +342,7 @@ public partial class ScreenAnnotateWindow : Window
         UpdateColorDots();
     }
 
+    private void OvPointer_Click(object sender, RoutedEventArgs e) => SelectTool(OvTool.Pointer);
     private void OvPen_Click(object sender, RoutedEventArgs e) => SelectTool(OvTool.Pen);
     private void OvHighlighter_Click(object sender, RoutedEventArgs e) => SelectTool(OvTool.Highlighter);
     private void OvEraser_Click(object sender, RoutedEventArgs e) => SelectTool(OvTool.Eraser);
@@ -329,6 +365,12 @@ public partial class ScreenAnnotateWindow : Window
     {
         if (added.Count == 0 && removed.Count == 0) return;
         _undo.Push((added, removed));
+        if (_undo.Count > 100)
+        {
+            var keep = _undo.Take(100).Reverse().ToList();
+            _undo.Clear();
+            foreach (var e in keep) _undo.Push(e);
+        }
         UpdateUndoButton();
     }
 
@@ -345,6 +387,7 @@ public partial class ScreenAnnotateWindow : Window
 
     private void ClearInk()
     {
+        Ink.FlushEraseQueue();
         if (Ink.Strokes.Count == 0) return;
         var removed = Ink.Strokes.ToList();
         Ink.Strokes.Clear();
@@ -356,6 +399,8 @@ public partial class ScreenAnnotateWindow : Window
 
     private void BeginInput(Point pos, double pressure)
     {
+        if (_tool == OvTool.Pointer) return; // mouse visible, no ink
+        Ink.Cursor = Cursors.None; // hide only while writing
         switch (_tool)
         {
             case OvTool.Pen:
@@ -366,6 +411,7 @@ public partial class ScreenAnnotateWindow : Window
                     Color = _tool == OvTool.Highlighter ? _highlighterColor : _color,
                     Width = (_tool == OvTool.Highlighter ? _thickness * 4 : _thickness) * 1.25,
                     Opacity = _tool == OvTool.Highlighter ? 0.45 : 1.0,
+                    IsHighlighter = _tool == OvTool.Highlighter,
                     PressureSensitive = _tool == OvTool.Pen,
                     Points = new List<InkPoint> { new(pos.X, pos.Y, pressure) },
                 };
@@ -373,8 +419,8 @@ public partial class ScreenAnnotateWindow : Window
                 break;
             case OvTool.Eraser:
                 _erasing = true;
-                _eraseSession = new List<Stroke>();
-                EraseAt(pos, 26);
+                _eraseSnapshot ??= Ink.Strokes.ToList(); Ink.EndEraseSegment();
+                EraseAt(pos, 22);
                 break;
             case OvTool.Laser:
                 AddLaser(pos);
@@ -388,7 +434,7 @@ public partial class ScreenAnnotateWindow : Window
         {
             var last = Ink.Current.Points[^1];
             double dx = pos.X - last.X, dy = pos.Y - last.Y;
-            if (dx * dx + dy * dy < 0.8) return;
+            if (dx * dx + dy * dy < 0.04) return; // tiny strokes count
             // Filter jitter, subdivide fast gaps (touch reports few
             // samples): smooth curve, no faceting, no lag.
             var filtered = InkSmoothing.FilterPoint(
@@ -399,7 +445,7 @@ public partial class ScreenAnnotateWindow : Window
         }
         else if (_erasing)
         {
-            EraseAt(pos, 26);
+            EraseAt(pos, 22);
         }
         else if (_tool == OvTool.Laser && Mouse.LeftButton == MouseButtonState.Pressed)
         {
@@ -409,32 +455,48 @@ public partial class ScreenAnnotateWindow : Window
 
     private void EndInput()
     {
+        Ink.Cursor = Cursors.Arrow;
         if (_drawing && Ink.Current != null)
         {
             var finished = Ink.Current;
             Ink.Current = null;
-            finished.Points = InkSmoothing.Smooth(finished.Points);
+            finished.Points = InkSmoothing.SmoothLive(finished.Points); // exact live curve
             Ink.Strokes.Add(finished);
             PushUndo(new List<Stroke> { finished }, new List<Stroke>());
             Ink.InvalidateVisual();
         }
-        if (_erasing)
-        {
-            PushUndo(new List<Stroke>(), _eraseSession);
-            _eraseSession = new List<Stroke>();
-        }
+        if (_erasing) CommitErase();
         _drawing = false;
         _erasing = false;
     }
 
+    /// <summary>Partial erase: ink is cut for real under the hand,
+    /// in real time (v0.6.4); undo snapshot taken at drag start.</summary>
     private void EraseAt(Point centre, double radius)
     {
-        var hit = ScreenInkLogic.EraseHit(Ink.Strokes, centre.X, centre.Y, radius);
-        if (hit.Count == 0) return;
-        foreach (var s in hit)
+        _eraseSnapshot ??= Ink.Strokes.ToList();
+        Ink.PartialEraseSegment(centre, radius);
+    }
+
+    /// <summary>Lift: one undo unit for the whole drag/rub.</summary>
+    private void CommitErase()
+    {
+        Ink.EndEraseSegment();
+        // Fast swipe still draining frame by frame: undo commit
+        // waits for the queue, lifting never freezes.
+        if (Ink.ErasePending)
         {
-            Ink.Strokes.Remove(s);
-            if (!_eraseSession.Contains(s)) _eraseSession.Add(s);
+            _commitEraseWhenDrained = true;
+            return;
+        }
+        if (_eraseSnapshot != null)
+        {
+            var now = new HashSet<Stroke>(Ink.Strokes);
+            var before = new HashSet<Stroke>(_eraseSnapshot);
+            var originals = _eraseSnapshot.Where(st => !now.Contains(st)).ToList();
+            var replacements = Ink.Strokes.Where(st => !before.Contains(st)).ToList();
+            PushUndo(replacements, originals);
+            _eraseSnapshot = null;
         }
         Ink.InvalidateVisual();
     }
@@ -452,12 +514,14 @@ public partial class ScreenAnnotateWindow : Window
 
     private void OnTouchDown(object? sender, TouchEventArgs e)
     {
+        if (_tool == OvTool.Pointer) return;
         var tp = e.GetTouchPoint(Ink);
         double size = Math.Max(tp.Size.Width, tp.Size.Height);
         _touches[e.TouchDevice.Id] = (tp.Position, size);
         e.Handled = true; // no mouse promotion: we handle touch ourselves
 
-        if (_touchDrawing && _touches.Count > 1) CancelTouchStroke();
+        if (_touchDrawing && _touches.Count > 1)
+        { _touchDrawing = false; EndInput(); } // commit, never discard
         if (TryBeginPalm()) return;
         if (_palm.IsCandidate || _touches.Count > 1) return; // rub forming
         if (_touches.Count == 1 && !_stylusDown)
@@ -477,6 +541,11 @@ public partial class ScreenAnnotateWindow : Window
         e.Handled = true;
 
         if (_palmActive) { MovePalm(); return; }
+        if (_touchDrawing && _touches.Count == 1)
+        {
+            MoveInput(tp.Position, InkDynamics.FingerPressure(size));
+            return;
+        }
         if (TryBeginPalm()) return;
         if (_palm.IsCandidate || _touches.Count > 1) return;
         if (_touches.Count == 1 && !_stylusDown)
@@ -522,12 +591,7 @@ public partial class ScreenAnnotateWindow : Window
             _drawing = false;
             Ink.InvalidateVisual();
         }
-        if (_erasing)
-        {
-            PushUndo(new List<Stroke>(), _eraseSession);
-            _eraseSession = new List<Stroke>();
-            _erasing = false;
-        }
+        if (_erasing) { CommitErase(); _erasing = false; }
     }
 
     private void BeginPalm()
@@ -535,8 +599,8 @@ public partial class ScreenAnnotateWindow : Window
         // A rub that started as a finger stroke/erase becomes a duster:
         // drop the in-progress stroke, keep already-erased ink undoable.
         if (Ink.Current != null) { Ink.Current = null; _drawing = false; }
-        if (_erasing) { PushUndo(new List<Stroke>(), _eraseSession); _eraseSession = new(); _erasing = false; }
-        _eraseSession = new List<Stroke>();
+        if (_erasing) { CommitErase(); _erasing = false; }
+        _eraseSnapshot ??= Ink.Strokes.ToList(); Ink.EndEraseSegment();
         MovePalm(first: true);
     }
 
@@ -576,8 +640,7 @@ public partial class ScreenAnnotateWindow : Window
     {
         _palm.Lift(); // selected tool never changed: pen again at once
         Ink.DusterCentre = null;
-        PushUndo(new List<Stroke>(), _eraseSession);
-        _eraseSession = new List<Stroke>();
+        CommitErase();
         Ink.InvalidateVisual();
     }
 
@@ -589,6 +652,7 @@ public partial class ScreenAnnotateWindow : Window
         switch (e.Key)
         {
             case Key.Escape: MinimizeToBubbleRequested?.Invoke(); break;
+            case Key.V when !ctrl: SelectTool(OvTool.Pointer); break;
             case Key.P when !ctrl: SelectTool(OvTool.Pen); break;
             case Key.H when !ctrl: SelectTool(OvTool.Highlighter); break;
             case Key.E when !ctrl: SelectTool(OvTool.Eraser); break;
@@ -621,6 +685,7 @@ public partial class ScreenAnnotateWindow : Window
     /// </summary>
     private async Task CaptureAndUseAsync(bool addToSlides)
     {
+        Ink.FlushEraseQueue(); // screenshot shows final ink
         if (_capturing) return;
         _capturing = true;
         bool wasVisible = IsVisible;

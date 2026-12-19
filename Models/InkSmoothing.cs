@@ -202,15 +202,13 @@ public static class InkSmoothing
     {
         double dx = raw.X - last.X, dy = raw.Y - last.Y;
         double dist = Math.Sqrt(dx * dx + dy * dy);
-        // alpha: 0.60 for tiny jitter (mouse tremor is the worst
-        // case — sparse samples, no pressure, hand on a desk),
-        // rising to 0.98 for fast strokes — adaptive stabilization:
-        // strong damping slow, near-raw fast, so ink stays under
-        // the hand (no lag feel) while jitter is cleaned; the
-        // curve sampling shapes the line itself.
-        double alpha = Math.Clamp(0.60 + dist * 0.085, 0.60, 0.98);
+        // alpha near-raw from the FIRST sample (v0.5.4): heavy
+        // damping shrank lift-and-write strokes (dots, nukta, short
+        // flicks missed). 0.82 tiny moves -> 0.99 fast; the curve
+        // sampling, not input lag, shapes the line.
+        double alpha = Math.Clamp(0.82 + dist * 0.04, 0.82, 0.99);
         return new InkPoint(last.X + dx * alpha, last.Y + dy * alpha,
-                            last.P + (raw.P - last.P) * 0.6);
+                            last.P + (raw.P - last.P) * 0.75);
     }
 
     /// <summary>Predicted next point for live rendering only (never

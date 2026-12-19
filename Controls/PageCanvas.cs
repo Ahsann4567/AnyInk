@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Windows;
 using System.Windows.Input;
 using System.Windows.Media;
@@ -50,6 +51,16 @@ public sealed partial class PageCanvas : FrameworkElement
     public double HighlighterThickness { get; set; } =
         InkPalette.HighlighterThicknessDefault;
     public PenType CurrentPenType { get; set; } = PenType.Fountain;
+    /// <summary>Shape/geometry stroke width (own slider, v0.6.0).</summary>
+    public double ShapeThickness { get; set; } =
+        InkPalette.ShapeThicknessDefault;
+    /// <summary>Partial / whole-stroke / clear-all eraser.</summary>
+    public EraserMode EraserMode { get; set; } = EraserMode.Partial;
+    /// <summary>Stamp icon placed on tap.</summary>
+    public StampKind CurrentStamp { get; set; } = StampKind.Star;
+    /// <summary>Stamp half-size in page points (own slider, wide
+    /// range: tiny rating stars to big markers).</summary>
+    public double StampHalfSize { get; set; } = InkPalette.StampSizeDefault;
     public ShapeKind CurrentShape { get; set; } = ShapeKind.Line;
     /// <summary>Intelligent identification (shapes picker): with the
     /// Shapes tool, drag a rough circle/rectangle/triangle/line/arrow
@@ -69,6 +80,9 @@ public sealed partial class PageCanvas : FrameworkElement
     public event EventHandler? PageImageChanged;
     public event Action<Stroke>? StrokeCompleted;
     public event Action<List<Stroke>>? StrokesErased;
+    /// <summary>Partial erase: originals removed, surviving pieces
+    /// added — one undo unit (removed, added).</summary>
+    public event Action<List<Stroke>, List<Stroke>>? StrokesReplaced;
     public event Action<Point>? RadialMenuRequested;
     /// <summary>Wheel asked for previous (-1) / next (+1) slide.</summary>
     public event Action<int>? PageChangeRequested;
@@ -99,7 +113,7 @@ public sealed partial class PageCanvas : FrameworkElement
     private static double NowMs => DateTime.UtcNow.Ticks / 10000.0;
     private Point _downPos;
     private Point _downOffset;
-    private readonly List<Stroke> _erasedThisDrag = new();
+    private Point? _eraserPos;
 
     // Selection
     private readonly List<Stroke> _selected = new();
@@ -198,7 +212,6 @@ public sealed partial class PageCanvas : FrameworkElement
     private Point _touchStartOffset;
     private Point _palmPos;
     private double _palmRadius = 70;
-    private readonly List<Stroke> _palmErased = new();
     private readonly DispatcherTimer _inertiaTimer;
     private Vector _inertiaVelocity;
 
@@ -212,19 +225,85 @@ public sealed partial class PageCanvas : FrameworkElement
     // longer repaints the whole page, every old stroke, or even the
     // current stroke for each sample: ink feels fast on the board.
     private readonly DrawingVisual _baseVisual = new();
+    // Committed ink in its own visual/group (page bitmap stays in
+    // _baseVisual) so a partial-erase drag can hide ink under an
+    // opacity mask without touching the page or splitting strokes.
+    private readonly DrawingVisual _inkVisual = new();
+    // One child visual per stroke: erasing touches only the affected
+    // stroke visuals, so ink disappears in real time with no mask
+    // and no whole-layer repaint (v0.6.4).
+    private readonly Dictionary<Stroke, DrawingVisual> _inkVisuals = new();
     private readonly DrawingVisual _liveInkVisual = new();
     private readonly DrawingVisual _predictedVisual = new();
     private readonly DrawingVisual _liveVisual = new();
     private readonly DrawingVisual _overlayVisual = new();
     private bool _baseDirty = true;
     private void MarkInkDirty() => _baseDirty = true;
-    protected override int VisualChildrenCount => 5;
+    // Pan/zoom only moves this transform; page+ink are recorded once
+    // in page coordinates, never re-outlined per pan move (audit fix).
+    private readonly TransformGroup _baseTransform = new()
+    {
+        Children = { new ScaleTransform(1, 1), new TranslateTransform(0, 0) }
+    };
+    private void SyncBaseTransform()
+    {
+        ((ScaleTransform)_baseTransform.Children[0]).ScaleX = ViewScale;
+        ((ScaleTransform)_baseTransform.Children[0]).ScaleY = ViewScale;
+        ((TranslateTransform)_baseTransform.Children[1]).X = ViewOffset.X;
+        ((TranslateTransform)_baseTransform.Children[1]).Y = ViewOffset.Y;
+    }
+
+    // ----- Interaction bitmap scaling (v0.6.9) -----
+    // Fant (HighQuality) re-scaling of the huge page bitmap on every
+    // pan/zoom/erase/write frame is pure raster cost; the bitmap is
+    // rendered well above display resolution, so Linear looks clean
+    // while moving. Settled (no interaction for SettleDelayMs) goes
+    // back to HighQuality for the sharpest resting page. Tier 0
+    // software rendering stays Linear always (RenderPolicy).
+    private readonly DispatcherTimer _scalingSettleTimer;
+    private DateTime _lastInteractionNoteUtc = DateTime.MinValue;
+
+    private static BitmapScalingMode ToWpfScaling(PageScaling scaling) =>
+        scaling == PageScaling.HighQuality
+            ? BitmapScalingMode.HighQuality
+            : BitmapScalingMode.Linear;
+
+    private void ApplyScaling(bool interacting)
+    {
+        var mode = ToWpfScaling(
+            RenderPolicy.ScalingFor(GraphicsInfo.Tier, interacting));
+        if (RenderOptions.GetBitmapScalingMode(this) != mode)
+            RenderOptions.SetBitmapScalingMode(this, mode);
+    }
+
+    /// <summary>Called from pan/zoom (NotifyViewChanged), writing
+    /// (AppendLiveInk) and erasing (QueueErase). Throttled: stylus
+    /// samples arrive far faster than the settle timer needs
+    /// restarting, so notes within 100 ms of the last are folded —
+    /// worst case the page settles ~150 ms after the hand stops.</summary>
+    private void NoteInteraction()
+    {
+        var now = DateTime.UtcNow;
+        if ((now - _lastInteractionNoteUtc).TotalMilliseconds < 100 &&
+            _scalingSettleTimer.IsEnabled)
+            return;
+        _lastInteractionNoteUtc = now;
+        ApplyScaling(interacting: true);
+        _scalingSettleTimer.Stop();
+        _scalingSettleTimer.Start();
+    }
+    // Whole stage hit-tests (base content is page-sized under a
+    // transform, so it cannot provide the hit surface itself).
+    protected override HitTestResult HitTestCore(PointHitTestParameters p) =>
+        new PointHitTestResult(this, p.HitPoint);
+    protected override int VisualChildrenCount => 6;
     protected override Visual GetVisualChild(int index) => index switch
     {
         0 => _baseVisual,
-        1 => _liveInkVisual,
-        2 => _predictedVisual,
-        3 => _liveVisual,
+        1 => _inkVisual,
+        2 => _liveInkVisual,
+        3 => _predictedVisual,
+        4 => _liveVisual,
         _ => _overlayVisual
     };
 
@@ -237,8 +316,20 @@ public sealed partial class PageCanvas : FrameworkElement
     private InkPoint? _liveTipCenter; // last emitted curve point
     private (double X, double Y) _livePrevLeft, _livePrevRight;
     private double _livePrevHalf;
-    private double _liveArcLength;
+    private double _liveArcLength; // arc to last emitted point
+    // Curve samples not yet emitted: the last taper-length of the
+    // stroke stays in the redrawn tip so its end taper is already
+    // final; emitted prefix can never change shape on lift.
+    private readonly List<InkPoint> _livePending = new();
+    // Every curve sample of this stroke (emitted + pending): on
+    // lift these become the stored points verbatim.
+    private readonly List<InkPoint> _liveFinalSamples = new();
     private readonly Dictionary<int, Brush> _liveBrushCache = new();
+    private static readonly Brush PageShadowBrush = Frozen(new SolidColorBrush(Color.FromArgb(120, 0, 0, 0)));
+    private static readonly Brush PageEmptyBrush = Frozen(new SolidColorBrush(Color.FromRgb(11, 18, 32)));
+    private static readonly Pen PageEmptyPen = FrozenPen(new SolidColorBrush(Color.FromRgb(30, 41, 59)), 1);
+    private static Brush Frozen(SolidColorBrush b) { b.Freeze(); return b; }
+    private static Pen FrozenPen(Brush b, double w) { var p = new Pen(b, w); p.Freeze(); return p; }
 
     // Velocity dynamics tracking for the stroke being laid.
     private DateTime _lastInkAt;
@@ -251,13 +342,39 @@ public sealed partial class PageCanvas : FrameworkElement
     public PageCanvas()
     {
         AddVisualChild(_baseVisual);
+        AddVisualChild(_inkVisual);
         AddVisualChild(_liveInkVisual);
         AddVisualChild(_predictedVisual);
         AddVisualChild(_liveVisual);
         AddVisualChild(_overlayVisual);
+        _baseVisual.Transform = _baseTransform;
+        _inkVisual.Transform = _baseTransform;
         ClipToBounds = true;
         Focusable = false;
-        RenderOptions.SetBitmapScalingMode(this, BitmapScalingMode.HighQuality);
+        // Suppress Windows touch gestures (edge/back swipe, flicks,
+        // press-and-hold, tap feedback) on the writing surface: the
+        // "Back" icon while writing was the OS gesture UI.
+        IsManipulationEnabled = false;
+        Stylus.SetIsPressAndHoldEnabled(this, false);
+        Stylus.SetIsFlicksEnabled(this, false);
+        Stylus.SetIsTapFeedbackEnabled(this, false);
+        Stylus.SetIsTouchFeedbackEnabled(this, false);
+        // Page bitmap scaling (v0.6.9): HighQuality (Fant) only when
+        // settled; Linear while pan/zoom/write/erase re-scale the
+        // huge page bitmap every frame, and Linear always on Tier 0
+        // software rendering. See NoteInteraction / RenderPolicy.
+        // Ink is vector geometry, unaffected — AA stays on below.
+        RenderOptions.SetBitmapScalingMode(this, ToWpfScaling(
+            RenderPolicy.ScalingFor(GraphicsInfo.Tier, interacting: false)));
+        _scalingSettleTimer = new DispatcherTimer
+        {
+            Interval = TimeSpan.FromMilliseconds(RenderPolicy.SettleDelayMs),
+        };
+        _scalingSettleTimer.Tick += (_, _) =>
+        {
+            _scalingSettleTimer.Stop();
+            ApplyScaling(interacting: false);
+        };
         // Vector ink must anti-alias (never EdgeMode.Aliased): smooth
         // edges at any zoom/DPI, ink is geometry, not a bitmap.
         RenderOptions.SetEdgeMode(this, EdgeMode.Unspecified);
@@ -290,6 +407,13 @@ public sealed partial class PageCanvas : FrameworkElement
 
     public void SetPage(BitmapSource? image, Size pageSizePt, IReadOnlyList<Stroke> strokes)
     {
+        // Page swap mid-drain: finish the erase on the old page
+        // first so its undo/autosave land on the right page.
+        if (_eraseSnapshot != null)
+        {
+            FlushEraseQueue();
+            FinalizeEraseSession();
+        }
         PageImage = image;
         PageSizePt = pageSizePt;
         Strokes = strokes;
@@ -331,19 +455,43 @@ public sealed partial class PageCanvas : FrameworkElement
     protected override void OnRenderSizeChanged(SizeChangedInfo sizeInfo)
     {
         base.OnRenderSizeChanged(sizeInfo);
-        // Window/fullscreen resize never refits or rescales the page; it
-        // only clamps the offset so the resized viewport shows no blank.
-        MarkInkDirty();
+        // Resize never refits; only clamps offset. Base content is in
+        // page coordinates under a transform, so no repaint needed.
         var clamped = ClampedOffset(ViewOffset);
-        if (clamped != ViewOffset)
-        {
-            ViewOffset = clamped;
-            InvalidateVisual();
-        }
+        if (clamped != ViewOffset) ViewOffset = clamped;
+        SyncBaseTransform();
+        InvalidateVisual();
     }
 
     public void SetStrokes(IReadOnlyList<Stroke> strokes)
     {
+        if (_eraseSnapshot != null)
+        {
+            var incoming = new HashSet<Stroke>(strokes);
+            if (_eraseSnapshot.All(incoming.Contains))
+            {
+                // New ink written while the erase queue drains:
+                // adopt it into the session (never erased by the
+                // queued path, never dropped by the final rebuild)
+                // and keep the live erase visuals as they are.
+                foreach (var st in strokes)
+                {
+                    if (_eraseAlive.Contains(st) ||
+                        _erasePieces.ContainsKey(st)) continue;
+                    _eraseSnapshot.Add(st);
+                    _eraseAlive.Add(st);
+                    IndexEraseStroke(st);
+                    var visual = RecordStrokeVisual(st);
+                    _inkVisuals[st] = visual;
+                    _inkVisual.Children.Add(visual);
+                }
+                InvalidateVisual();
+                return;
+            }
+            // Undo/redo/page change mid-drain: finish first.
+            FlushEraseQueue();
+            FinalizeEraseSession();
+        }
         Strokes = strokes;
         MarkInkDirty();
         if (_selected.RemoveAll(s => !strokes.Contains(s)) > 0)
@@ -404,8 +552,10 @@ public sealed partial class PageCanvas : FrameworkElement
     /// caller can reverse exactly that much (fullscreen compensation).</summary>
     public double ShiftOffset(double dx, double dy)
     {
+        NoteInteraction();
         double beforeY = ViewOffset.Y;
         ViewOffset = ClampedOffset(new Point(ViewOffset.X + dx, ViewOffset.Y + dy));
+        SyncBaseTransform();
         InvalidateVisual();
         return ViewOffset.Y - beforeY;
     }
@@ -515,7 +665,8 @@ public sealed partial class PageCanvas : FrameworkElement
 
     private void NotifyViewChanged()
     {
-        MarkInkDirty();
+        NoteInteraction(); // pan/zoom: Linear scaling until settled
+        SyncBaseTransform();
         // Live-ink slices carry the old transform; rebuild them under
         // the new one (view changes mid-stroke are rare — pan/zoom
         // while writing — so this O(n) once is fine).
@@ -533,7 +684,9 @@ public sealed partial class PageCanvas : FrameworkElement
 
     protected override void OnRender(DrawingContext dc)
     {
-        // Layers do the painting; OnRender only refreshes what's stale.
+        SyncBaseTransform();
+        // Erase drags never dirty the base (mask preview only), so
+        // this re-records page+ink only when ink/page really change.
         if (_baseDirty) DrawBaseLayer();
         DrawLiveLayer();
         using var odc = _overlayVisual.RenderOpen();
@@ -545,31 +698,56 @@ public sealed partial class PageCanvas : FrameworkElement
     {
         _baseDirty = false;
         using var dc = _baseVisual.RenderOpen();
-        // Transparent hit-test surface over the whole stage.
-        dc.DrawRectangle(Brushes.Transparent, null, new Rect(0, 0, ActualWidth, ActualHeight));
         if (PageSizePt.Width <= 0) return;
-
-        var pageRect = new Rect(ViewOffset.X, ViewOffset.Y,
-                                PageSizePt.Width * ViewScale, PageSizePt.Height * ViewScale);
+        // Recorded in PAGE coordinates; _baseTransform applies the
+        // view. Pan/zoom/selection of view never re-records ink.
+        var pageRect = new Rect(0, 0, PageSizePt.Width, PageSizePt.Height);
         if (PageImage != null)
         {
-            var shadow = new SolidColorBrush(Color.FromArgb(120, 0, 0, 0));
-            dc.DrawRoundedRectangle(shadow, null,
-                new Rect(pageRect.X + 3, pageRect.Y + 8, pageRect.Width, pageRect.Height), 3, 3);
+            dc.DrawRoundedRectangle(PageShadowBrush, null,
+                new Rect(2, 5, pageRect.Width, pageRect.Height), 2, 2);
             dc.DrawImage(PageImage, pageRect);
         }
         else
         {
-            dc.DrawRectangle(new SolidColorBrush(Color.FromRgb(11, 18, 32)),
-                new Pen(new SolidColorBrush(Color.FromRgb(30, 41, 59)), 1), pageRect);
+            dc.DrawRectangle(PageEmptyBrush, PageEmptyPen, pageRect);
         }
+        RebuildInkVisuals();
+    }
 
-        dc.PushTransform(new TranslateTransform(ViewOffset.X, ViewOffset.Y));
-        dc.PushTransform(new ScaleTransform(ViewScale, ViewScale));
+    private DrawingVisual RecordStrokeVisual(Stroke stroke)
+    {
+        var visual = new DrawingVisual();
+        using var dc = visual.RenderOpen();
+        ExportService.DrawStrokeWpf(dc, stroke, 1.0);
+        return visual;
+    }
+
+    private void RebuildInkVisuals()
+    {
+        _inkVisual.Children.Clear();
+        _inkVisuals.Clear();
+        _eraseMaskedVisuals.Clear();
+        _visualMembers.Clear();
+        _eraseDirtyVisuals.Clear();
+        _eraseDirtyVisualSet.Clear();
+        // Near-invisible full-page rect: ink group bounds are
+        // exactly the page, so the erase-preview mask aligns.
+        if (PageSizePt.Width > 0)
+        {
+            var boundsVisual = new DrawingVisual();
+            using var bdc = boundsVisual.RenderOpen();
+            bdc.DrawRectangle(
+                new SolidColorBrush(Color.FromArgb(1, 0, 0, 0)), null,
+                new Rect(0, 0, PageSizePt.Width, PageSizePt.Height));
+            _inkVisual.Children.Add(boundsVisual);
+        }
         foreach (var stroke in Strokes)
-            ExportService.DrawStrokeWpf(dc, stroke, 1.0);
-        dc.Pop();
-        dc.Pop();
+        {
+            var visual = RecordStrokeVisual(stroke);
+            _inkVisuals[stroke] = visual;
+            _inkVisual.Children.Add(visual);
+        }
     }
 
     /// <summary>Live shape preview only. Freehand ink is NOT drawn
@@ -602,8 +780,12 @@ public sealed partial class PageCanvas : FrameworkElement
     {
         var (a, r, g, b) = ExportService.ParseColor(
             _liveStroke?.Color ?? CurrentColor);
-        int alpha = Math.Clamp(
-            (int)Math.Round(a * Math.Clamp(opacity, 0.02, 1)), 0, 255);
+        // Pen ink 100% opaque (colour alpha ignored too); only
+        // highlighter ink keeps its translucency.
+        int alpha = _liveStroke is { IsHighlighterInk: false }
+            ? 255
+            : Math.Clamp(
+                (int)Math.Round(a * Math.Clamp(opacity, 0.02, 1)), 0, 255);
         int key = (alpha << 24) | (r << 16) | (g << 8) | b;
         if (_liveBrushCache.TryGetValue(key, out var cached)) return cached;
         var brush = new SolidColorBrush(
@@ -614,29 +796,28 @@ public sealed partial class PageCanvas : FrameworkElement
         return brush;
     }
 
-    private double LiveHalfWidth(InkPoint pt, double arcFromStart)
+    private double LiveHalfWidth(InkPoint pt, double arcFromStart,
+                                 double distFromEnd = double.MaxValue)
     {
         var stroke = _liveStroke!;
-        double half = stroke.PressureSensitive
-            ? InkGeometry.HalfWidth(stroke.Width, pt.P, stroke.Profile)
-            : stroke.Width / 2;
-        // Start taper is known live; the end taper is applied to the
-        // committed stroke on lift (the tip point is not known yet).
-        if (stroke.PressureSensitive)
-            half *= InkGeometry.TaperFactor(
-                arcFromStart, stroke.Width, stroke.Profile);
-        return Math.Max(0.12, half);
+        // Same function committed ink uses (InkGeometry.HalfWidthAt).
+        // Emitted prefix passes distFromEnd=+inf: it is emitted only
+        // once it is a full taper-length behind the tip, so its
+        // final end-taper factor is already 1 / start-taper only.
+        return InkGeometry.HalfWidthAt(stroke.Width, pt.P,
+            stroke.Profile, arcFromStart, distFromEnd,
+            stroke.PressureSensitive);
     }
 
-    private double LiveOpacity(InkPoint a, InkPoint b)
+    private double LiveDotRadius(InkPoint pt)
     {
         var stroke = _liveStroke!;
-        double opacity = stroke.EffectiveOpacity;
-        if (stroke.Profile == InkProfile.Brush)
-            opacity *= InkGeometry.OpacityScale(
-                (a.P + b.P) / 2, InkProfile.Brush);
-        return opacity;
+        return stroke.PressureSensitive
+            ? InkGeometry.HalfWidth(stroke.Width, pt.P, stroke.Profile)
+            : Math.Max(0.5, stroke.Width / 2);
     }
+
+    private double LiveOpacity() => _liveStroke!.EffectiveOpacity;
 
     /// <summary>Starts the incremental renderer for _liveStroke.</summary>
     private void BeginLiveInk()
@@ -659,6 +840,8 @@ public sealed partial class PageCanvas : FrameworkElement
         _liveTipCenter = null;
         _liveArcLength = 0;
         _livePrevHalf = 0;
+        _livePending.Clear();
+        _liveFinalSamples.Clear();
     }
 
     /// <summary>
@@ -678,22 +861,22 @@ public sealed partial class PageCanvas : FrameworkElement
     /// </summary>
     private void AppendLiveInk()
     {
+        NoteInteraction(); // writing: Linear scaling until settled
         var stroke = _liveStroke;
         if (stroke == null || stroke.Points.Count == 0) return;
         var pts = stroke.Points;
 
         if (!_liveStarted)
         {
+            // Instant ink from the first contact point: DrawLiveTip
+            // paints the dot at final dot size immediately, no
+            // initial-point filtering or waiting for a second sample.
             var first = pts[0];
-            _livePrevHalf = LiveHalfWidth(first, 0);
+            _livePrevHalf = LiveHalfWidth(first, 0, 0);
             _livePrevLeft = (first.X, first.Y - _livePrevHalf);
             _livePrevRight = (first.X, first.Y + _livePrevHalf);
             _liveTipCenter = first.Clone();
             _liveStarted = true;
-            AddLiveVisual(dc => dc.DrawEllipse(
-                LiveBrush(LiveOpacity(first, first)), null,
-                new Point(first.X, first.Y),
-                _livePrevHalf, _livePrevHalf));
         }
 
         while (_liveCurveIndex <= pts.Count - 2)
@@ -701,8 +884,10 @@ public sealed partial class PageCanvas : FrameworkElement
             int c = _liveCurveIndex++;
             var samples = InkSmoothing.SegmentSamples(
                 pts[c - 1], pts[c], pts[c + 1], isFirst: c == 1);
-            EmitLiveRibbon(samples);
+            _livePending.AddRange(samples);
+            _liveFinalSamples.AddRange(samples);
         }
+        EmitPendingPrefix();
 
         // Bake hundreds of segment visuals into one so a very long
         // stroke does not grow the visual tree without bound.
@@ -710,8 +895,41 @@ public sealed partial class PageCanvas : FrameworkElement
         DrawLiveTip();
     }
 
+    /// <summary>Emits pending samples that are a full taper-length
+    /// behind the current tip: their final width is already known
+    /// exactly, so emitted ink never changes on lift. The rest
+    /// stays in the redrawn tip with its live end taper.</summary>
+    private void EmitPendingPrefix()
+    {
+        var stroke = _liveStroke;
+        if (stroke == null || _livePending.Count == 0 ||
+            _liveTipCenter == null) return;
+        double taper = stroke.PressureSensitive
+            ? InkGeometry.TaperLength(stroke.Width, stroke.Profile)
+            : 0;
+        var cum = new double[_livePending.Count];
+        double arc = 0;
+        var prev = _liveTipCenter;
+        for (int i = 0; i < _livePending.Count; i++)
+        {
+            var cur = _livePending[i];
+            arc += Math.Sqrt((cur.X - prev.X) * (cur.X - prev.X)
+                           + (cur.Y - prev.Y) * (cur.Y - prev.Y));
+            cum[i] = arc;
+            prev = cur;
+        }
+        int emit = 0;
+        while (emit < cum.Length && cum[emit] <= arc - taper) emit++;
+        if (emit == 0) return;
+        var prefix = _livePending.Take(emit).ToList();
+        _livePending.RemoveRange(0, emit);
+        EmitLiveRibbon(prefix);
+    }
+
     /// <summary>Draws curve samples as one ribbon polygon visual,
-    /// continuing exactly from the previous segment's edge.</summary>
+    /// continuing exactly from the previous segment's edge. One
+    /// opaque fill for every pen type, exactly like committed ink,
+    /// so neither shape nor colour changes on lift.</summary>
     private void EmitLiveRibbon(List<InkPoint> samples)
     {
         if (samples.Count == 0 || _liveTipCenter == null) return;
@@ -738,10 +956,28 @@ public sealed partial class PageCanvas : FrameworkElement
             lefts.Add((cur.X + nx * half, cur.Y + ny * half));
             rights.Add((cur.X - nx * half, cur.Y - ny * half));
             _livePrevHalf = half;
-            opacitySum += LiveOpacity(prev, cur);
+            opacitySum += LiveOpacity();
         }
         var brush = LiveBrush(opacitySum / Math.Max(1, samples.Count));
-        AddLiveVisual(dc => DrawRibbonPolygon(dc, brush, lefts, rights));
+        // Joint disc at the segment start, same opaque brush and
+        // exact half-width: adjacent segment polygons share an edge
+        // and anti-aliasing left a hairline seam there. Overlap of
+        // opaque ink is invisible, so the seam is covered.
+        var jointCentre = centers[0];
+        double jointRadius = Math.Max(0.12,
+            Math.Sqrt(Math.Pow(lefts[0].X - jointCentre.X, 2) +
+                      Math.Pow(lefts[0].Y - jointCentre.Y, 2)));
+        bool opaque = !_liveStroke!.IsHighlighterInk;
+        AddLiveVisual(dc =>
+        {
+            DrawRibbonPolygon(dc, brush, lefts, rights);
+            // Opaque ink only: a translucent highlighter disc would
+            // darken where it overlaps.
+            if (opaque)
+                dc.DrawEllipse(brush, null,
+                    new Point(jointCentre.X, jointCentre.Y),
+                    jointRadius, jointRadius);
+        });
         _livePrevLeft = lefts[^1];
         _livePrevRight = rights[^1];
         _liveTipCenter = centers[^1].Clone();
@@ -781,40 +1017,52 @@ public sealed partial class PageCanvas : FrameworkElement
             _liveTipCenter == null)
             return;
         var pts = stroke.Points;
-        var remaining = pts.Skip(Math.Max(1, _liveCurveIndex)).ToList();
-        var predicted = InkSmoothing.PredictPoint(pts);
-        var samples = InkSmoothing.LiveTipSamples(
-            _liveTipCenter, remaining, predicted);
-        if (samples.Count == 0) return;
-
-        var centers = new List<InkPoint> { _liveTipCenter };
-        centers.AddRange(samples);
-        var lefts = new List<(double X, double Y)> { _livePrevLeft };
-        var rights = new List<(double X, double Y)> { _livePrevRight };
-        double arc = _liveArcLength;
-        for (int i = 1; i < centers.Count; i++)
-        {
-            var prev = centers[i - 1];
-            var cur = centers[i];
-            double dx = cur.X - prev.X, dy = cur.Y - prev.Y;
-            arc += Math.Sqrt(dx * dx + dy * dy);
-            var ahead = centers[Math.Min(centers.Count - 1, i + 1)];
-            double ddx = ahead.X - prev.X, ddy = ahead.Y - prev.Y;
-            double dlen = Math.Sqrt(ddx * ddx + ddy * ddy);
-            if (dlen < 1e-6) { ddx = 1; ddy = 0; dlen = 1; }
-            // Tip narrows slightly into the prediction so it blends
-            // with the real segment that replaces it.
-            double taper = i == centers.Count - 1 && predicted != null
-                ? 0.82 : 1.0;
-            double half = LiveHalfWidth(cur, arc) * taper;
-            double nx = -ddy / dlen, ny = ddx / dlen;
-            lefts.Add((cur.X + nx * half, cur.Y + ny * half));
-            rights.Add((cur.X - nx * half, cur.Y - ny * half));
-        }
         dc.PushTransform(new TranslateTransform(ViewOffset.X, ViewOffset.Y));
         dc.PushTransform(new ScaleTransform(ViewScale, ViewScale));
-        DrawRibbonPolygon(dc,
-            LiveBrush(LiveOpacity(pts[^1], pts[^1])), lefts, rights);
+        // Single contact, no move yet: instant dot at final size.
+        if (pts.Count == 1 && _livePending.Count == 0)
+        {
+            double r = LiveDotRadius(pts[0]);
+            dc.DrawEllipse(LiveBrush(LiveOpacity()), null,
+                           new Point(pts[0].X, pts[0].Y), r, r);
+            dc.Pop(); dc.Pop();
+            return;
+        }
+        int remStart = Math.Min(pts.Count, Math.Max(1, _liveCurveIndex));
+        var remaining = pts.GetRange(remStart, pts.Count - remStart);
+        var predicted = InkSmoothing.PredictPoint(pts);
+        var tipStart = _livePending.Count > 0
+            ? _livePending[^1] : _liveTipCenter;
+        var samples = InkSmoothing.LiveTipSamples(
+            tipStart, remaining, predicted);
+        var centers = new List<InkPoint> { _liveTipCenter };
+        centers.AddRange(_livePending);
+        centers.AddRange(samples);
+        if (centers.Count < 2) { dc.Pop(); dc.Pop(); return; }
+        double windowArc = 0;
+        for (int i = 1; i < centers.Count; i++)
+        {
+            double ddx = centers[i].X - centers[i - 1].X;
+            double ddy = centers[i].Y - centers[i - 1].Y;
+            windowArc += Math.Sqrt(ddx * ddx + ddy * ddy);
+        }
+        // Same Sections/HalfWidthAt as committed ink, with the
+        // current total length: end taper already final, so lift
+        // changes nothing but removing the predicted extension.
+        var sections = InkGeometry.Sections(centers, stroke.Width,
+            stroke.Profile, _liveArcLength,
+            _liveArcLength + windowArc, stroke.PressureSensitive);
+        var lefts = sections.Select(s => s.Left).ToList();
+        var rights = sections.Select(s => s.Right).ToList();
+        var tipBrush = LiveBrush(LiveOpacity());
+        DrawRibbonPolygon(dc, tipBrush, lefts, rights);
+        // Same joint-disc seam cover where tip meets emitted ink.
+        if (!stroke.IsHighlighterInk)
+        {
+            double tipJoint = Math.Max(0.12, sections[0].HalfWidth);
+            dc.DrawEllipse(tipBrush, null,
+                new Point(centers[0].X, centers[0].Y), tipJoint, tipJoint);
+        }
         dc.Pop(); dc.Pop();
     }
 
@@ -865,11 +1113,8 @@ public sealed partial class PageCanvas : FrameworkElement
             _liveStroke = null;
             ClearLiveInk();
         }
-        else if (_drag == DragMode.Erase && _erasedThisDrag.Count > 0)
-        {
-            StrokesErased?.Invoke(new List<Stroke>(_erasedThisDrag));
-            _erasedThisDrag.Clear();
-        }
+        else if (_drag == DragMode.Erase)
+            CommitEraseSession();
         if (_drag is DragMode.Draw or DragMode.Erase)
             _drag = DragMode.None;
         InvalidateVisual();
@@ -1271,7 +1516,7 @@ public sealed partial class PageCanvas : FrameworkElement
     protected override void OnStylusDown(StylusDownEventArgs e)
     {
         _stylusDown = true;
-        CancelTouchInk(); // stylus wins over a finger stroke in progress
+        if (_touchWriting) EndTouchInk(); // commit finger ink, never discard it
         EndPalmErase(); // stylus wins: commit any rub, never erase while writing
         base.OnStylusDown(e); // promotes to mouse: stylus draws with pen tool
     }
@@ -1308,7 +1553,7 @@ public sealed partial class PageCanvas : FrameworkElement
     protected override void OnMouseLeftButtonDown(MouseButtonEventArgs e)
     {
         base.OnMouseLeftButtonDown(e);
-        CancelTouchInk(); // mouse/stylus and finger ink never coexist
+        if (_touchWriting) EndTouchInk(); // commit finger ink first
         var pos = e.GetPosition(this);
         if (TryEyedropperPick(pos)) { e.Handled = true; return; }
         _inertiaTimer.Stop();
@@ -1324,7 +1569,7 @@ public sealed partial class PageCanvas : FrameworkElement
         // tools pause briefly (pan/zoom still work) — no wrong-page ink.
         if (PageSwapPending && Tool is ToolKind.Pen or ToolKind.Highlighter
                 or ToolKind.Shapes or ToolKind.Eraser or ToolKind.Select
-                or ToolKind.Lasso)
+                or ToolKind.Lasso or ToolKind.Stamp)
         {
             _drag = DragMode.None;
             e.Handled = true;
@@ -1358,7 +1603,8 @@ public sealed partial class PageCanvas : FrameworkElement
         else
         {
             if (Tool is ToolKind.Pen or ToolKind.Highlighter
-                    or ToolKind.Shapes or ToolKind.Eraser or ToolKind.Lasso)
+                    or ToolKind.Shapes or ToolKind.Eraser or ToolKind.Lasso
+                    or ToolKind.Stamp)
                 WritingStarted?.Invoke(this, EventArgs.Empty);
             switch (Tool)
             {
@@ -1378,6 +1624,12 @@ public sealed partial class PageCanvas : FrameworkElement
                     break;
                 case ToolKind.Shapes:
                 {
+                    // Click an existing shape/stamp/geometry ink to
+                    // select + modify it right here (colour/thickness
+                    // from the shape picker, drag move/resize) — no
+                    // pointer-tool detour, no delete-and-redraw.
+                    // Empty area creates a new shape as before.
+                    if (TryBeginShapeEdit(pos, shapesOnly: true)) break;
                     var p = ScreenToPage(pos);
                     // Intelligent identification, polyline and curve
                     // collect a free path; the other shapes are the
@@ -1388,7 +1640,7 @@ public sealed partial class PageCanvas : FrameworkElement
                     {
                         Kind = IntelligentShapes ? ShapeKind.Freehand : CurrentShape,
                         Color = CurrentColor,
-                        Width = CurrentThickness,
+                        Width = ShapeThickness,
                         Opacity = 1,
                         PressureSensitive = false,
                         Points = { new InkPoint(p.X, p.Y) }
@@ -1399,9 +1651,12 @@ public sealed partial class PageCanvas : FrameworkElement
                     DrawLiveLayer();
                     break;
                 }
+                case ToolKind.Stamp:
+                    PlaceStamp(pos);
+                    break;
                 case ToolKind.Eraser:
                     _drag = DragMode.Erase;
-                    _erasedThisDrag.Clear();
+                    BeginEraseSession();
                     EraseAt(pos);
                     break;
                 case ToolKind.Select:
@@ -1421,13 +1676,16 @@ public sealed partial class PageCanvas : FrameworkElement
 
     /// <summary>Topmost stroke under the point (shapes first-class:
     /// click selects for editing, Note-style).</summary>
-    private Stroke? HitStroke(Point screenPos)
+    private Stroke? HitStroke(Point screenPos, bool shapesOnly = false)
     {
         var page = ScreenToPage(screenPos);
         double tol = 14.0 / Math.Max(0.2, ViewScale);
         for (int i = Strokes.Count - 1; i >= 0; i--)
+        {
+            if (shapesOnly && !Strokes[i].IsShape) continue;
             if (ShapeGeometry.HitTest(Strokes[i], page.X, page.Y, tol))
                 return Strokes[i];
+        }
         return null;
     }
 
@@ -1484,10 +1742,13 @@ public sealed partial class PageCanvas : FrameworkElement
 
     /// <summary>Pointer click on a shape: select it and start editing
     /// (drag moves). Returns false on empty area (swipe/scroll).</summary>
-    private bool TryBeginShapeEdit(Point pos)
+    private bool TryBeginShapeEdit(Point pos, bool shapesOnly = false)
     {
-        if (TryGrabSelection(pos)) return true;
-        if (HitStroke(pos) is { } hit)
+        // Shapes tool grabs only a shape selection (a freehand
+        // selection from Pointer/Select is left to those tools).
+        if ((!shapesOnly || _selected.All(st => st.IsShape)) &&
+            TryGrabSelection(pos)) return true;
+        if (HitStroke(pos, shapesOnly) is { } hit)
         {
             SetSelection(new[] { hit });
             _drag = DragMode.SelectMove;
@@ -1665,12 +1926,14 @@ public sealed partial class PageCanvas : FrameworkElement
     /// <summary>Recolour / re-thickness the selection (shape edit via
     /// colour dots + thickness circles). Returns undo items, or null
     /// when nothing is selected / nothing changed.</summary>
-    public List<TransformItem>? ApplySelectionStyle(string? color, double? width)
+    public List<TransformItem>? ApplySelectionStyle(string? color, double? width,
+                                                    bool shapesOnly = false)
     {
         if (_selected.Count == 0) return null;
         var items = new List<TransformItem>();
         foreach (var stroke in _selected)
         {
+            if (shapesOnly && !stroke.IsShape) continue;
             string beforeColor = stroke.Color;
             double beforeWidth = stroke.Width;
             if (color != null) stroke.Color = color;
@@ -1695,6 +1958,11 @@ public sealed partial class PageCanvas : FrameworkElement
     {
         base.OnMouseMove(e);
         var pos = e.GetPosition(this);
+        if (Tool == ToolKind.Eraser)
+        {
+            _eraserPos = pos;
+            if (_drag != DragMode.Erase) InvalidateVisual();
+        }
         if (GeometryMouseMove(pos, e.LeftButton == MouseButtonState.Pressed))
             return;
 
@@ -1803,7 +2071,7 @@ public sealed partial class PageCanvas : FrameworkElement
                     if (freePath)
                     {
                         var last = _liveStroke.Points[^1];
-                        if (Math.Abs(p.X - last.X) + Math.Abs(p.Y - last.Y) > 0.15)
+                        if (Math.Abs(p.X - last.X) + Math.Abs(p.Y - last.Y) > 0.04)
                             _liveStroke.Points.Add(new InkPoint(p.X, p.Y, PressureOf(e)));
                     }
                     else
@@ -1841,7 +2109,7 @@ public sealed partial class PageCanvas : FrameworkElement
                             {
                                 var pp = ScreenToPage(new Point(sp.X, sp.Y));
                                 var l = _liveStroke.Points[^1];
-                                if (Math.Abs(pp.X - l.X) + Math.Abs(pp.Y - l.Y) > 0.15)
+                                if (Math.Abs(pp.X - l.X) + Math.Abs(pp.Y - l.Y) > 0.04)
                                 {
                                     double pressure = DynamicPressure(
                                         new InkPoint(pp.X, pp.Y),
@@ -1860,7 +2128,7 @@ public sealed partial class PageCanvas : FrameworkElement
                         var effective = _snapSegment != null ? SnapToEdge(pos) : pos;
                         var p = ScreenToPage(effective);
                         var last = _liveStroke.Points[^1];
-                        if (Math.Abs(p.X - last.X) + Math.Abs(p.Y - last.Y) > 0.15)
+                        if (Math.Abs(p.X - last.X) + Math.Abs(p.Y - last.Y) > 0.04)
                         {
                             double pressure = DynamicPressure(
                                 new InkPoint(p.X, p.Y), PressureOf(e),
@@ -1891,6 +2159,22 @@ public sealed partial class PageCanvas : FrameworkElement
     {
         if (_liveStroke == null) { ClearLiveInk(); return; }
         var stroke = _liveStroke;
+        // Final stored points = the exact live curve samples the
+        // teacher saw (emitted + pending + tip without prediction),
+        // never a re-smoothed version: shape cannot change on lift.
+        List<InkPoint>? finalSamples = null;
+        if (_drag == DragMode.Draw && stroke.Kind == ShapeKind.Freehand
+            && stroke.Points.Count > 1 && _liveTipCenter != null)
+        {
+            var raw = stroke.Points;
+            var remaining = raw.Skip(Math.Max(1, _liveCurveIndex)).ToList();
+            var tipStart = _liveFinalSamples.Count > 0
+                ? _liveFinalSamples[^1] : raw[0];
+            finalSamples = new List<InkPoint> { raw[0].Clone() };
+            finalSamples.AddRange(_liveFinalSamples.Select(s => s.Clone()));
+            finalSamples.AddRange(InkSmoothing.LiveTipSamples(
+                tipStart, remaining, predicted: null));
+        }
         _liveStroke = null;
         ClearLiveInk();
         bool bigEnough = stroke.Kind == ShapeKind.Freehand
@@ -1925,9 +2209,15 @@ public sealed partial class PageCanvas : FrameworkElement
             }
             else if (stroke.Kind == ShapeKind.Freehand)
             {
-                stroke.Points = InkSmoothing.Smooth(stroke.Points);
+                if (finalSamples is { Count: >= 2 })
+                    stroke.Points = finalSamples;
+                // Single-point stroke stays a dot, never dropped.
             }
             StrokeCompleted?.Invoke(stroke);
+            // Shape stays selected until unselect: colour/thickness/
+            // move/resize from the shape tool right away (priority).
+            if (_drag == DragMode.Shape && stroke.IsShape)
+                SetSelection(new[] { stroke });
         }
         InvalidateVisual();
     }
@@ -1955,9 +2245,7 @@ public sealed partial class PageCanvas : FrameworkElement
                 FinishLiveStroke();
                 break;
             case DragMode.Erase:
-                if (_erasedThisDrag.Count > 0)
-                    StrokesErased?.Invoke(new List<Stroke>(_erasedThisDrag));
-                _erasedThisDrag.Clear();
+                CommitEraseSession();
                 break;
             case DragMode.SelectRect:
             {
@@ -2136,10 +2424,17 @@ public sealed partial class PageCanvas : FrameworkElement
         _touchWriting = true;
         _touchWritingId = touchId;
         _touchId = touchId;
+        if (Tool == ToolKind.Stamp)
+        {
+            _touchWriting = false;
+            _touchWritingId = null;
+            PlaceStamp(pos);
+            return;
+        }
         if (Tool == ToolKind.Eraser)
         {
             _drag = DragMode.Erase;
-            _erasedThisDrag.Clear();
+            BeginEraseSession();
             EraseAt(pos);
             return;
         }
@@ -2182,7 +2477,7 @@ public sealed partial class PageCanvas : FrameworkElement
         foreach (var pt in InkDynamics.Subdivide(last, filtered, maxStep))
         {
             var l = _liveStroke.Points[^1];
-            if (Math.Abs(pt.X - l.X) + Math.Abs(pt.Y - l.Y) > 0.12)
+            if (Math.Abs(pt.X - l.X) + Math.Abs(pt.Y - l.Y) > 0.04)
                 _liveStroke.Points.Add(pt);
         }
         AppendLiveInk(); // O(new samples), never a full redraw
@@ -2196,9 +2491,7 @@ public sealed partial class PageCanvas : FrameworkElement
             FinishLiveStroke();
         else if (_drag == DragMode.Erase)
         {
-            if (_erasedThisDrag.Count > 0)
-                StrokesErased?.Invoke(new List<Stroke>(_erasedThisDrag));
-            _erasedThisDrag.Clear();
+            CommitEraseSession();
             InvalidateVisual();
         }
         _drag = DragMode.None;
@@ -2228,9 +2521,10 @@ public sealed partial class PageCanvas : FrameworkElement
         // No ink, no pan, no erase — the writing hand is safe.
         if (StylusWriting) return;
 
-        // Second contact while finger-writing: the hand is landing to
-        // rub. Discard the partial stroke; the duster takes over.
-        if (_touchWriting && _touches.Count > 1) CancelTouchInk();
+        // Second contact while finger-writing: commit what was
+        // written (never discard — that was the lift-and-write
+        // miss), then the hand may rub-erase.
+        if (_touchWriting && _touches.Count > 1) EndTouchInk();
 
         if (TryStartPalmErase()) return;
         if (_palm.IsCandidate || _touches.Count > 1)
@@ -2262,8 +2556,9 @@ public sealed partial class PageCanvas : FrameworkElement
             _touchId = e.TouchDevice.Id;
             return;
         }
-        if (Tool is ToolKind.Pointer or ToolKind.Select
-                && !PageSwapPending && TryBeginShapeEdit(pos))
+        if (Tool is ToolKind.Pointer or ToolKind.Select or ToolKind.Shapes
+                && !PageSwapPending &&
+                TryBeginShapeEdit(pos, shapesOnly: Tool == ToolKind.Shapes))
         {
             // Finger on a shape: select + move/resize/rotate it.
             _touchEditing = true;
@@ -2306,6 +2601,14 @@ public sealed partial class PageCanvas : FrameworkElement
             return;
         }
         if (_palmActive) { PalmEraseStep(); return; }
+        // One finger writing NEVER becomes palm mid-stroke, however
+        // large the contact: it writes until it lifts.
+        if (_touchWriting && _touches.Count == 1)
+        {
+            if (e.TouchDevice.Id == _touchWritingId)
+                MoveTouchInk(pos, contactSize);
+            return;
+        }
         if (TryStartPalmErase()) return;
         if (_palm.IsCandidate || _touches.Count > 1) return; // rub forming
         if (_touchWriting)
@@ -2404,6 +2707,7 @@ public sealed partial class PageCanvas : FrameworkElement
     private bool TryStartPalmErase()
     {
         if (_palmActive) return true;
+        if (_touchWriting && _touches.Count == 1) return false;
         if (PageSwapPending) return false; // never erase the wrong page
         if (_touches.Count == 0) return false;
         double maxSize = _touches.Values.Max(t => t.Size);
@@ -2415,7 +2719,7 @@ public sealed partial class PageCanvas : FrameworkElement
         _touchId = null; // panning stops, duster takes over
         _touchVelocity = new Vector(0, 0);
         _inertiaTimer.Stop();
-        _palmErased.Clear();
+        BeginEraseSession(partialOnly: true);
         _palmPos = new Point(cx, cy); // rub path starts at the hand
         WritingStarted?.Invoke(this, EventArgs.Empty); // hide popovers/panel
         PalmEraseStep();
@@ -2431,32 +2735,12 @@ public sealed partial class PageCanvas : FrameworkElement
         var centre = new Point(cx, cy);
         _palmRadius = PalmLogic.EraseRadius(spread, maxSize);
 
-        // Erase along the rub path so fast rubs leave no gaps.
-        double dist = (centre - _palmPos).Length;
-        int steps = Math.Max(1, (int)Math.Ceiling(dist / Math.Max(12, _palmRadius * 0.4)));
-        for (int i = 1; i <= steps; i++)
-        {
-            var at = new Point(
-                _palmPos.X + (centre.X - _palmPos.X) * i / steps,
-                _palmPos.Y + (centre.Y - _palmPos.Y) * i / steps);
-            EraseInRadius(at, _palmRadius);
-        }
+        // Hand rub is always partial (Note duster). The capsule
+        // cut interpolates the rub path, so fast rubs leave no
+        // gaps; frame coalescing caps the cost per rendered frame.
+        QueueErase(centre, _palmRadius, partial: true);
         _palmPos = centre;
         InvalidateVisual(); // duster feedback follows the hand
-    }
-
-    private void EraseInRadius(Point screenCentre, double radiusDip)
-    {
-        var p = ScreenToPage(screenCentre);
-        double threshold = radiusDip / ViewScale;
-        var hits = Strokes
-            .Where(s => !_palmErased.Contains(s) &&
-                        ShapeGeometry.DistanceToOutline(s, p.X, p.Y) <= threshold + s.Width / 2)
-            .ToList();
-        if (hits.Count == 0) return;
-        _palmErased.AddRange(hits);
-        Strokes = Strokes.Except(hits).ToList(); // hide immediately
-        MarkInkDirty();
     }
 
     /// <summary>Ends the rub: everything erased becomes one undoable
@@ -2466,28 +2750,32 @@ public sealed partial class PageCanvas : FrameworkElement
         bool wasErasing = _palmActive;
         _palm.Lift(); // pen tool was never switched: live again now
         if (!wasErasing) return;
-        if (_palmErased.Count > 0)
-            StrokesErased?.Invoke(new List<Stroke>(_palmErased));
-        _palmErased.Clear();
+        CommitEraseSession();
         InvalidateVisual();
     }
 
     private void DrawPalmFeedback(DrawingContext dc)
     {
-        if (!_palmActive) return;
-        // Soft translucent duster area under the hand.
-        var fill = new RadialGradientBrush
-        {
-            GradientStops =
-            {
-                new GradientStop(Color.FromArgb(70, 226, 232, 240), 0),
-                new GradientStop(Color.FromArgb(28, 226, 232, 240), 0.75),
-                new GradientStop(Color.FromArgb(0, 226, 232, 240), 1),
-            }
-        };
-        dc.DrawEllipse(fill,
-            new Pen(new SolidColorBrush(Color.FromArgb(90, 148, 163, 184)), 1.5),
-            _palmPos, _palmRadius, _palmRadius);
+        if (_palmActive)
+            DrawEraserBox(dc, _palmPos, _palmRadius);
+        else if (Tool == ToolKind.Eraser && _eraserPos is { } pos)
+            DrawEraserBox(dc, pos, EraserRadiusDip);
+    }
+
+    /// <summary>Note-style eraser box: a small rounded rectangle
+    /// showing exactly the area that will be erased.</summary>
+    private static void DrawEraserBox(DrawingContext dc, Point centre,
+                                      double radiusDip)
+    {
+        // Circle exactly the size of the erased area, strong ring:
+        // the teacher sees precisely what the hand is removing.
+        double r = Math.Max(17, radiusDip);
+        dc.DrawEllipse(
+            new SolidColorBrush(Color.FromArgb(64, 248, 113, 113)),
+            new Pen(new SolidColorBrush(Color.FromArgb(235, 220, 38, 38)), 2.2),
+            centre, r, r);
+        dc.DrawEllipse(new SolidColorBrush(Color.FromArgb(235, 220, 38, 38)),
+            null, centre, 2.2, 2.2);
     }
 
     // ----- Helpers -----
@@ -2509,36 +2797,799 @@ public sealed partial class PageCanvas : FrameworkElement
                 Color = HighlighterColor,
                 Width = InkPalette.ClampHighlighterThickness(HighlighterThickness),
                 Opacity = 0.45,
+                IsHighlighter = true,
                 PressureSensitive = false,
                 Points = { new InkPoint(p.X, p.Y, pressure) }
             };
         }
 
-        var (widthFactor, opacity, pressureSensitive) = PenTypeInfo.Of(CurrentPenType);
+        var (widthFactor, pressureSensitive) = PenTypeInfo.Of(CurrentPenType);
         return new Stroke
         {
             Color = CurrentColor,
             Width = CurrentThickness * widthFactor,
-            Opacity = opacity,
+            Opacity = 1,
             PressureSensitive = pressureSensitive,
             Pen = CurrentPenType,
             Points = { new InkPoint(p.X, p.Y, pressure) }
         };
     }
 
-    private void EraseAt(Point screenPos)
+    private const double EraserRadiusDip = 20;
+    // Real-time eraser (v0.6.4, sped up v0.6.5/v0.6.6, tuned
+    // v0.6.7): ink is cut/removed FOR REAL during the drag,
+    // exactly where the hand passes. v0.6.7 audit of what still
+    // lagged behind the Note feel, and the fixes below:
+    //  - the mask preview was rebuilt BEFORE cutting on every
+    //    move and again after, one Drawing+Pen per queued chunk
+    //    (O(queue) allocations, twice per move, even when the
+    //    cut drained instantly and no mask was ever shown).
+    //    Now cutting runs first; only the uncut remainder gets a
+    //    mask, as ONE merged polyline, and an unchanged queue
+    //    signature skips the rebuild entirely;
+    //  - every move event could spend a full frame budget, so
+    //    120+ Hz input starved rendering. An EraseFrameGate
+    //    shares one adaptive budget per frame window; extra
+    //    moves only enqueue + preview;
+    //  - affected visuals were re-recorded per cut (all members,
+    //    every time). They are now batched: each dirty visual
+    //    re-records once per frame slice;
+    //  - under backlog, near-straight chunks merge into one
+    //    capsule so long strokes are re-cut once, not per chunk;
+    //  - the mask tip predicts slightly ahead of a fast hand
+    //    (preview only, never cut) to hide drain/input lag.
+    // Undo/autosave bookkeeping still happens once, on lift.
+    private List<Stroke>? _eraseSnapshot;
+    private readonly HashSet<Stroke> _eraseAlive = new();
+    private readonly Dictionary<Stroke, List<Stroke>> _erasePieces = new();
+    private readonly Dictionary<Stroke,
+        (double MinX, double MinY, double MaxX, double MaxY)> _eraseBounds = new();
+    private readonly Dictionary<(int, int), List<Stroke>> _eraseGrid = new();
+    private readonly Dictionary<Stroke, int> _eraseSeen = new();
+    private readonly List<Stroke> _eraseCandidates = new();
+    private readonly Dictionary<DrawingVisual, List<Stroke>> _visualMembers = new();
+    private int _eraseStamp;
+    private Point? _eraseLastScreen;
+    // Frame-sliced queue (v0.6.6): a fast swipe enqueues short
+    // chunks; each frame cuts only a few ms worth, resumable
+    // mid-chunk, so no frame ever stalls on one huge segment.
+    // The queued remainder is previewed instantly (mask) along
+    // the full path while the cuts catch up.
+    private readonly EraseWorkQueue _eraseQueue = new();
+    private EraseWorkQueue.Chunk? _eraseCurrent;
+    private List<Stroke>? _eraseCurrentCandidates;
+    private int _eraseCurrentIndex;
+    private bool _eraseFrameHooked;
+    private bool _eraseCommitPending;
+    private const double EraseCell = 96;
+    // v0.6.7 state: batched visual re-record, frame gate/budget,
+    // cached page-space chunk geometry, mask signature, velocity.
+    private readonly HashSet<DrawingVisual> _eraseDirtyVisualSet = new();
+    private readonly List<DrawingVisual> _eraseDirtyVisuals = new();
+    private readonly EraseFrameGate _eraseGate = new();
+    private double _eraseFrameIntervalMs = 16.7;
+    private double _eraseLastFrameMs = double.NaN;
+    private double _eraseMaxHalfWidth;
+    private Point _eraseCurrentPageA, _eraseCurrentPageB;
+    private double _eraseCurrentRadiusPage;
+    private bool _eraseMaskShown;
+    // v0.6.8 dirty-region mask: stroke visuals currently
+    // carrying the preview mask (usually a handful near the
+    // uncut path), instead of the whole ink layer.
+    private readonly HashSet<DrawingVisual> _eraseMaskedVisuals = new();
+    private readonly HashSet<DrawingVisual> _maskVisualScratch = new();
+    private (long Current, long First, long Last, int Count,
+             double Scale, double PredX, double PredY) _eraseMaskSig;
+    private Point? _eraseVelocityPos;
+    private double _eraseVelocityAtMs;
+    private Vector _eraseVelocity; // DIP per second, smoothed
+    private readonly List<Point> _maskPoints = new();
+
+    private void BeginEraseSession(bool partialOnly = false)
     {
+        // A previous drag may still be draining its queue after
+        // lift: keep that session (one undo unit grows) instead of
+        // snapshot-ing half-erased ink as a new original.
+        if (_eraseSnapshot != null) { _eraseCommitPending = false; return; }
+        _eraseSnapshot = Strokes.ToList();
+        _eraseAlive.Clear();
+        _erasePieces.Clear();
+        _eraseBounds.Clear();
+        _eraseGrid.Clear();
+        _eraseSeen.Clear();
+        _eraseLastScreen = null;
+        _eraseQueue.Clear();
+        _eraseCurrent = null;
+        _eraseCurrentCandidates = null;
+        _eraseCommitPending = false;
+        _eraseMaxHalfWidth = 0;
+        _eraseVelocity = new Vector(0, 0);
+        _eraseVelocityPos = null;
+        foreach (var st in _eraseSnapshot)
+        {
+            _eraseAlive.Add(st);
+            IndexEraseStroke(st);
+        }
+    }
+
+    private void IndexEraseStroke(Stroke st)
+    {
+        var b = ShapeGeometry.Bounds(st);
+        _eraseBounds[st] = b;
+        _eraseMaxHalfWidth = Math.Max(_eraseMaxHalfWidth, st.Width / 2);
+        int x0 = (int)Math.Floor(b.MinX / EraseCell), x1 = (int)Math.Floor(b.MaxX / EraseCell);
+        int y0 = (int)Math.Floor(b.MinY / EraseCell), y1 = (int)Math.Floor(b.MaxY / EraseCell);
+        for (int gx = x0; gx <= x1; gx++)
+        for (int gy = y0; gy <= y1; gy++)
+        {
+            if (!_eraseGrid.TryGetValue((gx, gy), out var list))
+                _eraseGrid[(gx, gy)] = list = new List<Stroke>();
+            list.Add(st);
+        }
+    }
+
+    /// <summary>Alive candidate strokes near the page-space box,
+    /// deduped by stamp into the reused buffer (no allocation).
+    /// The buffer is the current chunk's candidate list; it is
+    /// only refilled when the next chunk starts, after the
+    /// previous chunk's candidates are done.</summary>
+    private List<Stroke> EraseCandidates(
+        double minX, double minY, double maxX, double maxY)
+    {
+        _eraseCandidates.Clear();
+        int stamp = ++_eraseStamp;
+        int x0 = (int)Math.Floor(minX / EraseCell), x1 = (int)Math.Floor(maxX / EraseCell);
+        int y0 = (int)Math.Floor(minY / EraseCell), y1 = (int)Math.Floor(maxY / EraseCell);
+        for (int gx = x0; gx <= x1; gx++)
+        for (int gy = y0; gy <= y1; gy++)
+            if (_eraseGrid.TryGetValue((gx, gy), out var list))
+                foreach (var st in list)
+                {
+                    if (!_eraseAlive.Contains(st)) continue;
+                    if (_eraseSeen.TryGetValue(st, out int seen) && seen == stamp)
+                        continue;
+                    _eraseSeen[st] = stamp;
+                    _eraseCandidates.Add(st);
+                }
+        return _eraseCandidates;
+    }
+
+    /// <summary>Replace one stroke with its surviving pieces: the
+    /// stroke's visual is marked dirty and re-recorded in place
+    /// once per frame slice (z-order kept, no children-list
+    /// surgery, no re-record per cut); the final stroke list is
+    /// rebuilt once on lift from the pieces map.</summary>
+    private void ReplaceErasedStroke(Stroke old, List<Stroke> pieces)
+    {
+        if (!_eraseAlive.Remove(old)) return;
+        _erasePieces[old] = pieces;
+        _selected.Remove(old);
+        foreach (var piece in pieces)
+        {
+            _eraseAlive.Add(piece);
+            IndexEraseStroke(piece);
+        }
+        if (!_inkVisuals.TryGetValue(old, out var visual)) return;
+        _inkVisuals.Remove(old);
+        if (!_visualMembers.TryGetValue(visual, out var members))
+            members = new List<Stroke> { old };
+        members.Remove(old);
+        members.AddRange(pieces);
+        _visualMembers[visual] = members;
+        foreach (var piece in pieces) _inkVisuals[piece] = visual;
+        if (_eraseDirtyVisualSet.Add(visual))
+            _eraseDirtyVisuals.Add(visual);
+    }
+
+    /// <summary>Re-record each visual a cut touched, once, at the
+    /// end of the frame slice — several cuts into the same visual
+    /// (rubbing along one long stroke) coalesce into one record
+    /// of its final members instead of one per cut.</summary>
+    private void FlushDirtyEraseVisuals()
+    {
+        if (_eraseDirtyVisuals.Count == 0) return;
+        foreach (var visual in _eraseDirtyVisuals)
+        {
+            using var dc = visual.RenderOpen();
+            if (_visualMembers.TryGetValue(visual, out var members))
+                foreach (var member in members)
+                    ExportService.DrawStrokeWpf(dc, member, 1.0);
+        }
+        _eraseDirtyVisuals.Clear();
+        _eraseDirtyVisualSet.Clear();
+    }
+
+    /// <summary>Clear-all right now (toolbar tap): every stroke on
+    /// the page removed as one undo unit.</summary>
+    public void ClearAllInk()
+    {
+        if (Strokes.Count == 0) return;
+        var erased = Strokes.ToList();
+        Strokes = Array.Empty<Stroke>();
+        _selected.Clear();
+        _eraseSnapshot = null;
+        _eraseAlive.Clear(); _erasePieces.Clear();
+        _eraseBounds.Clear(); _eraseGrid.Clear(); _eraseSeen.Clear();
+        _eraseQueue.Clear(); _eraseCurrent = null;
+        _eraseCurrentCandidates = null; _eraseCommitPending = false;
+        _eraseDirtyVisuals.Clear(); _eraseDirtyVisualSet.Clear();
+        ClearErasePreview();
+        _eraseLastScreen = null;
+        MarkInkDirty();
+        InvalidateVisual();
+        StrokesErased?.Invoke(erased);
+    }
+
+    /// <summary>Queue an erase position. The path from the last
+    /// sample is chopped into short chunks (EraseWorkQueue);
+    /// cutting runs first under this frame's remaining budget
+    /// (instant under the hand when keeping up), and only the
+    /// uncut remainder is mask-previewed along its full length.
+    /// A fast or strong swipe can never stall a frame the way
+    /// one huge synchronous segment cut did.</summary>
+    private void QueueErase(Point screenPos, double radiusDip, bool partial)
+    {
+        NoteInteraction(); // erasing: Linear scaling until settled
+        _eraserPos = screenPos;
+        TrackEraseVelocity(screenPos);
+        var from = _eraseLastScreen ?? screenPos;
+        if (_eraseLastScreen is { } last && (screenPos - last).Length < 2)
+            return; // coalesce tiny moves, coverage unchanged
+        _eraseLastScreen = screenPos;
+        _eraseQueue.EnqueueSegment(
+            from.X, from.Y, screenPos.X, screenPos.Y, radiusDip, partial);
+        double budget = EraseBudgetPolicy.BudgetMs(
+            _eraseQueue.Count, drainingAfterLift: false,
+            _eraseFrameIntervalMs);
+        double allowance = _eraseGate.Allowance(
+            NowMs, budget, _eraseFrameIntervalMs);
+        if (allowance > 0.05)
+            _eraseGate.Record(ProcessEraseQueue(allowance));
+        else
+            UpdateErasePreview(); // budget spent: preview now, cut next frame
+        HookEraseFrame();
+    }
+
+    private void TrackEraseVelocity(Point screenPos)
+    {
+        double now = NowMs;
+        if (_eraseVelocityPos is { } prev)
+        {
+            double dt = now - _eraseVelocityAtMs;
+            if (dt is >= 1 and <= 120)
+            {
+                var instant = (screenPos - prev) * (1000.0 / dt);
+                _eraseVelocity = _eraseVelocity * 0.45 + instant * 0.55;
+            }
+            else if (dt > 120)
+                _eraseVelocity = new Vector(0, 0);
+        }
+        _eraseVelocityPos = screenPos;
+        _eraseVelocityAtMs = now;
+    }
+
+    private void HookEraseFrame()
+    {
+        if (_eraseQueue.IsEmpty && _eraseCurrent == null)
+        {
+            if (_eraseCommitPending) FinalizeEraseSession();
+            return;
+        }
+        if (_eraseFrameHooked) return;
+        _eraseFrameHooked = true;
+        CompositionTarget.Rendering += OnEraseFrame;
+    }
+
+    private void OnEraseFrame(object? sender, EventArgs e)
+    {
+        // Measure the real frame interval: the budget adapts to
+        // 30/60/120 Hz boards instead of assuming 60.
+        if (e is RenderingEventArgs args)
+        {
+            double frameMs = args.RenderingTime.TotalMilliseconds;
+            if (!double.IsNaN(_eraseLastFrameMs))
+            {
+                double interval = frameMs - _eraseLastFrameMs;
+                if (interval is >= 4 and <= 100)
+                    _eraseFrameIntervalMs =
+                        _eraseFrameIntervalMs * 0.7 + interval * 0.3;
+            }
+            _eraseLastFrameMs = frameMs;
+        }
+        _eraseGate.BeginFrame(NowMs);
+        double budget = EraseBudgetPolicy.BudgetMs(
+            _eraseQueue.Count, _eraseCommitPending,
+            _eraseFrameIntervalMs);
+        _eraseGate.Record(ProcessEraseQueue(budget));
+        if (!_eraseQueue.IsEmpty || _eraseCurrent != null) return;
+        CompositionTarget.Rendering -= OnEraseFrame;
+        _eraseFrameHooked = false;
+        ClearErasePreview();
+        if (_eraseCommitPending) FinalizeEraseSession();
+    }
+
+    /// <summary>Cut queued chunks until the frame budget is spent.
+    /// Resumable mid-chunk (candidate index kept), always makes
+    /// progress (at least one candidate), so no frame exceeds the
+    /// budget by more than one stroke's cut. Returns ms spent.
+    /// Dirty visuals flush and the remainder mask refreshes
+    /// before returning, so this frame shows the final state.</summary>
+    private double ProcessEraseQueue(double budgetMs)
+    {
+        var sw = Stopwatch.StartNew();
+        bool changed = false;
+        while (true)
+        {
+            if (_eraseCurrent == null)
+            {
+                // Backlogged: merge near-straight chunks so long
+                // strokes are re-cut once per capsule, not once
+                // per 56-DIP piece (the O(chunks x points) rub).
+                bool got = _eraseQueue.Count >
+                        EraseWorkQueue.MergeBacklogThreshold
+                    ? _eraseQueue.TryDequeueMerged(out var chunk)
+                    : _eraseQueue.TryDequeue(out chunk);
+                if (!got) break;
+                _eraseCurrent = chunk;
+                CacheEraseChunk(chunk);
+                _eraseCurrentCandidates = ChunkCandidates(chunk);
+                _eraseCurrentIndex = 0;
+            }
+            var current = _eraseCurrent.Value;
+            var candidates = _eraseCurrentCandidates!;
+            while (_eraseCurrentIndex < candidates.Count)
+            {
+                var st = candidates[_eraseCurrentIndex++];
+                if (CutCandidate(st, current)) changed = true;
+                if (sw.Elapsed.TotalMilliseconds >= budgetMs)
+                {
+                    if (_eraseCurrentIndex >= candidates.Count)
+                    {
+                        _eraseCurrent = null;
+                        _eraseCurrentCandidates = null;
+                    }
+                    FlushDirtyEraseVisuals();
+                    UpdateErasePreview();
+                    if (changed) InvalidateVisual();
+                    return sw.Elapsed.TotalMilliseconds;
+                }
+            }
+            _eraseCurrent = null;
+            _eraseCurrentCandidates = null;
+            if (sw.Elapsed.TotalMilliseconds >= budgetMs) break;
+        }
+        FlushDirtyEraseVisuals();
+        UpdateErasePreview();
+        if (changed) InvalidateVisual();
+        return sw.Elapsed.TotalMilliseconds;
+    }
+
+    /// <summary>Page-space geometry of the current chunk, computed
+    /// once: v0.6.6 recomputed ScreenToPage + radius for every
+    /// candidate of every chunk.</summary>
+    private void CacheEraseChunk(EraseWorkQueue.Chunk chunk)
+    {
+        _eraseCurrentPageA = ScreenToPage(new Point(chunk.Ax, chunk.Ay));
+        _eraseCurrentPageB = ScreenToPage(new Point(chunk.Bx, chunk.By));
+        _eraseCurrentRadiusPage = chunk.Partial
+            ? chunk.Radius / Math.Max(0.05, ViewScale)
+            : 12.0 / Math.Max(0.2, ViewScale);
+    }
+
+    private List<Stroke> ChunkCandidates(EraseWorkQueue.Chunk chunk)
+    {
+        if (_eraseSnapshot == null) BeginEraseSession(partialOnly: true);
+        // Tight reach: eraser radius + widest ink half-width in
+        // the session (v0.6.6 used a flat +32 pt, pulling a whole
+        // extra grid ring of false candidates at teaching zoom).
+        double reach = _eraseCurrentRadiusPage + _eraseMaxHalfWidth + 1;
+        return EraseCandidates(
+            Math.Min(_eraseCurrentPageA.X, _eraseCurrentPageB.X) - reach,
+            Math.Min(_eraseCurrentPageA.Y, _eraseCurrentPageB.Y) - reach,
+            Math.Max(_eraseCurrentPageA.X, _eraseCurrentPageB.X) + reach,
+            Math.Max(_eraseCurrentPageA.Y, _eraseCurrentPageB.Y) + reach);
+    }
+
+    /// <summary>Cut/remove one candidate stroke for one chunk.
+    /// True when ink changed.</summary>
+    private bool CutCandidate(Stroke st, EraseWorkQueue.Chunk chunk)
+    {
+        if (!_eraseAlive.Contains(st)) return false;
+        if (!_eraseBounds.TryGetValue(st, out var bounds)) return false;
+        var a = _eraseCurrentPageA;
+        var b = _eraseCurrentPageB;
+        if (chunk.Partial)
+        {
+            var pieces = EraserGeometry.SplitStrokeCapsule(
+                st, a.X, a.Y, b.X, b.Y, _eraseCurrentRadiusPage, bounds);
+            if (pieces == null) return false;
+            ReplaceErasedStroke(st, pieces);
+            return true;
+        }
+        double r = _eraseCurrentRadiusPage + st.Width / 2;
+        if (b.X < bounds.MinX - r && a.X < bounds.MinX - r ||
+            b.X > bounds.MaxX + r && a.X > bounds.MaxX + r ||
+            b.Y < bounds.MinY - r && a.Y < bounds.MinY - r ||
+            b.Y > bounds.MaxY + r && a.Y > bounds.MaxY + r)
+            return false;
+        if (!NearStrokeCapsule(st, a, b, r)) return false;
+        ReplaceErasedStroke(st, new List<Stroke>());
+        return true;
+    }
+
+    /// <summary>Predicted mask tip in screen DIP while backlogged
+    /// and the hand is still moving fast; null otherwise. The
+    /// extension is preview only — never queued, never cut.</summary>
+    private Point? PredictedEraseTip()
+    {
+        if (_eraseLastScreen is not { } tip) return null;
+        if (NowMs - _eraseVelocityAtMs > 60) return null;
+        var (x, y) = ErasePrediction.PredictedTip(
+            tip.X, tip.Y, _eraseVelocity.X, _eraseVelocity.Y);
+        if (Math.Abs(x - tip.X) < 0.5 && Math.Abs(y - tip.Y) < 0.5)
+            return null;
+        return new Point(x, y);
+    }
+
+    /// <summary>Instant preview of the queued (not yet cut) path:
+    /// an opacity mask hides ink along the full queued path right
+    /// now, while the real cuts catch up frame by frame. The
+    /// brush is REPLACED on change — mutating the old mask
+    /// drawing was why the v0.6.3 preview never repainted on the
+    /// board — but v0.6.7 only rebuilds when the queue signature
+    /// actually changed, and the whole path is ONE polyline
+    /// drawing per radius/mode run (collinear chunk joints
+    /// dropped), not one Drawing+Pen per chunk. Already-cut ink
+    /// needs no mask; the mask clears when drained.</summary>
+    private void UpdateErasePreview()
+    {
+        if ((_eraseQueue.IsEmpty && _eraseCurrent == null) ||
+            PageSizePt.Width <= 0)
+        {
+            ClearErasePreview();
+            return;
+        }
+        var predicted = PredictedEraseTip();
+        var sig = (_eraseCurrent?.Seq ?? 0, _eraseQueue.FirstSeq,
+                   _eraseQueue.LastSeq, _eraseQueue.Count, ViewScale,
+                   Math.Round((predicted?.X ?? -1) / 4),
+                   Math.Round((predicted?.Y ?? -1) / 4));
+        if (_eraseMaskShown && sig == _eraseMaskSig) return;
+        _eraseMaskSig = sig;
+        _eraseMaskShown = true;
+
+        var pageRect = new Rect(0, 0, PageSizePt.Width, PageSizePt.Height);
+        var group = new DrawingGroup();
+        group.Children.Add(new GeometryDrawing(
+            Brushes.White, null, new RectangleGeometry(pageRect)));
+
+        bool haveRun = false, runPartial = true;
+        double runRadiusDip = 0;
+        _maskPoints.Clear();
+        // Dirty rectangle of the uncut path (page coords): the
+        // mask is applied only to stroke visuals touching it.
+        double dirtyMinX = double.MaxValue, dirtyMinY = double.MaxValue;
+        double dirtyMaxX = double.MinValue, dirtyMaxY = double.MinValue;
+        double dirtyRadius = 0;
+
+        void FlushRun()
+        {
+            if (_maskPoints.Count == 0) return;
+            // Partial: mask the erase capsule (+2 DIP for the ink
+            // edge/AA). Whole-stroke: mask only the touch
+            // threshold, not the full eraser disc — v0.6.6 hid
+            // strokes near the path that were never removed and
+            // then popped back.
+            double radiusPage = (runPartial ? runRadiusDip + 2 : 14)
+                / Math.Max(0.05, ViewScale);
+            dirtyRadius = Math.Max(dirtyRadius, radiusPage);
+            var pen = new Pen(Brushes.Black, radiusPage * 2)
+            {
+                StartLineCap = PenLineCap.Round,
+                EndLineCap = PenLineCap.Round,
+                LineJoin = PenLineJoin.Round
+            };
+            pen.Freeze();
+            var geometry = new StreamGeometry();
+            using (var ctx = geometry.Open())
+            {
+                ctx.BeginFigure(_maskPoints[0], false, false);
+                if (_maskPoints.Count == 1)
+                    ctx.LineTo(new Point(
+                        _maskPoints[0].X + 0.01, _maskPoints[0].Y),
+                        true, false);
+                else
+                    ctx.PolyLineTo(
+                        _maskPoints.GetRange(1, _maskPoints.Count - 1),
+                        true, false);
+            }
+            geometry.Freeze();
+            group.Children.Add(new GeometryDrawing(null, pen, geometry));
+            _maskPoints.Clear();
+        }
+
+        void AddMaskPoint(Point screen)
+        {
+            var pg = ScreenToPage(screen);
+            dirtyMinX = Math.Min(dirtyMinX, pg.X);
+            dirtyMinY = Math.Min(dirtyMinY, pg.Y);
+            dirtyMaxX = Math.Max(dirtyMaxX, pg.X);
+            dirtyMaxY = Math.Max(dirtyMaxY, pg.Y);
+            int n = _maskPoints.Count;
+            if (n >= 2)
+            {
+                // Drop collinear joints: chunk subdivisions of one
+                // straight move collapse to its two endpoints.
+                var a = _maskPoints[n - 2];
+                var b = _maskPoints[n - 1];
+                double vx = pg.X - a.X, vy = pg.Y - a.Y;
+                double len = Math.Sqrt(vx * vx + vy * vy);
+                double cross = Math.Abs(
+                    (b.X - a.X) * vy - (b.Y - a.Y) * vx);
+                double dot = (b.X - a.X) * vx + (b.Y - a.Y) * vy;
+                if (len > 1e-9 && cross / len < 0.1 && dot > 0)
+                {
+                    _maskPoints[n - 1] = pg;
+                    return;
+                }
+            }
+            if (n == 0 ||
+                Math.Abs(_maskPoints[n - 1].X - pg.X) > 1e-9 ||
+                Math.Abs(_maskPoints[n - 1].Y - pg.Y) > 1e-9)
+                _maskPoints.Add(pg);
+        }
+
+        void MaskChunk(EraseWorkQueue.Chunk chunk)
+        {
+            if (!haveRun || chunk.Partial != runPartial ||
+                Math.Abs(chunk.Radius - runRadiusDip) > 0.01)
+            {
+                FlushRun();
+                haveRun = true;
+                runPartial = chunk.Partial;
+                runRadiusDip = chunk.Radius;
+                AddMaskPoint(new Point(chunk.Ax, chunk.Ay));
+            }
+            AddMaskPoint(new Point(chunk.Bx, chunk.By));
+        }
+
+        if (_eraseCurrent is { } current) MaskChunk(current);
+        foreach (var chunk in _eraseQueue.Pending) MaskChunk(chunk);
+        if (predicted is { } tip && haveRun && runPartial)
+            AddMaskPoint(tip);
+        FlushRun();
+        group.Freeze();
+        var brush = new DrawingBrush(group)
+        {
+            Viewbox = pageRect,
+            Viewport = pageRect,
+            ViewboxUnits = BrushMappingMode.Absolute,
+            ViewportUnits = BrushMappingMode.Absolute,
+            Stretch = Stretch.Fill,
+            TileMode = TileMode.None
+        };
+        brush.Freeze();
+        ApplyEraseMask(brush,
+            dirtyMinX - dirtyRadius, dirtyMinY - dirtyRadius,
+            dirtyMaxX + dirtyRadius, dirtyMaxY + dirtyRadius);
+    }
+
+    /// <summary>v0.6.8 dirty-region mask: the preview brush goes
+    /// only on stroke visuals whose bounds intersect the uncut
+    /// path's dirty rectangle (session grid query, own stamp so
+    /// the current chunk's candidate buffer is never clobbered),
+    /// so WPF rasterises the mask over those visuals' bounds
+    /// instead of the whole page every backlogged frame — the
+    /// raster-cache/dirty-rect idea, without bitmap ink (zoom
+    /// stays vector, selection/export untouched, weak PCs get
+    /// less raster work, not more). A swipe dirtying most of
+    /// the layer falls back to one whole-layer mask
+    /// (EraseMaskPolicy). Strokes written while draining are
+    /// not in the session and never masked, matching the cut.</summary>
+    private void ApplyEraseMask(Brush brush,
+        double minX, double minY, double maxX, double maxY)
+    {
+        _maskVisualScratch.Clear();
+        if (_eraseSnapshot != null && maxX >= minX && maxY >= minY)
+        {
+            double reach = _eraseMaxHalfWidth + 1;
+            int stamp = ++_eraseStamp;
+            int x0 = (int)Math.Floor((minX - reach) / EraseCell);
+            int x1 = (int)Math.Floor((maxX + reach) / EraseCell);
+            int y0 = (int)Math.Floor((minY - reach) / EraseCell);
+            int y1 = (int)Math.Floor((maxY + reach) / EraseCell);
+            for (int gx = x0; gx <= x1; gx++)
+            for (int gy = y0; gy <= y1; gy++)
+                if (_eraseGrid.TryGetValue((gx, gy), out var list))
+                    foreach (var st in list)
+                    {
+                        if (!_eraseAlive.Contains(st)) continue;
+                        if (_eraseSeen.TryGetValue(st, out int seen) &&
+                            seen == stamp) continue;
+                        _eraseSeen[st] = stamp;
+                        if (!_eraseBounds.TryGetValue(st, out var b) ||
+                            !EraseMaskPolicy.Intersects(
+                                b.MinX, b.MinY, b.MaxX, b.MaxY,
+                                minX - reach, minY - reach,
+                                maxX + reach, maxY + reach))
+                            continue;
+                        if (_inkVisuals.TryGetValue(st, out var visual))
+                            _maskVisualScratch.Add(visual);
+                    }
+        }
+        double dirtyArea = Math.Max(0, maxX - minX) *
+                           Math.Max(0, maxY - minY);
+        double layerArea = PageSizePt.Width * PageSizePt.Height;
+        if (!EraseMaskPolicy.UsePerVisualMask(
+                _maskVisualScratch.Count, dirtyArea, layerArea))
+        {
+            foreach (var visual in _eraseMaskedVisuals)
+                visual.OpacityMask = null;
+            _eraseMaskedVisuals.Clear();
+            _inkVisual.OpacityMask = brush;
+            return;
+        }
+        _inkVisual.OpacityMask = null;
+        foreach (var visual in _eraseMaskedVisuals)
+            if (!_maskVisualScratch.Contains(visual))
+                visual.OpacityMask = null;
+        foreach (var visual in _maskVisualScratch)
+            visual.OpacityMask = brush;
+        _eraseMaskedVisuals.Clear();
+        _eraseMaskedVisuals.UnionWith(_maskVisualScratch);
+    }
+
+    private void ClearErasePreview()
+    {
+        if (!_eraseMaskShown && _inkVisual.OpacityMask == null &&
+            _eraseMaskedVisuals.Count == 0) return;
+        _eraseMaskShown = false;
+        _inkVisual.OpacityMask = null;
+        foreach (var visual in _eraseMaskedVisuals)
+            visual.OpacityMask = null;
+        _eraseMaskedVisuals.Clear();
+    }
+
+    /// <summary>Drain the whole queue now (page swap / clear-all /
+    /// stroke-list replacement): correctness over smoothness for
+    /// these rare non-drag moments.</summary>
+    private void FlushEraseQueue()
+    {
+        if (_eraseFrameHooked)
+        {
+            CompositionTarget.Rendering -= OnEraseFrame;
+            _eraseFrameHooked = false;
+        }
+        ProcessEraseQueue(double.MaxValue);
+        ClearErasePreview();
+    }
+
+    private static bool NearStrokeCapsule(Stroke st, Point a, Point b, double r)
+    {
+        double r2 = r * r;
+        if (st.Kind != ShapeKind.Freehand)
+        {
+            foreach (var seg in ShapeGeometry.Segments(st))
+                if (EraserGeometry.DistToSegmentSq(seg.X1, seg.Y1, a.X, a.Y, b.X, b.Y) <= r2 ||
+                    EraserGeometry.DistToSegmentSq(seg.X2, seg.Y2, a.X, a.Y, b.X, b.Y) <= r2)
+                    return true;
+            return false;
+        }
+        var pts = st.Points;
+        if (pts.Count == 1)
+            return EraserGeometry.DistToSegmentSq(pts[0].X, pts[0].Y, a.X, a.Y, b.X, b.Y) <= r2;
+        for (int i = 1; i < pts.Count; i++)
+        {
+            // Segment-segment proximity via endpoint distances plus
+            // the midpoint, so a crossing eraser path still hits.
+            // Squared distances: no sqrt per point (v0.6.7).
+            var p = pts[i - 1]; var q = pts[i];
+            if (EraserGeometry.DistToSegmentSq(p.X, p.Y, a.X, a.Y, b.X, b.Y) <= r2 ||
+                EraserGeometry.DistToSegmentSq(q.X, q.Y, a.X, a.Y, b.X, b.Y) <= r2 ||
+                EraserGeometry.DistToSegmentSq((p.X + q.X) / 2, (p.Y + q.Y) / 2,
+                    a.X, a.Y, b.X, b.Y) <= r2)
+                return true;
+        }
+        return false;
+    }
+
+    /// <summary>One undo unit for the whole erase drag/rub. The
+    /// final stroke list is rebuilt here, once, from the pieces
+    /// map (order preserved); autosave triggers from the event.</summary>
+    private void CommitEraseSession()
+    {
+        _eraseLastScreen = null;
+        if (_eraseSnapshot == null) return;
+        // Queue still draining after a fast swipe: keep cutting
+        // frame by frame, finalize (undo/autosave) when drained —
+        // lifting the hand must not freeze on the remainder.
+        if (!_eraseQueue.IsEmpty || _eraseCurrent != null)
+        {
+            _eraseCommitPending = true;
+            HookEraseFrame();
+            return;
+        }
+        FinalizeEraseSession();
+    }
+
+    private void FinalizeEraseSession()
+    {
+        _eraseCommitPending = false;
+        ClearErasePreview();
+        if (_eraseSnapshot == null) return;
+        var final = new List<Stroke>(_eraseSnapshot.Count);
+        foreach (var st in _eraseSnapshot) ExpandErased(st, final);
+        var snapshotSet = new HashSet<Stroke>(_eraseSnapshot);
+        var originals = new List<Stroke>();
+        foreach (var st in _eraseSnapshot)
+            if (!_eraseAlive.Contains(st)) originals.Add(st);
+        var replacements = new List<Stroke>();
+        foreach (var st in final)
+            if (!snapshotSet.Contains(st)) replacements.Add(st);
+        Strokes = final;
+        _eraseSnapshot = null;
+        _eraseAlive.Clear(); _erasePieces.Clear();
+        _eraseBounds.Clear(); _eraseGrid.Clear(); _eraseSeen.Clear();
+        _eraseLastScreen = null;
+        if (originals.Count > 0)
+        {
+            if (replacements.Count > 0)
+                StrokesReplaced?.Invoke(originals, replacements);
+            else
+                StrokesErased?.Invoke(originals);
+        }
+        InvalidateVisual();
+    }
+
+    private void ExpandErased(Stroke st, List<Stroke> output)
+    {
+        if (_eraseAlive.Contains(st)) { output.Add(st); return; }
+        if (_erasePieces.TryGetValue(st, out var pieces))
+            foreach (var piece in pieces) ExpandErased(piece, output);
+    }
+
+    /// <summary>Tap-to-place stamp: filled icon centred on the tap,
+    /// pen colour, teacher-chosen size; every tap places one more.</summary>
+    private void PlaceStamp(Point screenPos)
+    {
+        if (PageSwapPending) return;
         var p = ScreenToPage(screenPos);
-        double threshold = 10.0 / ViewScale;
-        var hits = Strokes
-            .Where(s => !_erasedThisDrag.Contains(s) &&
-                        ShapeGeometry.DistanceToOutline(s, p.X, p.Y) <= threshold + s.Width / 2)
-            .ToList();
-        if (hits.Count == 0) return;
-        _erasedThisDrag.AddRange(hits);
-        // Hide erased strokes immediately; MainWindow commits on mouse-up.
-        Strokes = Strokes.Except(hits).ToList();
+        double half = InkPalette.ClampStampSize(StampHalfSize);
+        var stroke = new Stroke
+        {
+            Kind = ShapeKind.Stamp,
+            Stamp = CurrentStamp,
+            Color = CurrentColor,
+            Width = Math.Clamp(half * 0.22, 1.2, 14.0),
+            Opacity = 1,
+            PressureSensitive = false,
+            Points = StampGeometry.BoxPoints(p.X, p.Y, half)
+        };
+        StrokeCompleted?.Invoke(stroke);
         MarkInkDirty();
         InvalidateVisual();
     }
+
+    private void EraseAt(Point screenPos)
+    {
+        _eraserPos = screenPos;
+        switch (EraserMode)
+        {
+            case EraserMode.ClearAll:
+                if (_eraseSnapshot == null) BeginEraseSession();
+                if (_eraseAlive.Count == 0) return;
+                foreach (var st in _eraseAlive.ToList())
+                    ReplaceErasedStroke(st, new List<Stroke>());
+                FlushDirtyEraseVisuals();
+                InvalidateVisual();
+                return;
+            case EraserMode.Stroke:
+                QueueErase(screenPos, EraserRadiusDip, partial: false);
+                return;
+            default:
+                QueueErase(screenPos, EraserRadiusDip, partial: true);
+                return;
+        }
+    }
+
 }

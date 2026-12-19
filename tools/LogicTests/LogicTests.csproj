@@ -25,6 +25,11 @@
     <Compile Include="..\..\Models\InkSmoothing.cs" Link="InkSmoothing.cs" />
     <Compile Include="..\..\Models\PalmLogic.cs" Link="PalmLogic.cs" />
     <Compile Include="..\..\Models\TabLogic.cs" Link="TabLogic.cs" />
+    <Compile Include="..\..\Models\StampGeometry.cs" Link="StampGeometry.cs" />
+    <Compile Include="..\..\Models\EraserGeometry.cs" Link="EraserGeometry.cs" />
+    <Compile Include="..\..\Models\EraseWorkQueue.cs" Link="EraseWorkQueue.cs" />
+    <Compile Include="..\..\Models\RenderPolicy.cs" Link="RenderPolicy.cs" />
+    <Compile Include="..\..\Services\InkSettingsStore.cs" Link="InkSettingsStore.cs" />
     <Compile Include="..\..\Services\AnnotationStore.cs" Link="AnnotationStore.cs" />
     <Compile Include="..\..\Services\ProjectFile.cs" Link="ProjectFile.cs" />
     <Compile Include="..\..\Services\ShellLogic.cs" Link="ShellLogic.cs" />

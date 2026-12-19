@@ -75,6 +75,17 @@ Check(InkPalette.SlotOf(defaults, "#facc15") == 1, "slot lookup");
 Check(InkPalette.SlotOf(defaults, "#123456") == -1, "non-slot colour");
 Check(InkPalette.NormalizeSlot(9) == 4 && InkPalette.NormalizeSlot(-2) == 0,
       "slot clamp");
+// Palette separation: custom pick never touches main five; only an
+// explicitly armed slot changes, and only that slot.
+var pal = InkPalette.NormalizePalette(null);
+Check(!InkPalette.ApplyPick(pal, null, "#FF8B5CF6"),
+      "custom pick does not change palette");
+Check(pal.SequenceEqual(defaults), "main five untouched by custom pick");
+Check(InkPalette.ApplyPick(pal, 2, "#FF123456"), "armed slot edit applies");
+Check(pal[2] == "#FF123456" && pal[0] == defaults[0] &&
+      pal[1] == defaults[1] && pal[3] == defaults[3] &&
+      pal[4] == defaults[4], "only armed slot changed");
+Check(!InkPalette.ApplyPick(pal, 9, "#FF000000"), "invalid slot ignored");
 
 // ----- Per-tool thickness -----
 Eq(InkPalette.ClampPenThickness(0), InkPalette.PenThicknessMin, "pen min");
@@ -85,14 +96,21 @@ Eq(InkPalette.ClampHighlighterThickness(1),
    InkPalette.HighlighterThicknessMin, "highlighter min");
 Eq(InkPalette.ClampHighlighterThickness(99),
    InkPalette.HighlighterThicknessMax, "highlighter max");
-Check(InkPalette.HighlighterThicknessDefault == 14,
-      "highlighter default = old fixed width");
-Check(InkPalette.MatchingPresetIndex(InkPalette.PenThicknessPresets, 4.5) == 1,
-      "pen preset match lights middle circle");
+Check(InkPalette.HighlighterThicknessDefault == 20,
+      "highlighter default = shifted small preset");
+// v0.6.0 presets shifted one step up (thinnest dropped).
+Check(InkPalette.PenThicknessPresets.SequenceEqual(
+        new[] { 4.5, 9.0, 14.0 }), "pen presets shifted up");
+Check(InkPalette.HighlighterThicknessPresets.SequenceEqual(
+        new[] { 20.0, 36.0, 54.0 }), "highlighter presets shifted up");
+Check(InkPalette.MatchingPresetIndex(InkPalette.PenThicknessPresets, 4.5) == 0,
+      "old medium is now small circle");
+Check(InkPalette.MatchingPresetIndex(InkPalette.PenThicknessPresets, 9.0) == 1,
+      "old large is now medium circle");
 Check(InkPalette.MatchingPresetIndex(InkPalette.PenThicknessPresets, 3.0) == -1,
       "in-between slider value lights no circle");
 Check(InkPalette.MatchingPresetIndex(
-        InkPalette.HighlighterThicknessPresets, 20.0) == 1,
+        InkPalette.HighlighterThicknessPresets, 36.0) == 1,
       "highlighter preset match");
 Check(InkPalette.PreviewDotDiameter(0.8) >= 3 &&
       InkPalette.PreviewDotDiameter(32) <= 38 &&
@@ -287,7 +305,7 @@ Check(InkPalette.PreviewDotDiameter(0.8) >= 3 &&
 
 // ----- v0.4.0 part C: brush pen, finger writing, tabs, project -----
 
-// Brush dynamics: width + opacity follow pressure, ends point.
+// Brush dynamics: width follows pressure, ends point, ink opaque.
 {
     Check(InkGeometry.WidthScale(0.1, InkProfile.Brush) <
           InkGeometry.WidthScale(0.5, InkProfile.Brush) &&
@@ -297,12 +315,29 @@ Check(InkPalette.PreviewDotDiameter(0.8) >= 3 &&
     Check(InkGeometry.WidthScale(1.0, InkProfile.Brush) >
           InkGeometry.WidthScale(1.0, InkProfile.Standard),
           "brush swells wider than fountain at full pressure");
-    Check(InkGeometry.OpacityScale(0.1, InkProfile.Brush) <
-          InkGeometry.OpacityScale(1.0, InkProfile.Brush) &&
-          InkGeometry.OpacityScale(1.0, InkProfile.Brush) == 1.0,
-          "brush opacity dynamics light->opaque");
-    Check(InkGeometry.OpacityScale(0.1, InkProfile.Standard) == 1.0,
-          "standard ink always opaque");
+    // v0.5.9: ALL pen ink 100% opaque — overlap must stay one
+    // uniform colour, no transparency/darkening. Only the
+    // highlighter is translucent, incl. legacy-file recognition.
+    foreach (var pen in Enum.GetValues<PenType>())
+    {
+        var st = new Stroke { Pen = pen, Opacity = 0.55,
+                              PressureSensitive = pen != PenType.Marker };
+        Check(st.EffectiveOpacity == 1.0 && !st.IsHighlighterInk,
+              $"{pen} ink fully opaque even if stored translucent");
+    }
+    var hl = new Stroke { Opacity = 0.45, IsHighlighter = true,
+                          PressureSensitive = false };
+    Check(hl.IsHighlighterInk && hl.EffectiveOpacity == 0.45,
+          "highlighter remains translucent");
+    var legacyHl = new Stroke { Opacity = 0.45,
+                                PressureSensitive = false };
+    Check(legacyHl.IsHighlighterInk &&
+          legacyHl.EffectiveOpacity == 0.45,
+          "legacy highlighter (no flag) remains translucent");
+    var legacyPencil = new Stroke { Pen = PenType.Pencil,
+        Opacity = 0.75, PressureSensitive = true };
+    Check(legacyPencil.EffectiveOpacity == 1.0,
+          "legacy translucent pencil repaired to opaque");
     Check(InkGeometry.TaperFactor(0, 6, InkProfile.Brush) < 0.1,
           "brush tip tapers to a point");
     Check(InkGeometry.TaperFactor(100, 6, InkProfile.Brush) == 1.0,
@@ -318,11 +353,26 @@ Check(InkPalette.PreviewDotDiameter(0.8) >= 3 &&
     var outline = InkGeometry.RibbonOutline(pts, 6, InkProfile.Brush);
     Check(outline.Max(o => o.X) > pts[^1].X,
           "brush tip flick extends past last sample");
-    var slices = InkGeometry.BrushSlices(pts, 6);
-    Check(slices.Count == pts.Count - 1, "brush slice per interval");
-    Check(Math.Abs(InkGeometry.SliceAlpha(1.0) - 1.0) < 1e-9 &&
-          InkGeometry.SliceAlpha(InkGeometry.BrushBaseOpacity) == 0,
-          "slice alpha stacking math");
+    // No alpha slices exist any more: brush is one opaque ribbon.
+    Check(outline.Count > 4,
+          "brush single opaque ribbon outline");
+    // Dense straight stroke: outline simplified to a handful of
+    // vertices (no per-sample banding seams in the fill), while a
+    // real curve keeps its shape points.
+    var straight = Enumerable.Range(0, 201)
+        .Select(i => new InkPoint(i * 2.0, 50, 0.5)).ToList();
+    var straightOutline = InkGeometry.RibbonOutline(
+        straight, 4, InkProfile.Standard);
+    Check(straightOutline.Count < 40,
+          $"dense straight outline simplified ({straightOutline.Count} pts)");
+    var curve = Enumerable.Range(0, 201)
+        .Select(i => new InkPoint(i * 2.0,
+            50 + 30 * Math.Sin(i / 12.0), 0.5)).ToList();
+    var curveOutline = InkGeometry.RibbonOutline(
+        curve, 4, InkProfile.Standard);
+    Check(curveOutline.Count > straightOutline.Count &&
+          curveOutline.Max(o => o.Y) - curveOutline.Min(o => o.Y) > 55,
+          "curve outline keeps shape after simplification");
     // Velocity thinning: fast brush stroke is thinner than slow.
     Check(InkDynamics.EffectivePressure(0.6, 3.0, InkProfile.Brush) <
           InkDynamics.EffectivePressure(0.6, 0.2, InkProfile.Brush),
@@ -416,7 +466,7 @@ Check(InkPalette.PreviewDotDiameter(0.8) >= 3 &&
     Check(TabLogic.WrapIndex(0, 1, 0) == -1, "no tabs: no index");
 }
 
-// .ahsa project round-trip: embedded doc, sequence, ink, images, view.
+// .ink project round-trip: embedded doc, sequence, ink, images, view.
 {
     string dir = Path.Combine(Path.GetTempPath(),
                               "ahsannotate-tests-" + Guid.NewGuid().ToString("N"));
@@ -444,7 +494,7 @@ Check(InkPalette.PreviewDotDiameter(0.8) >= 3 &&
         };
         byte[] pdfBytes = { 0x25, 0x50, 0x44, 0x46, 1, 2, 3, 4, 5 };
         byte[] pngBytes = { 0x89, 0x50, 0x4E, 0x47, 9, 8, 7 };
-        string path = Path.Combine(dir, "lesson.ahsa");
+        string path = Path.Combine(dir, "lesson" + ProjectFile.Extension);
         ProjectFile.Save(path, new ProjectData
         {
             Manifest = new ProjectManifest
@@ -492,19 +542,23 @@ Check(InkPalette.PreviewDotDiameter(0.8) >= 3 &&
         var reloaded = ProjectFile.Load(path, sizes);
         Check(reloaded.Strokes.Count == 4, "re-edit + re-save round-trip");
         // Not a project / damaged files fail with a clear error.
-        string junk = Path.Combine(dir, "junk.ahsa");
+        string junk = Path.Combine(dir, "junk.ink");
         File.WriteAllText(junk, "not a zip");
         bool threw = false;
         try { ProjectFile.Load(junk, sizes); }
         catch (Exception) { threw = true; }
         Check(threw, "damaged project rejected");
-        Check(ProjectFile.IsProjectPath("x.ANYINK") &&
+        Check(ProjectFile.IsProjectPath("lesson.ink") &&
+              ProjectFile.IsProjectPath("lesson.INK") &&
+              ProjectFile.IsProjectPath("x.AhsAn") &&
+              ProjectFile.IsProjectPath("x.ANYINK") &&
               ProjectFile.IsProjectPath("x.AHSA") &&
               !ProjectFile.IsProjectPath("x.pdf"),
-              "project extension check (.anyink + legacy .ahsa)");
-        Check(ProjectFile.Extension == ".anyink" &&
+              "project extension check (.ink + legacy .AhsAn/.anyink/.ahsa)");
+        Check(ProjectFile.Extension == ".ink" &&
+              Path.GetFileName(path) == "lesson.ink" &&
               loaded.Manifest.Format == ProjectFile.FormatName,
-              "new projects save as .anyink / AnyInk.Project");
+              "new projects save as lesson.ink / AnyInk.Project");
     }
     finally
     {
@@ -512,17 +566,27 @@ Check(InkPalette.PreviewDotDiameter(0.8) >= 3 &&
     }
 }
 
-// Shell: .anyink (+ legacy .ahsa) open-with keys mirror the PDF ones.
+// Shell: .ink (+ legacy .AhsAn/.anyink/.ahsa) open-with keys mirror the PDF ones.
 {
-    Check(ShellLogic.ProjectOpenWithKey.EndsWith(@".anyink\OpenWithProgids"),
-          "anyink open-with registry key");
-    Check(ShellLogic.LegacyProjectOpenWithKey.EndsWith(@".ahsa\OpenWithProgids"),
+    Check(ShellLogic.ProjectOpenWithKey.EndsWith(@".ink\OpenWithProgids"),
+          "ink open-with registry key");
+    Check(ShellLogic.LegacyProjectOpenWithKey.EndsWith(@".AhsAn\OpenWithProgids"),
+          "legacy AhsAn open-with registry key");
+    Check(ShellLogic.OlderLegacyProjectOpenWithKey.EndsWith(@".anyink\OpenWithProgids"),
+          "legacy anyink open-with registry key");
+    Check(ShellLogic.OldestLegacyProjectOpenWithKey.EndsWith(@".ahsa\OpenWithProgids"),
           "legacy ahsa open-with registry key");
     Check(ShellLogic.ProgId == "AnyInk.PDF" &&
-          ShellLogic.PdfIconFileName == "pdf.ico" &&
+          ShellLogic.PdfIconFileName == "pdf-v2.ico" &&
           ShellLogic.IconFileValue(@"C:\Icons\pdf.ico") ==
               "\"C:\\Icons\\pdf.ico\",0",
           "PDF ProgId + PDF icon value");
+    Check(ShellLogic.CapabilitiesKey == @"Software\AnyInk\Capabilities" &&
+          ShellLogic.CapabilitiesFileAssocKey.EndsWith(@"\FileAssociations") &&
+          ShellLogic.RegisteredApplicationsKey ==
+              @"Software\RegisteredApplications" &&
+          ShellLogic.DefaultAppsUri.Contains("registeredAppUser=AnyInk"),
+          "default-apps capability registration keys");
     Check(ShellLogic.OpenCommand(@"C:\A B\AnyInk.exe") ==
           "\"C:\\A B\\AnyInk.exe\" \"%1\"", "open command quoting");
 }
@@ -587,7 +651,7 @@ Check(InkPalette.PenThicknessPresets.All(v =>
         v >= InkPalette.HighlighterThicknessMin &&
         v <= InkPalette.HighlighterThicknessMax),
       "circle presets inside slider range");
-Check(InkPalette.PenThicknessPresets[2] >= 4 * InkPalette.PenThicknessPresets[0],
+Check(InkPalette.PenThicknessPresets[2] >= 3 * InkPalette.PenThicknessPresets[0],
       "large circle visibly much thicker than small");
 Check(ChromeLogic.ShouldHideCursor(true, true, 0), "cursor hidden while writing");
 Check(!ChromeLogic.ShouldHideCursor(true, false, 1000),
@@ -606,8 +670,8 @@ Check(!ChromeLogic.ShouldHideCursor(false, false, 60000),
           "no prediction when hand slow");
     var slow = InkSmoothing.FilterPoint(new InkPoint(0,0,.5), new InkPoint(1,0,.5));
     var fast = InkSmoothing.FilterPoint(new InkPoint(0,0,.5), new InkPoint(30,0,.5));
-    Check(slow.X < 0.85 && fast.X > 28,
-          "adaptive stabilization: damped slow, near-raw fast");
+    Check(slow.X > 0.8 && slow.X < 0.95 && fast.X > 28,
+          "adaptive stabilization: near-raw from first sample");
 }
 
 
@@ -670,6 +734,461 @@ Check(!ChromeLogic.ShouldHideCursor(false, false, 60000),
           && Math.Abs(live[^1].Y-30) < 0.01,
           "SmoothLive endpoints exact");
 }
+
+
+// v0.5.4 pen rework: live=final width, tiny strokes, finger rule.
+{
+    // HalfWidthAt: emitted prefix (distFromEnd=inf, past taper) ==
+    // committed section half-width at same arc.
+    var pts = Enumerable.Range(0, 61)
+        .Select(i => new InkPoint(i * 3.0, 50 + Math.Sin(i * 0.3) * 8, 0.55))
+        .ToList();
+    var secs = InkGeometry.Sections(pts, 6, InkProfile.Brush);
+    double arc = 0; bool liveEqFinal = true;
+    for (int i = 1; i < pts.Count; i++)
+    {
+        arc += Math.Sqrt(Math.Pow(pts[i].X-pts[i-1].X,2)+Math.Pow(pts[i].Y-pts[i-1].Y,2));
+        double taper = InkGeometry.TaperLength(6, InkProfile.Brush);
+        if (arc > taper && i < pts.Count - 12)
+        {
+            double live = InkGeometry.HalfWidthAt(6, pts[i].P,
+                InkProfile.Brush, arc, double.MaxValue);
+            if (Math.Abs(live - secs[i].HalfWidth) > 1e-9) liveEqFinal = false;
+        }
+    }
+    Check(liveEqFinal, "live emitted width == committed width");
+    // Tip window sections == committed sections for same total.
+    var window = InkGeometry.Sections(pts.Skip(40).ToList(), 6,
+        InkProfile.Brush, arcOffset: 120, totalLength: 180,
+        pressureSensitive: true);
+    Check(window.Count == 21 && window[^1].HalfWidth < window[5].HalfWidth,
+          "tip window carries final end taper");
+    // Brush velocity: fast flick much thinner than slow down-stroke.
+    Check(InkDynamics.EffectivePressure(0.7, 3.5, InkProfile.Brush)
+          < InkDynamics.EffectivePressure(0.7, 0.2, InkProfile.Brush) * 0.55,
+          "brush fast flick thins strongly");
+    Check(InkGeometry.WidthScale(0.15, InkProfile.Brush)
+          < InkGeometry.WidthScale(0.9, InkProfile.Brush) * 0.35,
+          "brush hairline to swell range");
+    // Tiny stroke / dot kept through smoothing.
+    var dot = InkSmoothing.SmoothLive(new List<InkPoint>{ new(10,10,.6) });
+    Check(dot.Count == 1, "single dot kept");
+    var tiny = InkSmoothing.SmoothLive(new List<InkPoint>{
+        new(0,0,.6), new(2,1,.6), new(3,3,.6) });
+    Check(tiny.Count >= 3 && Math.Abs(tiny[^1].X-3) < 0.01,
+          "tiny lifted stroke kept, endpoint exact");
+    // One huge finger contact with pen = writing, never palm.
+    Check(!PalmLogic.IsCandidate(1, 90, ToolKind.Pen),
+          "huge single finger still writes with pen");
+    var palm3 = new PalmGestureMachine();
+    Check(palm3.Observe(ToolKind.Pen, 1, 90, false, 0, 0) == PalmPhase.Idle
+          && palm3.Observe(ToolKind.Pen, 1, 90, false, 40, 0) == PalmPhase.Idle,
+          "single finger move never becomes palm erase");
+    Check(PalmLogic.IsCandidate(2, 40, ToolKind.Pen),
+          "two-finger rub still duster candidate");
+}
+
+// v0.6.0: partial eraser split, stamp geometry, selection modes.
+{
+    var line = new Stroke
+    {
+        Kind = ShapeKind.Freehand, Color = "#FF000000", Width = 4,
+        Points = Enumerable.Range(0, 21)
+            .Select(i => new InkPoint(i * 10.0, 100)).ToList()
+    };
+    var pieces = EraserGeometry.SplitStroke(line, 100, 100, 15);
+    Check(pieces != null && pieces.Count == 2,
+          "partial erase splits stroke into two surviving pieces");
+    Check(pieces!.All(pc => pc.Points.All(pt =>
+              Math.Abs(pt.X - 100) > 14)),
+          "touched part gone, rest remains");
+    Check(pieces[0].Points.Min(pt => pt.X) == 0 &&
+          pieces[1].Points.Max(pt => pt.X) == 200,
+          "both ends survive partial erase");
+    Check(EraserGeometry.SplitStroke(line, 100, 400, 15) == null,
+          "untouched stroke not split");
+    var gone = EraserGeometry.SplitStroke(line, 100, 100, 500);
+    Check(gone != null && gone.Count == 0, "fully covered stroke erased");
+    // Shape partially erased: rectangle becomes outline pieces.
+    var rect = new Stroke
+    {
+        Kind = ShapeKind.Rectangle, Width = 3,
+        Points = new() { new(0, 0), new(200, 120) }
+    };
+    var rectPieces = EraserGeometry.SplitStroke(rect, 100, 0, 18);
+    Check(rectPieces != null && rectPieces.Count >= 1 &&
+          rectPieces.All(pc => pc.Kind == ShapeKind.Freehand),
+          "shape partial erase keeps surviving outline");
+
+    // Stamp: box corners, outline segments, hit inside, transform.
+    var stamp = new Stroke
+    {
+        Kind = ShapeKind.Stamp, Stamp = StampKind.Star, Width = 3,
+        Points = StampGeometry.BoxPoints(100, 100, 30)
+    };
+    Check(StampGeometry.Segments(stamp).Count == 10,
+          "star stamp outline segments");
+    Check(ShapeGeometry.HitTest(stamp, 100, 100, 2),
+          "stamp hit inside box (movable)");
+    var b = ShapeGeometry.Bounds(stamp);
+    Check(b.MinX == 70 && b.MaxX == 130, "stamp bounds from corners");
+    ShapeGeometry.Translate(stamp, 10, 5);
+    Check(ShapeGeometry.Bounds(stamp).MinX == 80,
+          "stamp moves with selection transform");
+    foreach (var kind in StampGeometry.All)
+        Check(StampGeometry.Outline(kind).Count >= 1 &&
+              StampGeometry.Outline(kind).All(l => l.Count >= 2),
+              $"stamp outline {kind}");
+    var cloned = stamp.Clone();
+    Check(StampGeometry.IsFilled(StampKind.Star) &&
+          StampGeometry.IsFilled(StampKind.Heart) &&
+          !StampGeometry.IsFilled(StampKind.Check),
+          "stamp filled kinds");
+    Check(cloned.Stamp == StampKind.Star && cloned.Kind == ShapeKind.Stamp,
+          "stamp clone keeps icon");
+
+    // Selection priority + eraser mode defaults are pure settings.
+    var settings = new InkSettings().Normalized();
+    Check(settings.SelectionLasso, "lasso is default selection");
+    Check(settings.EraserMode == EraserMode.Partial,
+          "partial is default eraser mode");
+    Check(settings.ShapeThickness == InkPalette.ShapeThicknessDefault,
+          "shape thickness default");
+}
+
+// v0.6.2: erase path committed once on lift (mask preview drag).
+{
+    var line = new Stroke
+    {
+        Kind = ShapeKind.Freehand, Width = 4,
+        Points = Enumerable.Range(0, 41)
+            .Select(i => new InkPoint(i * 10.0, 100)).ToList()
+    };
+    var far = new Stroke
+    {
+        Kind = ShapeKind.Freehand, Width = 4,
+        Points = new() { new(0, 900), new(400, 900) }
+    };
+    var path = new List<EraserGeometry.EraseSample>
+    {
+        new(100, 100, 18), new(200, 100, 18), new(300, 100, 18)
+    };
+    var (result, originals, replacements) =
+        EraserGeometry.ApplyPath(new List<Stroke> { line, far }, path);
+    Check(originals.Count == 1 && originals[0] == line,
+          "erase path: only touched stroke is an original");
+    Check(result.Contains(far),
+          "erase path: far stroke untouched (same object, grid skip)");
+    Check(replacements.Count == 2 &&
+          replacements.All(pc => pc.Points.All(pt =>
+              pt.X <= 80 || pt.X >= 320)),
+          "erase path: capsule cut, both ends survive");
+    var (r2, o2, _) = EraserGeometry.ApplyPath(
+        new List<Stroke> { far }, path);
+    Check(o2.Count == 0 && r2.Count == 1 && r2[0] == far,
+          "erase path missing everything changes nothing");
+    // Circle inside a closed shape, not touching outline: no cut.
+    var rect = new Stroke
+    {
+        Kind = ShapeKind.Rectangle, Width = 3,
+        Points = new() { new(0, 0), new(200, 120) }
+    };
+    Check(EraserGeometry.SplitStroke(rect, 100, 60, 10) == null,
+          "erase inside shape outline erases nothing");
+    // Stamp is a shape (Shapes-tool click-select target).
+    Check(new Stroke { Kind = ShapeKind.Stamp }.IsShape &&
+          !new Stroke { Kind = ShapeKind.Freehand }.IsShape,
+          "stamp counts as shape, freehand does not");
+}
+
+// v0.6.4: stamp size slider wide range both ends.
+Check(InkPalette.ClampStampSize(1) == InkPalette.StampSizeMin &&
+      InkPalette.ClampStampSize(500) == InkPalette.StampSizeMax &&
+      InkPalette.StampSizeMin <= 4 && InkPalette.StampSizeMax >= 72,
+      "stamp size clamp wide range");
+Check(new InkSettings { StampSize = 999 }.Normalized().StampSize ==
+      InkPalette.StampSizeMax, "stamp size setting normalised");
+
+// v0.6.5: one-pass capsule erase + blank first page recolourable.
+{
+    var line = new Stroke
+    {
+        Kind = ShapeKind.Freehand, Width = 4,
+        Points = Enumerable.Range(0, 41)
+            .Select(i => new InkPoint(i * 10.0, 100)).ToList()
+    };
+    var bounds = ShapeGeometry.Bounds(line);
+    var pieces = EraserGeometry.SplitStrokeCapsule(
+        line, 100, 100, 300, 100, 18, bounds);
+    Check(pieces != null && pieces.Count == 2 &&
+          pieces.All(pc => pc.Points.All(pt => pt.X <= 84 || pt.X >= 316)),
+          "capsule erase: one pass, swept part gone, ends survive");
+    Check(EraserGeometry.SplitStrokeCapsule(
+              line, 100, 400, 300, 400, 18, bounds) == null,
+          "capsule erase missing stroke changes nothing");
+    var diag = EraserGeometry.SplitStrokeCapsule(
+        line, 200, 0, 200, 200, 10, bounds);
+    Check(diag != null && diag.Count == 2,
+          "capsule crossing stroke cuts it");
+    var rect = new Stroke
+    {
+        Kind = ShapeKind.Rectangle, Width = 3,
+        Points = new() { new(0, 0), new(200, 120) }
+    };
+    Check(EraserGeometry.SplitStrokeCapsule(
+              rect, 90, 60, 110, 60, 10, ShapeGeometry.Bounds(rect)) == null,
+          "capsule inside shape outline erases nothing");
+    // Blank start: first page is a blank entry, so page colour
+    // recolours it at once (was the generated PDF original page).
+    var first = PageEntry.Blank(960, 540, "#FFFFFFFF");
+    Check(first.IsBlank && first.WidthPt == 960 && first.HeightPt == 540,
+          "blank first page is a recolourable blank entry");
+    first.FillColor = "#FF112233";
+    var plan = PageSequence.BuildExportPlan(
+        new List<PageEntry> { first }, new List<Stroke>());
+    Check(plan.Count == 1 && plan[0].Entry.FillColor == "#FF112233",
+          "blank first page colour reaches export plan");
+    Check(PageSequence.IsModified(
+              new List<PageEntry> { first }, 1),
+          "blank-only sequence persists (not the untouched original)");
+}
+
+// v0.6.5: adaptive glass toolbar contrast.
+{
+    var dark = ColorMath.GlassStopsFor(10, 15, 25);
+    var light = ColorMath.GlassStopsFor(250, 250, 250);
+    double Lum(string hex)
+    {
+        var (_, r, g, b) = ColorMath.SplitHex(hex);
+        return ColorMath.Luminance(r, g, b);
+    }
+    Check(Lum(dark.Bottom) > Lum(light.Bottom),
+          "glass pales on dark slide, deepens on light slide");
+    Check(dark.Top[1] != 'F' && light.Top[1] != 'F',
+          "glass stays translucent (slide shows through)");
+    Check(Lum(dark.Border) > 0.8 && Lum(light.Border) > 0.8,
+          "glass highlight border bright on both");
+}
+
+// v0.6.6: frame-sliced erase queue — a fast swipe is chopped
+// into short chunks, no gaps, order preserved, budget small.
+{
+    var chunks = EraseWorkQueue.ChunkSegment(0, 0, 1000, 0, 20, true);
+    Check(chunks.Count >= 18, "fast swipe chopped into many chunks");
+    Check(chunks.All(c => Math.Abs(c.Bx - c.Ax) <=
+              EraseWorkQueue.MaxChunkLength + 0.001),
+          "every chunk within max length");
+    Check(chunks[0].Ax == 0 && chunks[^1].Bx == 1000,
+          "chunks cover the full swipe");
+    bool seamless = true;
+    for (int i = 1; i < chunks.Count; i++)
+        if (chunks[i].Ax != chunks[i - 1].Bx ||
+            chunks[i].Ay != chunks[i - 1].By) seamless = false;
+    Check(seamless, "chunks seamless, no coverage gaps");
+    var tap = EraseWorkQueue.ChunkSegment(50, 50, 50, 50, 20, true);
+    Check(tap.Count == 1 && tap[0].Ax == 50 && tap[0].Bx == 50,
+          "tap queues one point chunk");
+    var q = new EraseWorkQueue();
+    q.EnqueueSegment(0, 0, 500, 300, 70, partial: true);
+    q.EnqueueSegment(500, 300, 900, 300, 70, partial: false);
+    Check(q.Count > 10 && q.Pending.First().Partial &&
+          !q.Pending.Last().Partial,
+          "queue preserves order and mode per chunk");
+    Check(EraseWorkQueue.FrameBudgetMs < 8,
+          "frame budget well under a 16ms frame");
+    int drained = 0;
+    while (q.TryDequeue(out _)) drained++;
+    Check(q.IsEmpty && drained > 10, "queue drains fully");
+}
+
+
+// v0.6.7: eraser one-more-effort — chunk merging under backlog,
+// adaptive budget, per-frame gate, predicted tip, clone shell.
+{
+    // Straight fast swipe merges into few long capsules, exact
+    // coverage (same start/end as the unmerged path).
+    var q = new EraseWorkQueue();
+    q.EnqueueSegment(0, 0, 1000, 0, 20, partial: true);
+    int rawCount = q.Count;
+    var merged = new List<EraseWorkQueue.Chunk>();
+    while (q.TryDequeueMerged(out var c)) merged.Add(c);
+    Check(rawCount >= 18 && merged.Count <= 6 &&
+          merged[0].Ax == 0 && merged[^1].Bx == 1000 &&
+          merged.All(c => c.Length <=
+              EraseWorkQueue.MaxMergedLength + 0.001),
+          "backlog merge: straight swipe becomes few capsules");
+    bool seamless = true;
+    for (int i = 1; i < merged.Count; i++)
+        if (merged[i].Ax != merged[i - 1].Bx) seamless = false;
+    Check(seamless, "merged capsules seamless, no coverage gaps");
+
+    // A sharp corner never merges across the bend.
+    var q2 = new EraseWorkQueue();
+    q2.EnqueueSegment(0, 0, 200, 0, 20, partial: true);
+    q2.EnqueueSegment(200, 0, 200, 200, 20, partial: true);
+    var merged2 = new List<EraseWorkQueue.Chunk>();
+    while (q2.TryDequeueMerged(out var c)) merged2.Add(c);
+    Check(merged2.All(c => !(c.Ax < 200 && c.Bx == 200 && c.By > 0)),
+          "merge never cuts across a corner");
+    Check(merged2[^1].By == 200, "corner path fully covered");
+
+    // Mode/radius change and lift gaps never merge.
+    var q3 = new EraseWorkQueue();
+    q3.EnqueueSegment(0, 0, 100, 0, 20, partial: true);
+    q3.EnqueueSegment(100, 0, 200, 0, 70, partial: true);
+    q3.EnqueueSegment(500, 0, 600, 0, 70, partial: false);
+    var merged3 = new List<EraseWorkQueue.Chunk>();
+    while (q3.TryDequeueMerged(out var c)) merged3.Add(c);
+    Check(merged3.Count == 3 &&
+          merged3[0].Radius == 20 && merged3[1].Radius == 70 &&
+          !merged3[2].Partial,
+          "merge respects radius, mode and lift gaps");
+
+    // Sequence stamps: mask signature inputs are monotonic.
+    var q4 = new EraseWorkQueue();
+    q4.EnqueueSegment(0, 0, 500, 0, 20, partial: true);
+    long first = q4.FirstSeq, last = q4.LastSeq;
+    q4.TryDequeue(out _);
+    Check(first > 0 && last > first && q4.FirstSeq > first,
+          "chunk sequence stamps advance (mask signature)");
+
+    // Merged capsule cut == chunk-by-chunk cut on a long stroke:
+    // same surviving ink (within subdivision tolerance).
+    Stroke LongLine() => new()
+    {
+        Kind = ShapeKind.Freehand, Width = 4,
+        Points = Enumerable.Range(0, 101)
+            .Select(i => new InkPoint(i * 10.0, 100)).ToList()
+    };
+    var bounds = ShapeGeometry.Bounds(LongLine());
+    var oneShot = EraserGeometry.SplitStrokeCapsule(
+        LongLine(), 200, 100, 800, 100, 18, bounds);
+    List<Stroke> stepwise = new() { LongLine() };
+    for (double x = 200; x < 800; x += 56)
+    {
+        var next = new List<Stroke>();
+        foreach (var st in stepwise)
+        {
+            var pieces = EraserGeometry.SplitStrokeCapsule(
+                st, x, 100, Math.Min(800, x + 56), 100, 18,
+                ShapeGeometry.Bounds(st));
+            if (pieces == null) next.Add(st);
+            else next.AddRange(pieces);
+        }
+        stepwise = next;
+    }
+    Check(oneShot != null && oneShot.Count == 2 &&
+          stepwise.Count == 2 &&
+          Math.Abs(oneShot[0].Points[^1].X -
+                   stepwise[0].Points[^1].X) < 20 &&
+          Math.Abs(oneShot[1].Points[0].X -
+                   stepwise[1].Points[0].X) < 20,
+          "merged capsule cut matches chunk-by-chunk cut");
+
+    // Adaptive budget: backlog and hand-up drain earn more,
+    // a struggling/slow frame caps it, 120 Hz caps it lower.
+    double calm = EraseBudgetPolicy.BudgetMs(2, false, 16.7);
+    double backlog = EraseBudgetPolicy.BudgetMs(60, false, 16.7);
+    double lifted = EraseBudgetPolicy.BudgetMs(60, true, 16.7);
+    double slowBoard = EraseBudgetPolicy.BudgetMs(60, true, 33);
+    double fastBoard = EraseBudgetPolicy.BudgetMs(60, true, 8.3);
+    Check(calm >= 4 && calm <= 5 && backlog > calm &&
+          lifted >= backlog && lifted <= 10,
+          "budget grows with backlog and after lift");
+    Check(slowBoard <= 10 && fastBoard < lifted && fastBoard >= 2.5,
+          "budget capped by measured frame interval");
+
+    // Frame gate: many moves in one frame share one budget;
+    // the next window (or explicit frame) refills it.
+    var gate = new EraseFrameGate();
+    double a1 = gate.Allowance(1000, 4.5, 16.7);
+    gate.Record(4.5);
+    double a2 = gate.Allowance(1005, 4.5, 16.7);
+    double a3 = gate.Allowance(1020, 4.5, 16.7);
+    gate.Record(4.5);
+    gate.BeginFrame(1030);
+    double a4 = gate.Allowance(1030, 4.5, 16.7);
+    Check(a1 == 4.5 && a2 == 0 && a3 == 4.5 && a4 == 4.5,
+          "frame gate shares one budget across move events");
+
+    // Predicted tip: still/slow hand = exact, fast hand extends
+    // ahead along velocity, capped.
+    var still = ErasePrediction.PredictedTip(100, 100, 100, 0);
+    var fast = ErasePrediction.PredictedTip(100, 100, 2000, 0);
+    var warp = ErasePrediction.PredictedTip(100, 100, 20000, 0);
+    Check(still == (100.0, 100.0) &&
+          fast.X > 115 && fast.X <= 130 && fast.Y == 100 &&
+          warp.X == 100 + ErasePrediction.MaxExtensionDip,
+          "predicted tip extends fast hand only, capped");
+
+    // CloneShell: fields copied, points empty and independent.
+    var orig = new Stroke
+    {
+        Kind = ShapeKind.Freehand, Width = 7, Color = "#FF00FF00",
+        Points = new() { new(1, 2), new(3, 4) }
+    };
+    var shell = orig.CloneShell();
+    shell.Points.Add(new InkPoint(9, 9));
+    Check(shell.Width == 7 && shell.Color == orig.Color &&
+          orig.Points.Count == 2 && shell.Points.Count == 1,
+          "clone shell copies fields, not points");
+
+    // Squared distance agrees with the sqrt version.
+    Check(Math.Abs(
+              EraserGeometry.DistToSegmentSq(50, 30, 0, 0, 100, 0) -
+              Math.Pow(EraserGeometry.DistToSegment(50, 30, 0, 0, 100, 0), 2))
+          < 1e-9,
+          "squared segment distance consistent");
+}
+
+// ----- v0.6.8 dirty-region erase mask policy -----
+Check(EraseMaskPolicy.UsePerVisualMask(3, 100 * 80, 595 * 842),
+      "small dirty rect masks per visual");
+Check(EraseMaskPolicy.UsePerVisualMask(0, 0, 595 * 842),
+      "no touched visuals needs no layer mask");
+Check(!EraseMaskPolicy.UsePerVisualMask(
+          EraseMaskPolicy.MaxMaskedVisuals + 1, 100, 595 * 842),
+      "many touched visuals fall back to layer mask");
+Check(!EraseMaskPolicy.UsePerVisualMask(5, 595 * 842 * 0.9, 595 * 842),
+      "page-wide dirty rect falls back to layer mask");
+Check(EraseMaskPolicy.UsePerVisualMask(
+          EraseMaskPolicy.MaxMaskedVisuals, 595 * 842 * 0.6, 595 * 842),
+      "policy boundary stays per visual");
+Check(!EraseMaskPolicy.UsePerVisualMask(3, 100, 0),
+      "unknown layer area falls back safely");
+Check(EraseMaskPolicy.Intersects(0, 0, 10, 10, 10, 5, 20, 15) &&
+      !EraseMaskPolicy.Intersects(0, 0, 10, 10, 11, 0, 20, 10) &&
+      EraseMaskPolicy.Intersects(0, 0, 100, 100, 40, 40, 50, 50),
+      "dirty rect intersection test");
+
+
+// ----- v0.6.9 GPU render policy -----
+Check(RenderPolicy.TierFromRaw(0) == 0 &&
+      RenderPolicy.TierFromRaw(1 << 16) == 1 &&
+      RenderPolicy.TierFromRaw(2 << 16) == 2 &&
+      RenderPolicy.TierFromRaw((2 << 16) | 0xFFFF) == 2,
+      "render tier extracted from high word");
+Check(RenderPolicy.Label(2) == "Graphics: GPU accelerated (Tier 2)" &&
+      RenderPolicy.Label(1) == "Graphics: Partial GPU acceleration (Tier 1)" &&
+      RenderPolicy.Label(0) == "Graphics: Software rendering (Tier 0)",
+      "about graphics label per tier");
+Check(RenderPolicy.ScalingFor(2, interacting: true) == PageScaling.Linear &&
+      RenderPolicy.ScalingFor(2, interacting: false) == PageScaling.HighQuality &&
+      RenderPolicy.ScalingFor(1, interacting: true) == PageScaling.Linear &&
+      RenderPolicy.ScalingFor(1, interacting: false) == PageScaling.HighQuality,
+      "GPU tiers: Linear while interacting, HighQuality settled");
+Check(RenderPolicy.ScalingFor(0, interacting: true) == PageScaling.Linear &&
+      RenderPolicy.ScalingFor(0, interacting: false) == PageScaling.Linear,
+      "Tier 0 software: Linear always");
+Check(RenderPolicy.ToolbarShadowEnabled(2) &&
+      RenderPolicy.ToolbarShadowEnabled(1) &&
+      !RenderPolicy.ToolbarShadowEnabled(0),
+      "toolbar shadow off only on Tier 0");
+Eq(RenderPolicy.CacheRenderAtScale(0.6), 1, "cache scale floors at 1 (crisp downscale)");
+Eq(RenderPolicy.CacheRenderAtScale(1.5), 1.5, "cache scale follows UiScale above 1");
+Eq(RenderPolicy.CacheRenderAtScale(3), 2, "cache scale capped at 2");
+Eq(RenderPolicy.CacheRenderAtScale(double.NaN), 1, "cache scale NaN-safe");
+Eq(RenderPolicy.CacheRenderAtScale(0), 1, "cache scale zero-safe");
 
 Console.WriteLine(failures == 0 ? "ALL PASS" : $"{failures} FAILURES");
 return failures == 0 ? 0 : 1;

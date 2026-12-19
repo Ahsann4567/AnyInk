@@ -23,12 +23,13 @@ public static class InkDynamics
     {
         double p = Math.Clamp(pressure, 0.05, 1);
         double speed = Math.Max(0, speedPtPerMs);
-        // Gentle velocity thinning (v0.5.0): the old brush factor
-        // collapsed width on fast moves and felt scratchy on the
-        // board; Note brush keeps a living but steadier line.
+        // Chinese-brush velocity curve (Note 3 video, v0.5.4): slow /
+        // downward strokes lay full thick ink, fast flicks thin
+        // strongly to a hairline, continuously (reciprocal curve, no
+        // kink): brush speed 0.2->~1.0, 1->0.72, 2->0.53, 3->0.42.
         double factor = profile == InkProfile.Brush
-            ? Math.Clamp(1.08 - speed * 0.20, 0.52, 1.08)
-            : Math.Clamp(1.04 - speed * 0.11, 0.70, 1.04);
+            ? Math.Clamp(1.12 / (1 + speed * 0.55), 0.30, 1.12)
+            : Math.Clamp(1.05 / (1 + speed * 0.28), 0.60, 1.05);
         return Math.Clamp(p * factor, 0.05, 1);
     }
 
@@ -101,7 +102,7 @@ public static class FingerLogic
         if (contactCount != 1) return FingerAction.TrackOnly;
         return tool switch
         {
-            ToolKind.Pen or ToolKind.Highlighter or ToolKind.Eraser
+            ToolKind.Pen or ToolKind.Highlighter or ToolKind.Eraser or ToolKind.Stamp
                 => pageSwapPending ? FingerAction.TrackOnly
                                    : FingerAction.Ink,
             ToolKind.Pointer => FingerAction.Pan,

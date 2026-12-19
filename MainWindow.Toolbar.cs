@@ -16,20 +16,36 @@ namespace AhsAnnotate;
 /// eyedropper), Air Command-style radial menu, draggable toolbar.</summary>
 public partial class MainWindow
 {
-    // Five front slots: toolbar dots and both popover grids are the
-    // same slots. Pen and highlighter each remember their slot; wheel /
-    // hex / recent / eyedropper edits the active tool's slot, so the
-    // front colour changes with it. Persisted in ink-settings.json.
+    // Five front slots: toolbar dots and popover grids are the same
+    // slots, kept SEPARATE from custom colours (teacher request):
+    // wheel / hex / recent / eyedropper set a custom ink colour and
+    // never touch the main five. A slot changes only when its pencil
+    // badge arms it for editing and then a colour is picked.
     private List<string> _palette = InkPalette.NormalizePalette(null);
     private int _penSlot;
     private int _highlighterSlot = 1;
     private string _color = InkPalette.DefaultFrontColors[0];
     private string _highlighterColor = InkPalette.DefaultFrontColors[1];
+    private string _customColor = InkPalette.DefaultCustomColor;
+    private string _customHighlighterColor = InkPalette.DefaultCustomColor;
+    private bool _penCustom;
+    private bool _highlighterCustom;
+    private int? _editingSlot;
+    private bool ActiveCustom
+    {
+        get => _tool == ToolKind.Highlighter ? _highlighterCustom : _penCustom;
+        set { if (_tool == ToolKind.Highlighter) _highlighterCustom = value; else _penCustom = value; }
+    }
     private List<string> _recentColors = new();
     private bool _syncingColor;
     private double _thickness = InkPalette.PenThicknessDefault;
     private double _highlighterThickness = InkPalette.HighlighterThicknessDefault;
     private PenType _penType = PenType.Fountain;
+    private double _shapeThickness = InkPalette.ShapeThicknessDefault;
+    private EraserMode _eraserMode = EraserMode.Partial;
+    private StampKind _stamp = StampKind.Star;
+    private double _stampSize = InkPalette.StampSizeDefault;
+    private bool _selectionLasso = true; // Lasso is the priority
     private ToolKind _tool = ToolKind.Pen;
 
     private int SelectedSlot
@@ -44,12 +60,15 @@ public partial class MainWindow
 
     private readonly List<(Button Button, Ellipse Dot, Ellipse Ring, int Slot)> _frontDots = new();
     private readonly List<(Button Button, Border Swatch, int Slot)> _slotButtons = new();
+    private readonly List<(Button Button, Border Swatch)> _customButtons = new();
     private readonly List<(Button Button, Ellipse Dot, int Index)> _thicknessButtons = new();
     private readonly List<(Button Button, PenType Type)> _penTypeButtons = new();
     private readonly List<Shape> _penAccentShapes = new();
     private readonly List<Path> _penSampleStrokes = new();
     private readonly List<Shape> _hlAccentShapes = new();
     private Button? _laserTrayButton;
+    private Button? _stampTrayButton;
+    private readonly List<(Button Button, StampKind Kind)> _stampButtons = new();
     private Button? _highlighterTrayButton;
 
     private readonly List<(Button Button, ShapeKind Kind)> _shapeButtons = new();
@@ -84,9 +103,18 @@ public partial class MainWindow
         _highlighterSlot = settings.HighlighterSlot;
         _color = settings.PenColor;
         _highlighterColor = settings.HighlighterColor;
+        _customColor = settings.CustomPenColor;
+        _customHighlighterColor = settings.CustomHighlighterColor;
+        _penCustom = _color != _palette[_penSlot];
+        _highlighterCustom = _highlighterColor != _palette[_highlighterSlot];
         _thickness = settings.PenThickness;
         _highlighterThickness = settings.HighlighterThickness;
         _intelligentShapes = settings.IntelligentIdentification;
+        _shapeThickness = settings.ShapeThickness;
+        _eraserMode = settings.EraserMode;
+        _stamp = settings.Stamp;
+        _stampSize = settings.StampSize;
+        _selectionLasso = settings.SelectionLasso;
 
         _inkSaveTimer = new DispatcherTimer
         { Interval = TimeSpan.FromMilliseconds(450) };
@@ -105,8 +133,13 @@ public partial class MainWindow
 
         // Pen tray, Note-style: realistic pens standing in a tray.
         foreach (var type in new[]
-                 { PenType.Pencil, PenType.Fountain, PenType.Brush, PenType.Marker })
+                 { PenType.Pencil, PenType.Fountain, PenType.Brush })
             PenTypePanel?.Children.Add(MakePenTrayButton(type));
+        // Marker is gone (same job as highlighter): Stamp takes its
+        // tray place, Note-style — tap an icon, tap the slide.
+        _stampTrayButton = MakeStampTrayButton();
+        PenTypePanel?.Children.Add(_stampTrayButton);
+        BuildStampPanel();
 
         // Highlighter tray: the highlighter itself + laser pointer
         // (laser lives in the highlighter options, teacher's request).
@@ -192,12 +225,24 @@ public partial class MainWindow
             {
                 if (!_syncingThickness) SetHighlighterThickness(e.NewValue);
             };
-        // Shapes picker slider: shapes draw with the pen thickness.
+        // Shapes picker slider: shape/geometry thickness, its own
+        // value beyond the front three circles.
         if (ShapeThickSlider != null)
             ShapeThickSlider.ValueChanged += (_, e) =>
             {
-                if (!_syncingThickness) SetPenThickness(e.NewValue);
+                if (!_syncingThickness) SetShapeThickness(e.NewValue);
             };
+
+        if (StampSizeSlider != null)
+        {
+            StampSizeSlider.Value = _stampSize;
+            StampSizeSlider.ValueChanged += (_, e) =>
+            {
+                _stampSize = InkPalette.ClampStampSize(e.NewValue);
+                if (Canvas != null) Canvas.StampHalfSize = _stampSize;
+                ScheduleInkSave();
+            };
+        }
 
         if (Canvas != null)
         {
@@ -205,6 +250,10 @@ public partial class MainWindow
             Canvas.HighlighterColor = _highlighterColor;
             Canvas.CurrentThickness = _thickness;
             Canvas.HighlighterThickness = _highlighterThickness;
+            Canvas.ShapeThickness = _shapeThickness;
+            Canvas.EraserMode = _eraserMode;
+            Canvas.CurrentStamp = _stamp;
+            Canvas.StampHalfSize = _stampSize;
             Canvas.CurrentPenType = _penType;
             Canvas.EyedropperPicked += OnEyedropperPicked;
         }
@@ -245,9 +294,16 @@ public partial class MainWindow
         HighlighterSlot = _highlighterSlot,
         PenColor = _color,
         HighlighterColor = _highlighterColor,
+        CustomPenColor = _customColor,
+        CustomHighlighterColor = _customHighlighterColor,
         PenThickness = _thickness,
         HighlighterThickness = _highlighterThickness,
         IntelligentIdentification = _intelligentShapes,
+        ShapeThickness = _shapeThickness,
+        EraserMode = _eraserMode,
+        Stamp = _stamp,
+        StampSize = _stampSize,
+        SelectionLasso = _selectionLasso,
     });
 
     private void ScheduleInkSave()
@@ -268,10 +324,17 @@ public partial class MainWindow
 
     // ----- Front five + popover slot grids -----
 
+    private static readonly Dictionary<string, SolidColorBrush> _brushCache = new();
     private static SolidColorBrush BrushOf(string hex, byte? alpha = null)
     {
+        string key = hex + "|" + (alpha?.ToString() ?? "");
+        if (_brushCache.TryGetValue(key, out var cached)) return cached;
         var (a, r, g, b) = ColorMath.SplitHex(hex);
-        return new SolidColorBrush(Color.FromArgb(alpha ?? a, r, g, b));
+        var brush = new SolidColorBrush(Color.FromArgb(alpha ?? a, r, g, b));
+        brush.Freeze();
+        if (_brushCache.Count > 128) _brushCache.Clear();
+        _brushCache[key] = brush;
+        return brush;
     }
 
     private Button MakeFrontDot(int slot)
@@ -308,7 +371,18 @@ public partial class MainWindow
             Fill = new SolidColorBrush(Color.FromArgb(90, 255, 255, 255)),
             IsHitTestVisible = false
         };
+        // Dark glass socket behind the colour: on the glass toolbar
+        // this reads far more professional than a bare white ring.
+        var socket = new Ellipse
+        {
+            Width = 31, Height = 31,
+            Fill = new SolidColorBrush(Color.FromArgb(150, 5, 9, 18)),
+            Stroke = new SolidColorBrush(Color.FromArgb(70, 255, 255, 255)),
+            StrokeThickness = 1,
+            IsHitTestVisible = false
+        };
         var face = new Grid { Width = 34, Height = 34 };
+        face.Children.Add(socket);
         face.Children.Add(ring);
         face.Children.Add(dot);
         face.Children.Add(gloss);
@@ -355,18 +429,70 @@ public partial class MainWindow
             };
             int captured = slot;
             button.Click += (_, _) => SelectSlot(captured);
+            button.ToolTip = "Front colour — tap to use it";
             _slotButtons.Add((button, swatch, slot));
-            panel.Children.Add(button);
+            // Pencil badge: the ONLY way a main-five slot changes.
+            // Tap it to arm this slot, then pick wheel/hex/eyedropper.
+            var badge = new Button
+            {
+                Style = (Style)Resources["ToolButton"],
+                Width = 20, Height = 20,
+                HorizontalAlignment = HorizontalAlignment.Right,
+                VerticalAlignment = VerticalAlignment.Top,
+                Content = MakeIcon("IconPencil", null, 11),
+                ToolTip = "Edit this front colour — tap, then pick a colour"
+            };
+            badge.Click += (_, _) => ArmSlotEdit(captured);
+            var cell = new Grid { Width = 40, Height = 40 };
+            cell.Children.Add(button);
+            cell.Children.Add(badge);
+            panel.Children.Add(cell);
         }
         var eyedropper = new Button
         {
             Style = (Style)Resources["ToolButton"],
             Width = 40, Height = 40,
             Content = MakeIcon("IconEyedropper", null, 20),
-            ToolTip = "Eyedropper — tap, then tap the page to pick its colour into the selected slot"
+            ToolTip = "Eyedropper — tap, then tap the page to pick a custom colour (front five unchanged)"
         };
         eyedropper.Click += (_, _) => ArmEyedropper();
         panel.Children.Add(eyedropper);
+        // Custom colour cell: the random/any colour, separate from
+        // the main five. Tap to use it; wheel/hex/eyedropper set it.
+        var customSwatch = new Border
+        {
+            Width = 34, Height = 34,
+            CornerRadius = new CornerRadius(17),
+            Background = BrushOf(_customColor),
+            BorderBrush = new SolidColorBrush(Color.FromRgb(51, 65, 85)),
+            BorderThickness = new Thickness(1)
+        };
+        var custom = new Button
+        {
+            Style = (Style)Resources["ToolButton"],
+            Width = 40, Height = 40,
+            Content = customSwatch,
+            ToolTip = "Custom colour — any colour from wheel / hex / eyedropper, front five stay untouched"
+        };
+        custom.Click += (_, _) => SelectCustom();
+        _customButtons.Add((custom, customSwatch));
+        panel.Children.Add(custom);
+    }
+
+    private void ArmSlotEdit(int slot)
+    {
+        _editingSlot = _editingSlot == slot ? null : slot;
+        UpdateColorDots();
+    }
+
+    private void SelectCustom()
+    {
+        _editingSlot = null;
+        ActiveCustom = true;
+        ApplyInkColor(_tool == ToolKind.Highlighter
+            ? _customHighlighterColor : _customColor,
+            pushRecent: false, editSlot: false);
+        ScheduleInkSave();
     }
 
     /// <summary>Use a front slot as the active tool's ink. From the
@@ -377,6 +503,8 @@ public partial class MainWindow
                 && Canvas?.HasSelection != true)
             SelectTool(ToolKind.Pen);
         SelectedSlot = slot;
+        _editingSlot = null;
+        ActiveCustom = false;
         ApplyInkColor(_palette[slot], pushRecent: false, editSlot: false);
         ScheduleInkSave();
     }
@@ -386,7 +514,7 @@ public partial class MainWindow
         foreach (var (button, dot, ring, slot) in _frontDots)
         {
             dot.Fill = BrushOf(_palette[slot]);
-            bool active = slot == SelectedSlot;
+            bool active = slot == SelectedSlot && !ActiveCustom;
             button.Background = active
                 ? (Brush)Application.Current.Resources["HoverBrush"]
                 : Brushes.Transparent;
@@ -399,11 +527,22 @@ public partial class MainWindow
         foreach (var (_, swatch, slot) in _slotButtons)
         {
             swatch.Background = BrushOf(_palette[slot]);
-            bool active = slot == SelectedSlot;
-            swatch.BorderBrush = active
+            bool editing = slot == _editingSlot;
+            bool active = slot == SelectedSlot && !ActiveCustom;
+            swatch.BorderBrush = editing
+                ? BrushOf("#FFF59E0B")
+                : active ? Brushes.White
+                : new SolidColorBrush(Color.FromRgb(51, 65, 85));
+            swatch.BorderThickness = new Thickness(editing || active ? 2.5 : 1);
+        }
+        foreach (var (_, swatch) in _customButtons)
+        {
+            swatch.Background = BrushOf(_tool == ToolKind.Highlighter
+                ? _customHighlighterColor : _customColor);
+            swatch.BorderBrush = ActiveCustom
                 ? Brushes.White
                 : new SolidColorBrush(Color.FromRgb(51, 65, 85));
-            swatch.BorderThickness = new Thickness(active ? 2.5 : 1);
+            swatch.BorderThickness = new Thickness(ActiveCustom ? 2.5 : 1);
         }
         // Pen tray accents + preview dots follow the ink colour.
         foreach (var shape in _penAccentShapes)
@@ -420,8 +559,21 @@ public partial class MainWindow
     private void ResetColours_Click(object sender, RoutedEventArgs e)
     {
         _palette = InkPalette.NormalizePalette(null);
+        _editingSlot = null;
+        _penCustom = _highlighterCustom = false;
         _color = _palette[_penSlot];
         _highlighterColor = _palette[_highlighterSlot];
+        if (StampSizeSlider != null)
+        {
+            StampSizeSlider.Value = _stampSize;
+            StampSizeSlider.ValueChanged += (_, e) =>
+            {
+                _stampSize = InkPalette.ClampStampSize(e.NewValue);
+                if (Canvas != null) Canvas.StampHalfSize = _stampSize;
+                ScheduleInkSave();
+            };
+        }
+
         if (Canvas != null)
         {
             Canvas.CurrentColor = _color;
@@ -487,7 +639,7 @@ public partial class MainWindow
 
     private Button MakeThicknessCircle(int index)
     {
-        double dot = index switch { 0 => 8, 1 => 14, _ => 22 };
+        double dot = index switch { 0 => 11, 1 => 17, _ => 24 };
         var circle = new Ellipse
         {
             Width = dot, Height = dot, Fill = Brushes.White,
@@ -552,6 +704,27 @@ public partial class MainWindow
         ScheduleInkSave();
     }
 
+    private void SetShapeThickness(double thickness)
+    {
+        _shapeThickness = InkPalette.ClampShapeThickness(thickness);
+        if (Canvas != null)
+        {
+            Canvas.ShapeThickness = _shapeThickness;
+            // Selected shape/geometry art takes it too (edit).
+            var shapes = Canvas.SelectedStrokes
+                .Where(s => s.IsShape).ToList();
+            if (shapes.Count > 0 &&
+                Canvas.ApplySelectionStyle(null, _shapeThickness, shapesOnly: true) is { } items)
+            {
+                PushUndo(new UndoEntry(new(), new(), items));
+                RefreshCanvasStrokes();
+                ScheduleAutosave();
+            }
+        }
+        SyncThicknessUi();
+        ScheduleInkSave();
+    }
+
     /// <summary>Sliders, preview dots, value labels and toolbar circles
     /// all mirror the stored per-tool thickness. Programmatic slider
     /// sets are guarded so they never feed back as user drags.</summary>
@@ -562,11 +735,11 @@ public partial class MainWindow
         {
             if (PenThickSlider != null) PenThickSlider.Value = _thickness;
             if (HlThickSlider != null) HlThickSlider.Value = _highlighterThickness;
-            if (ShapeThickSlider != null) ShapeThickSlider.Value = _thickness;
+            if (ShapeThickSlider != null) ShapeThickSlider.Value = _shapeThickness;
         }
         finally { _syncingThickness = false; }
 
-        var (widthFactor, _, _) = PenTypeInfo.Of(_penType);
+        var (widthFactor, _) = PenTypeInfo.Of(_penType);
         double penDot = InkPalette.PreviewDotDiameter(_thickness * widthFactor);
         if (PenPreviewDot != null)
         {
@@ -579,7 +752,7 @@ public partial class MainWindow
             HlPreviewDot.Width = hlDot;
             HlPreviewDot.Height = hlDot;
         }
-        double shapeDot = InkPalette.PreviewDotDiameter(_thickness);
+        double shapeDot = InkPalette.PreviewDotDiameter(_shapeThickness);
         if (ShapePreviewDot != null)
         {
             ShapePreviewDot.Width = shapeDot;
@@ -588,7 +761,7 @@ public partial class MainWindow
         if (PenThickValue != null)
             PenThickValue.Text = $"Thickness {_thickness:0.0}";
         if (ShapeThickValue != null)
-            ShapeThickValue.Text = $"Thickness {_thickness:0.0}";
+            ShapeThickValue.Text = $"Shape thickness {_shapeThickness:0.0}";
         if (HlThickValue != null)
             HlThickValue.Text = $"Thickness {_highlighterThickness:0.0}";
         UpdateThicknessButtons();
@@ -778,10 +951,109 @@ public partial class MainWindow
             StrokeThickness = width,
             StrokeStartLineCap = PenLineCap.Round,
             StrokeEndLineCap = PenLineCap.Round,
-            Opacity = type == PenType.Pencil ? 0.75 : 1,
+            Opacity = 1, // sample matches real ink: fully opaque
         };
         _penSampleStrokes.Add(path);
         canvas.Children.Add(path);
+        return canvas;
+    }
+
+    /// <summary>Stamp in the pen tray (replaces Marker): star/check/
+    /// cross/heart/sun/moon/arrow/exclaim, tap slide to place.</summary>
+    private Button MakeStampTrayButton()
+    {
+        var content = new StackPanel();
+        var icon = MakeStampIcon(_stamp, 54);
+        icon.HorizontalAlignment = HorizontalAlignment.Center;
+        icon.Margin = new Thickness(0, 24, 0, 24);
+        content.Children.Add(icon);
+        content.Children.Add(new TextBlock
+        {
+            Text = "Stamp", FontSize = 10.5, Foreground = Brushes.White,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            Margin = new Thickness(0, 2, 0, 2)
+        });
+        var button = new Button
+        {
+            Style = (Style)Application.Current.Resources["LabelButton"],
+            Content = content,
+            Margin = new Thickness(3),
+            Padding = new Thickness(2, 4, 2, 2),
+            ToolTip = "Stamp — choose an icon, tap the slide to place it",
+        };
+        button.Click += (_, _) =>
+        {
+            SelectTool(ToolKind.Stamp, keepPopover: true);
+            if (StampPanelBorder != null)
+                StampPanelBorder.Visibility = Visibility.Visible;
+            UpdatePenTypeButtons();
+        };
+        return button;
+    }
+
+    private void BuildStampPanel()
+    {
+        if (StampPanel == null) return;
+        foreach (var kind in StampGeometry.All)
+        {
+            var button = new Button
+            {
+                Style = (Style)Application.Current.Resources["LabelButton"],
+                Content = MakeStampIcon(kind, 34),
+                MinHeight = 52,
+                Margin = new Thickness(3),
+                ToolTip = StampGeometry.Name(kind) +
+                          " stamp — tap the slide to place it"
+            };
+            var captured = kind;
+            button.Click += (_, _) =>
+            {
+                _stamp = captured;
+                if (Canvas != null) Canvas.CurrentStamp = captured;
+                SelectTool(ToolKind.Stamp, keepPopover: true);
+                UpdatePenTypeButtons();
+                ScheduleInkSave();
+            };
+            _stampButtons.Add((button, kind));
+            StampPanel.Children.Add(button);
+        }
+    }
+
+    /// <summary>Stamp icon drawn from the same outline geometry the
+    /// placed stamp uses, in the current ink colour.</summary>
+    private System.Windows.Controls.Canvas MakeStampIcon(StampKind kind,
+                                                         double size)
+    {
+        var canvas = new System.Windows.Controls.Canvas
+            { Width = size, Height = size };
+        double half = size / 2 - 3;
+        foreach (var line in StampGeometry.Outline(kind))
+        {
+            bool closed = line.Count >= 3 &&
+                Math.Abs(line[0].X - line[^1].X) < 0.01 &&
+                Math.Abs(line[0].Y - line[^1].Y) < 0.01;
+            if (StampGeometry.IsFilled(kind) && closed)
+            {
+                var filled = new Polygon { Fill = BrushOf(_color) };
+                foreach (var pt in line)
+                    filled.Points.Add(new Point(
+                        size / 2 + pt.X * half, size / 2 + pt.Y * half));
+                canvas.Children.Add(filled);
+                continue;
+            }
+            var poly = new Polyline
+            {
+                Stroke = BrushOf(_color),
+                StrokeThickness = Math.Max(3.2, size / 9),
+                StrokeStartLineCap = PenLineCap.Round,
+                StrokeEndLineCap = PenLineCap.Round,
+                StrokeLineJoin = PenLineJoin.Round
+            };
+            foreach (var pt in line)
+                poly.Points.Add(new Point(
+                    size / 2 + pt.X * half, size / 2 + pt.Y * half));
+            canvas.Children.Add(poly);
+        }
         return canvas;
     }
 
@@ -845,8 +1117,22 @@ public partial class MainWindow
     {
         foreach (var (button, type) in _penTypeButtons)
         {
-            bool active = type == _penType;
+            bool active = type == _penType && _tool == ToolKind.Pen;
             button.Background = active
+                ? (Brush)Application.Current.Resources["AccentBrush"]
+                : (Brush)Application.Current.Resources["PanelAltBrush"];
+            button.Foreground = Brushes.White;
+        }
+        if (_stampTrayButton != null)
+        {
+            _stampTrayButton.Background = _tool == ToolKind.Stamp
+                ? (Brush)Application.Current.Resources["AccentBrush"]
+                : (Brush)Application.Current.Resources["PanelAltBrush"];
+            _stampTrayButton.Foreground = Brushes.White;
+        }
+        foreach (var (button, kind) in _stampButtons)
+        {
+            button.Background = kind == _stamp
                 ? (Brush)Application.Current.Resources["AccentBrush"]
                 : (Brush)Application.Current.Resources["PanelAltBrush"];
             button.Foreground = Brushes.White;
@@ -893,6 +1179,7 @@ public partial class MainWindow
                 SyncThicknessUi();
                 UpdateShapeButtons();
             }
+            if (tool == ToolKind.Eraser) UpdateEraserModeButtons();
             bool wasOpen = pop?.Visibility == Visibility.Visible;
             ClosePopovers();
             if (pop != null)
@@ -915,7 +1202,8 @@ public partial class MainWindow
         // Geometry instruments stay while choosing ink/shapes, and are
         // dismissed when switching to pointer/eraser/select/laser.
         if (Canvas != null && tool is ToolKind.Pointer or ToolKind.Eraser
-                or ToolKind.Select or ToolKind.Laser or ToolKind.Lasso)
+                or ToolKind.Select or ToolKind.Laser or ToolKind.Lasso
+                or ToolKind.Stamp)
             Canvas.SetGeoTool(GeoToolKind.None);
         if (Canvas != null)
         {
@@ -923,15 +1211,23 @@ public partial class MainWindow
             UpdateCursorVisibility();
             // Select and Lasso share the selection: switching between
             // them keeps the group for move/resize/duplicate/delete.
-            if (tool is not (ToolKind.Select or ToolKind.Lasso))
+            if (tool is not (ToolKind.Select or ToolKind.Lasso or ToolKind.Shapes))
                 Canvas.ClearSelection();
         }
         SetToolButtonActive(PointerBtn, tool == ToolKind.Pointer);
         SetToolButtonActive(PenBtn, tool == ToolKind.Pen);
         SetToolButtonActive(HighlighterBtn, tool == ToolKind.Highlighter);
         SetToolButtonActive(EraserBtn, tool == ToolKind.Eraser);
-        SetToolButtonActive(SelectBtn, tool == ToolKind.Select);
-        SetToolButtonActive(LassoBtn, tool == ToolKind.Lasso);
+        // One Select button for Lasso (priority) + Rectangle.
+        SetToolButtonActive(SelectBtn,
+            tool is ToolKind.Select or ToolKind.Lasso);
+        if (SelectBtnIcon != null)
+            SelectBtnIcon.Data = (Geometry)Application.Current.Resources[
+                _selectionLasso ? "IconLasso" : "IconSelect"];
+        if (SelectBtn != null)
+            SelectBtn.ToolTip = _selectionLasso
+                ? "Select: Lasso loop (Q) — click again for Lasso / Rectangle options"
+                : "Select: Rectangle box (S) — click again for Lasso / Rectangle options";
         SetToolButtonActive(ShapesBtn, tool == ToolKind.Shapes);
         if (!keepPopover) ClosePopovers();
         UpdateColorDots();      // selected slot is per tool
@@ -950,17 +1246,89 @@ public partial class MainWindow
             : (Brush)Application.Current.Resources["TextBrush"];
     }
 
-    private void StrokeEraser_Click(object sender, RoutedEventArgs e) => ClosePopovers();
-
-    private void ClearPage_Click(object sender, RoutedEventArgs e)
+    // ----- Eraser modes (labelled picker) -----
+    private void SetEraserMode(EraserMode mode)
     {
+        _eraserMode = mode;
+        if (Canvas != null) Canvas.EraserMode = mode;
+        SelectTool(ToolKind.Eraser);
+        UpdateEraserModeButtons();
+        ScheduleInkSave();
+    }
+    private void EraserPartial_Click(object sender, RoutedEventArgs e) =>
+        SetEraserMode(EraserMode.Partial);
+    private void EraserStroke_Click(object sender, RoutedEventArgs e) =>
+        SetEraserMode(EraserMode.Stroke);
+    private void EraserClear_Click(object sender, RoutedEventArgs e)
+    {
+        // Clear all acts at once on this tap (undoable), then back
+        // to Partial so a stray tap never wipes the page twice.
+        SetEraserMode(EraserMode.ClearAll);
+        Canvas?.ClearAllInk();
+        SetEraserMode(EraserMode.Partial);
         ClosePopovers();
-        var pageStrokes = CurrentPageStrokes();
-        if (pageStrokes.Count == 0) return;
-        foreach (var s in pageStrokes) _strokes.Remove(s);
-        PushUndo(new UndoEntry(new(), pageStrokes));
-        RefreshCanvasStrokes();
-        ScheduleAutosave();
+    }
+    private void UpdateEraserModeButtons()
+    {
+        foreach (var (button, mode) in new[]
+        {
+            (EraserPartialBtn, EraserMode.Partial),
+            (EraserStrokeBtn, EraserMode.Stroke),
+            (EraserClearBtn, EraserMode.ClearAll)
+        })
+        {
+            if (button == null) continue;
+            button.Background = mode == _eraserMode
+                ? (Brush)Application.Current.Resources["AccentBrush"]
+                : (Brush)Application.Current.Resources["PanelAltBrush"];
+            button.Foreground = Brushes.White;
+        }
+    }
+
+    // ----- Merged selection: Lasso first, Rectangle inside -----
+    private void SelectTool_Click(object sender, RoutedEventArgs e)
+    {
+        if (_tool is ToolKind.Select or ToolKind.Lasso)
+        {
+            bool wasOpen = SelectPop?.Visibility == Visibility.Visible;
+            ClosePopovers();
+            if (SelectPop != null && !wasOpen)
+            {
+                UpdateSelectModeButtons();
+                SelectPop.Visibility = Visibility.Visible;
+            }
+            return;
+        }
+        SelectTool(_selectionLasso ? ToolKind.Lasso : ToolKind.Select);
+    }
+    private void SelectLasso_Click(object sender, RoutedEventArgs e)
+    {
+        _selectionLasso = true;
+        SelectTool(ToolKind.Lasso);
+        ScheduleInkSave();
+    }
+    private void SelectRect_Click(object sender, RoutedEventArgs e)
+    {
+        _selectionLasso = false;
+        SelectTool(ToolKind.Select);
+        ScheduleInkSave();
+    }
+    private void UpdateSelectModeButtons()
+    {
+        if (SelectLassoBtn != null)
+        {
+            SelectLassoBtn.Background = _selectionLasso
+                ? (Brush)Application.Current.Resources["AccentBrush"]
+                : (Brush)Application.Current.Resources["PanelAltBrush"];
+            SelectLassoBtn.Foreground = Brushes.White;
+        }
+        if (SelectRectBtn != null)
+        {
+            SelectRectBtn.Background = !_selectionLasso
+                ? (Brush)Application.Current.Resources["AccentBrush"]
+                : (Brush)Application.Current.Resources["PanelAltBrush"];
+            SelectRectBtn.Foreground = Brushes.White;
+        }
     }
 
     private void ClosePopovers_Click(object sender, RoutedEventArgs e) =>
@@ -974,6 +1342,7 @@ public partial class MainWindow
         if (PenPop != null) PenPop.Visibility = Visibility.Collapsed;
         if (HighlighterPop != null) HighlighterPop.Visibility = Visibility.Collapsed;
         if (EraserPop != null) EraserPop.Visibility = Visibility.Collapsed;
+        if (SelectPop != null) SelectPop.Visibility = Visibility.Collapsed;
         if (ShapesPop != null) ShapesPop.Visibility = Visibility.Collapsed;
         if (RadialCanvas != null) RadialCanvas.Visibility = Visibility.Collapsed;
         if (PageColourPop != null) PageColourPop.Visibility = Visibility.Collapsed;
@@ -1009,8 +1378,8 @@ public partial class MainWindow
         }
         if (ShapeHintText != null)
             ShapeHintText.Text = _intelligentShapes
-                ? "Draw a rough circle, ellipse, rectangle, square, triangle, line or arrow freehand — it snaps perfect."
-                : "Drag on the page to draw the chosen shape. Shift constrains.";
+                ? "Draw a rough shape freehand — it snaps perfect. Click an existing shape to select and modify it here."
+                : "Drag empty area to draw. Click an existing shape to select it, then change colour/thickness here.";
     }
 
     /// <summary>Intelligent identification on/off (toggle row + first
@@ -1067,15 +1436,29 @@ public partial class MainWindow
         SyncColorUi();
     }
 
-    /// <summary>Applies a colour to the active ink (pen/shapes share
-    /// one, highlighter has its own). With <paramref name="editSlot"/>
-    /// the active tool's front slot is rewritten too, so the toolbar
-    /// dot and both popover grids change with it (persisted).</summary>
+    /// <summary>Applies a colour to the active ink. A pick
+    /// (<paramref name="editSlot"/> true from wheel/hex/recent/
+    /// eyedropper) is CUSTOM and never touches the main five —
+    /// unless a slot was explicitly armed with its pencil badge,
+    /// in which case exactly that slot is rewritten.</summary>
     private void ApplyInkColor(string hex, bool pushRecent, bool editSlot)
     {
         string? parsed = ColorMath.ParseHex(hex);
         if (parsed == null) return;
-        if (editSlot) _palette[SelectedSlot] = parsed;
+        if (editSlot)
+        {
+            if (InkPalette.ApplyPick(_palette, _editingSlot, parsed))
+            {
+                SelectedSlot = _editingSlot!.Value;
+                ActiveCustom = false;
+            }
+            else
+            {
+                ActiveCustom = true;
+                if (_tool == ToolKind.Highlighter) _customHighlighterColor = parsed;
+                else _customColor = parsed;
+            }
+        }
         if (_tool == ToolKind.Highlighter)
         {
             _highlighterColor = parsed;
@@ -1149,7 +1532,7 @@ public partial class MainWindow
                         Stroke = new SolidColorBrush(Color.FromArgb(90, 255, 255, 255)),
                         StrokeThickness = 1
                     },
-                    ToolTip = "Recent colour " + color + " (edits the selected front slot)"
+                    ToolTip = "Recent colour " + color + " (custom colour)"
                 };
                 string captured = color;
                 button.Click += (_, _) =>
@@ -1241,6 +1624,9 @@ public partial class MainWindow
     {
         if (AboutVersionText != null)
             AboutVersionText.Text = $"Version {UpdateService.CurrentVersion}";
+        // Live tier read: verifies the GPU is actually in use.
+        if (AboutGraphicsText != null)
+            AboutGraphicsText.Text = Services.GraphicsInfo.Label;
         if (AboutOverlay != null) AboutOverlay.Visibility = Visibility.Visible;
     }
 
@@ -1281,8 +1667,8 @@ public partial class MainWindow
             ("IconHighlighter", "Highlighter", () => SelectTool(ToolKind.Highlighter)),
             ("IconEraser", "Eraser", () => SelectTool(ToolKind.Eraser)),
             ("IconPointer", "Pointer (swipe slides)", () => SelectTool(ToolKind.Pointer)),
-            ("IconSelect", "Select / move ink", () => SelectTool(ToolKind.Select)),
-            ("IconLasso", "Lasso select", () => SelectTool(ToolKind.Lasso)),
+            ("IconLasso", "Select (lasso / rectangle)", () =>
+                SelectTool(_selectionLasso ? ToolKind.Lasso : ToolKind.Select)),
             ("IconShapes", "Shapes", () => { SelectTool(ToolKind.Shapes); if (ShapesPop != null) ShapesPop.Visibility = Visibility.Visible; }),
             ("IconUndo", "Undo", () => Undo_Click(this, new RoutedEventArgs())),
             ("IconNext", "Next page", () => GoToPage(_page + 1, 1)),

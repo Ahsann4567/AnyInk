@@ -9,7 +9,7 @@ namespace AhsAnnotate.Models;
 public static class TabLogic
 {
     /// <summary>Identity key for a tab: the full source path,
-    /// case-insensitive (Windows paths). Project (.ahsa) tabs key on
+    /// case-insensitive (Windows paths). Project (.ink) tabs key on
     /// the project path, library tabs on the document path, so the
     /// same PDF opened directly and via a project are two tabs with
     /// independent ink — deliberately.</summary>

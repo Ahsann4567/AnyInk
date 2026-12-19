@@ -54,7 +54,12 @@ public static class PalmLogic
     {
         if (contactCount >= PalmContactCount) return true;
         if (contactCount >= RubContactCount && IsInkTool(tool)) return true;
-        return contactCount >= 1 && maxContactSize >= LargeContactSize;
+        // One contact with an ink tool is ALWAYS a writing finger,
+        // however large the board reports it (v0.5.4: a big fingertip
+        // contact was classified palm, so finger writing dropped
+        // mid-stroke). Single-contact palm only for non-ink tools.
+        return contactCount >= 1 && !IsInkTool(tool)
+               && maxContactSize >= LargeContactSize;
     }
 
     /// <summary>Back-compat immediate check (3+ contacts / large contact,
@@ -170,7 +175,8 @@ public sealed class PalmGestureMachine
         _lastCx = centroidX; _lastCy = centroidY; _hasCentroid = true;
 
         bool immediate = contactCount >= PalmLogic.PalmContactCount
-                         || maxContactSize >= PalmLogic.HugeContactSize;
+                         || (contactCount >= 2
+                             && maxContactSize >= PalmLogic.HugeContactSize);
         if (immediate || _travel >= PalmLogic.RubTravelDip)
             Phase = PalmPhase.Erasing;
         return Phase;

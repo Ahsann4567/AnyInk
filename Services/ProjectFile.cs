@@ -6,7 +6,7 @@ using AhsAnnotate.Models;
 
 namespace AhsAnnotate.Services;
 
-/// <summary>Manifest inside a .anyink project file (manifest.json).</summary>
+/// <summary>Manifest inside a .ink project file (manifest.json).</summary>
 public sealed class ProjectManifest
 {
     public string Format { get; set; } = ProjectFile.FormatName;
@@ -47,7 +47,7 @@ public sealed class ProjectData
 }
 
 /// <summary>
-/// Raw/editable project file (.anyink): a zip holding the embedded
+/// Raw/editable project file (.ink): a zip holding the embedded
 /// source document, the full annotation model (page sequence + ink
 /// as JSON, same shape as the autosave), added page images and a
 /// manifest. Opening it on another PC restores the document with
@@ -64,9 +64,14 @@ public sealed class ProjectData
 /// </summary>
 public static class ProjectFile
 {
-    public const string Extension = ".anyink";
-    /// <summary>Pre-rename project extension; still opens.</summary>
-    public const string LegacyExtension = ".ahsa";
+    /// <summary>Project extension: short .ink, matching AnyInk.</summary>
+    public const string Extension = ".ink";
+    /// <summary>Previous project extension; still opens.</summary>
+    public const string LegacyExtension = ".AhsAn";
+    /// <summary>Earlier project extension; still opens.</summary>
+    public const string OlderLegacyExtension = ".anyink";
+    /// <summary>Original pre-rename project extension; still opens.</summary>
+    public const string OldestLegacyExtension = ".ahsa";
     public const string FormatName = "AnyInk.Project";
     /// <summary>Manifest format written before the rename; loads.</summary>
     public const string LegacyFormatName = "AhsAnnotate.Project";
@@ -84,7 +89,9 @@ public static class ProjectFile
         if (string.IsNullOrWhiteSpace(path)) return false;
         string ext = Path.GetExtension(path);
         return string.Equals(ext, Extension, StringComparison.OrdinalIgnoreCase) ||
-               string.Equals(ext, LegacyExtension, StringComparison.OrdinalIgnoreCase);
+               string.Equals(ext, LegacyExtension, StringComparison.OrdinalIgnoreCase) ||
+               string.Equals(ext, OlderLegacyExtension, StringComparison.OrdinalIgnoreCase) ||
+               string.Equals(ext, OldestLegacyExtension, StringComparison.OrdinalIgnoreCase);
     }
 
     private static string DocumentEntry(ProjectManifest manifest) =>
@@ -198,7 +205,7 @@ public static class ProjectFile
 
         var manifestBytes = ReadEntry(zip, ManifestEntry)
             ?? throw new InvalidDataException(
-                "This is not an AnyInk project file (.anyink).");
+                "This is not an AnyInk project file (.ink).");
         ProjectManifest manifest;
         try
         {
@@ -216,7 +223,7 @@ public static class ProjectFile
             !string.Equals(manifest.Format, LegacyFormatName,
                            StringComparison.Ordinal))
             throw new InvalidDataException(
-                "This is not an AnyInk project file (.anyink).");
+                "This is not an AnyInk project file (.ink).");
         if (manifest.Version > CurrentVersion)
             throw new InvalidDataException(
                 $"This project was saved by a newer AnyInk " +

@@ -173,7 +173,7 @@ both sides. AnyInk breaks that limitation:
   `Esc` exit/close, `Ctrl+O` open, `Ctrl+W` close tab/file (file
   stays in the library), `Ctrl+Tab` switch tab, `Ctrl+S` save
   project, `Ctrl+Shift+S` save project as.
-- **Editable project file (.anyink)**: **Project** button (top bar) or
+- **Editable project file (.ink)**: **Project** button (top bar) or
   `Ctrl+S` saves the document *and* its annotations together — embedded
   PDF/image, page sequence, ink and page images in one file. Open it
   on another PC (Open dialog, drag-and-drop, double-click after
@@ -182,7 +182,7 @@ both sides. AnyInk breaks that limitation:
   still autosaved and recovered on reopen.
 - **Desktop shortcut + Open with**: first run offers a Desktop shortcut;
   the top-bar **Shortcut** button creates/repairs it anytime and adds
-  AnyInk to the PDF and .anyink right-click "Open with" menus
+  AnyInk to the PDF and .ink right-click "Open with" menus
   (per-user only, your default PDF app is untouched).
 - **Close file** (← Close button or `Ctrl+W`): autosaves and returns to
   the start screen without quitting; the file stays in the library.
@@ -223,7 +223,7 @@ both sides. AnyInk breaks that limitation:
 
 **AnyInk** — any ink, on any page: pen, brush, highlighter, shapes and
 geometry over your PDFs, slides and screen. (Earlier releases were called
-AhsAnnotate; old .ahsa project files still open.)
+AhsAnnotate; old .AhsAn/.anyink/.ahsa project files still open.)
 
 Created by **AhsAn (Ahsanul Haque)**.
 

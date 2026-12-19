@@ -221,7 +221,7 @@ public static class AnnotationStore
     /// <summary>True when an autosave file exists for this source at
     /// all — even an empty one (teacher deleted every stroke). Used
     /// for project files: an existing autosave is newer than the
-    /// annotations embedded in the .ahsa and wins on reopen.</summary>
+    /// annotations embedded in the .ink and wins on reopen.</summary>
     public static bool HasAutosaveFile(string sourcePath)
     {
         try
@@ -242,7 +242,15 @@ public static class AnnotationStore
                 if (!File.Exists(candidate)) continue;
                 // Our serializer writes ..."Strokes":[{...}] for non-empty
                 // ink and "Pages":[{...}] only for a modified sequence.
-                string text = File.ReadAllText(candidate);
+                // Head only: badge check must not read whole ink JSON
+                // for every library entry (audit M3).
+                string text;
+                using (var fs = File.OpenRead(candidate))
+                {
+                    var buf = new byte[Math.Min(65536, fs.Length)];
+                    int read = fs.Read(buf, 0, buf.Length);
+                    text = System.Text.Encoding.UTF8.GetString(buf, 0, read);
+                }
                 if (text.Contains("\"Strokes\":[{", StringComparison.Ordinal) ||
                     text.Contains("\"Pages\":[{", StringComparison.Ordinal))
                     return true;
@@ -293,10 +301,12 @@ public static class AnnotationStore
             string file = PathFor(annotationsDir, sourcePath);
             string tmp = file + ".tmp";
             File.WriteAllText(tmp, JsonSerializer.Serialize(doc, JsonOptions));
-            // Keep the previous good copy as .bak before replacing it.
+            // Atomic replace keeping previous good copy as .bak
+            // (no whole-file copy: audit write amplification).
             if (File.Exists(file))
-                File.Copy(file, file + ".bak", overwrite: true);
-            File.Move(tmp, file, overwrite: true);
+                File.Replace(tmp, file, file + ".bak");
+            else
+                File.Move(tmp, file);
         }
         catch
         {

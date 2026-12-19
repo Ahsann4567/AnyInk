@@ -288,11 +288,58 @@ public partial class MainWindow
         catch (Exception ex) { ErrorLog.Append(ex, "EmergencySave:session"); }
     }
 
-    private void SaveCurrentSync()
+    // Background autosave (audit H3): serialize+write off the UI
+    // thread, single-flight, coalescing to the latest snapshot.
+    private readonly object _autosaveLock = new();
+    private Task? _autosaveTask;
+    private (string Path, List<Models.Stroke> Strokes,
+             List<Models.PageEntry> Pages, int Count)? _autosavePending;
+
+    private void SaveCurrentBackground()
     {
         if (_doc == null || string.IsNullOrEmpty(_doc.SourcePath)) return;
-        AnnotationStore.Save(_doc.SourcePath, _strokes ?? new List<Models.Stroke>(),
-            _pages, _doc.PageCount);
+        var snapshot = (_doc.SourcePath,
+            (_strokes ?? new List<Models.Stroke>()).Select(s => s.Clone()).ToList(),
+            _pages.Select(p => p.Clone()).ToList(), _doc.PageCount);
+        if (_activeEntry != null)
+        {
+            _activeEntry.Page = _page;
+            _activeEntry.HasAnnotations = snapshot.Item2.Count > 0 ||
+                Models.PageSequence.IsModified(_pages, _doc.PageCount);
+        }
+        lock (_autosaveLock)
+        {
+            _autosavePending = snapshot;
+            _autosaveTask ??= Task.Run(DrainAutosave);
+        }
+    }
+
+    private void DrainAutosave()
+    {
+        while (true)
+        {
+            (string, List<Models.Stroke>, List<Models.PageEntry>, int) job;
+            lock (_autosaveLock)
+            {
+                if (_autosavePending == null) { _autosaveTask = null; return; }
+                job = _autosavePending.Value;
+                _autosavePending = null;
+            }
+            AnnotationStore.Save(job.Item1, job.Item2, job.Item3, job.Item4);
+        }
+    }
+
+    private void SaveCurrentSync()
+    {
+        // Flush: wait for any background save, then write the latest
+        // state synchronously (switch/close/emergency correctness).
+        Task? pending;
+        lock (_autosaveLock) { pending = _autosaveTask; _autosavePending = null; }
+        try { pending?.Wait(5000); } catch { }
+        if (_doc == null || string.IsNullOrEmpty(_doc.SourcePath)) return;
+        AnnotationStore.Save(_doc.SourcePath,
+            (_strokes ?? new List<Models.Stroke>()).Select(s => s.Clone()).ToList(),
+            _pages.Select(p => p.Clone()).ToList(), _doc.PageCount);
         if (_activeEntry != null)
         {
             _activeEntry.Page = _page;
@@ -308,7 +355,7 @@ public partial class MainWindow
         var pathList = (paths ?? Enumerable.Empty<string>())
             .Where(p => !string.IsNullOrWhiteSpace(p)).ToList();
         if (pathList.Count == 0) return;
-        // .ahsa projects open as tabs directly (never library entries:
+        // .ink projects open as tabs directly (never library entries:
         // the embedded document + editable ink live in the project).
         var projectPaths = pathList
             .Where(p => ProjectFile.IsProjectPath(p) && File.Exists(p))
@@ -441,14 +488,14 @@ public partial class MainWindow
             _thumbCts?.Cancel();
             _thumbsLoaded = false;
 
-            FileChip.Text = doc.DisplayName;
             Title = doc.DisplayName + " — AnyInk";
             StartScreen.Visibility = Visibility.Collapsed;
             CloseFileBtn.Visibility = Visibility.Visible;
             ExportPdfBtn.IsEnabled = true;
+            if (ExportPdfMenuBtn != null) ExportPdfMenuBtn.IsEnabled = true;
             ExportPngBtn.IsEnabled = true;
-            if (AddPageBtn != null) AddPageBtn.IsEnabled = true;
-            if (DeletePageBtn != null) DeletePageBtn.IsEnabled = true;
+            
+            
             if (AddPageToolbarBtn != null) AddPageToolbarBtn.IsEnabled = true;
             ThumbsPanel.Visibility = Visibility.Collapsed;
             ClosePopovers();
@@ -674,12 +721,12 @@ public partial class MainWindow
         RestoreBanner.Visibility = Visibility.Collapsed;
         ThumbsPanel.Visibility = Visibility.Collapsed;
         ClosePopovers();
-        FileChip.Text = "No file open";
         Title = "AnyInk";
         ExportPdfBtn.IsEnabled = false;
+        if (ExportPdfMenuBtn != null) ExportPdfMenuBtn.IsEnabled = false;
         ExportPngBtn.IsEnabled = false;
-        if (AddPageBtn != null) AddPageBtn.IsEnabled = false;
-        if (DeletePageBtn != null) DeletePageBtn.IsEnabled = false;
+        
+        
         if (AddPageToolbarBtn != null) AddPageToolbarBtn.IsEnabled = false;
         // No document: just clear stale thumbnails, never rebuild them.
         _thumbs.Clear();
@@ -803,7 +850,6 @@ public partial class MainWindow
                     if (ex.Message == "no annotations") skipped++;
                     else failures.Add($"{entry.Name}: {ex.Message}");
                 }
-                if (i % 50 == 49) GC.Collect(); // keep memory flat over 500+ files
             }
             BatchBar.Value = 100;
         }

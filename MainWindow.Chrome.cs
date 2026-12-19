@@ -37,13 +37,41 @@ public partial class MainWindow
     private bool _clockEnabled = true;
     private DispatcherTimer? _clockTimer;
 
+    // Toolbar BitmapCache (v0.6.9): the outer Toolbar border is a
+    // transparent padded cache host around ToolbarGlass, so the
+    // glass gradient + BlurRadius-30 drop shadow raster once and
+    // composite as a bitmap over the moving page instead of
+    // re-rastering every pan/erase frame. WPF invalidates the cache
+    // when subtree content changes (adaptive glass colour, button
+    // states), so nothing goes stale. RenderAtScale follows UiScale
+    // (ApplyResponsive) to stay crisp under the LayoutTransform.
+    private System.Windows.Media.BitmapCache? _toolbarCache;
+
+    private void InitToolbarCache()
+    {
+        if (Toolbar == null) return;
+        _toolbarCache = new System.Windows.Media.BitmapCache
+        {
+            RenderAtScale = RenderPolicy.CacheRenderAtScale(_uiScale),
+            EnableClearType = false, // translucent glass: ClearType off
+            SnapsToDevicePixels = true,
+        };
+        Toolbar.CacheMode = _toolbarCache;
+        // Tier 0 software rendering: drop the shadow blur entirely
+        // (weak-PC auto-reduce, no feature loss).
+        if (ToolbarGlass != null &&
+            !RenderPolicy.ToolbarShadowEnabled(Services.GraphicsInfo.Tier))
+            ToolbarGlass.Effect = null;
+    }
+
     private void InitChrome()
     {
+        InitToolbarCache();
         _clockEnabled = ClockStore.Load();
         UpdateClockUi();
         _clockTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
         _clockTimer.Tick += (_, _) => UpdateClockText();
-        _clockTimer.Start();
+        if (_clockEnabled) _clockTimer.Start(); // idle: no wakeups when off
         UpdateClockText();
 
         if (ToolbarPill != null)
@@ -61,9 +89,16 @@ public partial class MainWindow
             // Refresh clock colour the moment a new page bitmap lands
             // or the view pans/zooms, not only on the 1s tick.
             Canvas.PageImageChanged += (_, _) =>
-                Dispatcher.BeginInvoke(UpdateClockColour,
-                    System.Windows.Threading.DispatcherPriority.Background);
-            Canvas.ViewChanged += (_, _) => UpdateClockColour();
+                Dispatcher.BeginInvoke(() =>
+                {
+                    UpdateClockColour();
+                    UpdateToolbarGlass();
+                }, System.Windows.Threading.DispatcherPriority.Background);
+            Canvas.ViewChanged += (_, _) =>
+            {
+                UpdateClockColour();
+                UpdateToolbarGlass();
+            };
         }
     }
 
@@ -172,12 +207,19 @@ public partial class MainWindow
 
     private void Clock_Click(object sender, RoutedEventArgs e) => ToggleClock();
 
+    /// <summary>File menu > Exit. Close() runs OnClosing, which
+    /// flushes autosave and the session journal first.</summary>
+    private void Exit_Click(object sender, RoutedEventArgs e) => Close();
+
     internal void ToggleClock()
     {
         _clockEnabled = !_clockEnabled;
         ClockStore.Save(_clockEnabled);
+        if (_clockEnabled) { _clockTimer?.Start(); _lastClockColourAt = DateTime.MinValue; }
+        else _clockTimer?.Stop();
         UpdateClockUi();
         UpdateClockText();
+        UpdateClockColour();
     }
 
     private void UpdateClockUi()
@@ -193,11 +235,13 @@ public partial class MainWindow
                 : "Clock is OFF — click to show the time top-right (also in fullscreen).";
     }
 
+    private string _lastClockText = "";
+    private DateTime _lastClockColourAt = DateTime.MinValue;
     private void UpdateClockText()
     {
-        if (_closing || ClockText == null) return;
-        ClockText.Text = ChromeLogic.FormatClock(DateTime.Now);
-        UpdateClockColour();
+        if (_closing || ClockText == null || !_clockEnabled) return;
+        string text = ChromeLogic.FormatClock(DateTime.Now);
+        if (text != _lastClockText) { _lastClockText = text; ClockText.Text = text; }
     }
 
     /// <summary>
@@ -219,6 +263,11 @@ public partial class MainWindow
     private void UpdateClockColour()
     {
         if (ClockText == null || !_clockEnabled || _closing) return;
+        // Pan/zoom fires ViewChanged per move; sampling allocates a
+        // pixel buffer each call. 120 ms throttle is invisible.
+        var now = DateTime.UtcNow;
+        if ((now - _lastClockColourAt).TotalMilliseconds < 120) return;
+        _lastClockColourAt = now;
         try
         {
             if (ClockText.ActualWidth <= 0 || Canvas == null)
@@ -278,6 +327,96 @@ public partial class MainWindow
         ClockText.TextColor = System.Windows.Media.Color.FromRgb(r, g, b);
         ClockText.Shadow = shadow;
     }
+
+    // ----- Adaptive glass toolbar -----
+    // Glass contrast follows the slide behind the toolbar: deep
+    // navy glass on light slides, pale steel glass on dark slides,
+    // white icons readable on both, glass vibe kept. Sampled like
+    // the clock, throttled, and only re-applied when the sampled
+    // luminance bucket actually changes (no per-pan allocations).
+    private DateTime _lastGlassAt = DateTime.MinValue;
+    private int _glassBucket = -1;
+
+    private void UpdateToolbarGlass()
+    {
+        if (ToolbarGlass == null || Canvas == null || _closing) return;
+        var now = DateTime.UtcNow;
+        if ((now - _lastGlassAt).TotalMilliseconds < 150) return;
+        _lastGlassAt = now;
+        try
+        {
+            (byte R, byte G, byte B) bg;
+            var bitmap = Canvas.PageImage;
+            if (bitmap == null || ToolbarGlass.ActualWidth <= 0)
+            {
+                var fill = CurrentEntry?.FillColor;
+                if (fill != null)
+                {
+                    var (_, fr, fg, fb) = ColorMath.SplitHex(fill);
+                    bg = (fr, fg, fb);
+                }
+                else bg = (11, 18, 32); // dark stage, no document
+            }
+            else
+            {
+                var bounds = ToolbarGlass.TransformToVisual(Canvas)
+                    .TransformBounds(new Rect(0, 0,
+                        ToolbarGlass.ActualWidth, ToolbarGlass.ActualHeight));
+                var region = ChromeLogic.ClockSampleRegion(
+                    bounds.Left, bounds.Top, bounds.Width, bounds.Height,
+                    Canvas.ViewOffset.X, Canvas.ViewOffset.Y, Canvas.ViewScale,
+                    Canvas.PageSizePt.Width, Canvas.PageSizePt.Height,
+                    bitmap.PixelWidth, bitmap.PixelHeight);
+                if (region == null) return;
+                var (cx, cy, cw, ch) = region.Value;
+                var bgra = bitmap.Format ==
+                        System.Windows.Media.PixelFormats.Bgra32
+                    ? bitmap
+                    : new System.Windows.Media.Imaging.FormatConvertedBitmap(
+                        bitmap, System.Windows.Media.PixelFormats.Bgra32,
+                        null, 0);
+                int stride = cw * 4;
+                var pixels = new byte[stride * ch];
+                bgra.CopyPixels(new Int32Rect(cx, cy, cw, ch),
+                    pixels, stride, 0);
+                var avg = ColorMath.AverageRegion(
+                    pixels, cw, ch, stride, 0, 0, cw, ch);
+                if (avg == null) return;
+                bg = avg.Value;
+            }
+            int bucket = (int)Math.Round(
+                ColorMath.Luminance(bg.R, bg.G, bg.B) * 20);
+            if (bucket == _glassBucket) return;
+            _glassBucket = bucket;
+            var (top, mid, bottom, border) =
+                ColorMath.GlassStopsFor(bg.R, bg.G, bg.B);
+            var gradient = new System.Windows.Media.LinearGradientBrush
+            {
+                StartPoint = new Point(0, 0),
+                EndPoint = new Point(0, 1),
+            };
+            gradient.GradientStops.Add(new System.Windows.Media.GradientStop(
+                ParseHexColor(top), 0));
+            gradient.GradientStops.Add(new System.Windows.Media.GradientStop(
+                ParseHexColor(mid), 0.45));
+            gradient.GradientStops.Add(new System.Windows.Media.GradientStop(
+                ParseHexColor(bottom), 1));
+            gradient.Freeze();
+            // Setting Background/BorderBrush on the glass invalidates
+            // the outer border's BitmapCache, so the adaptive colour
+            // still shows (one re-raster per luminance-bucket change,
+            // throttled above — not per frame).
+            ToolbarGlass.Background = gradient;
+            var borderBrush = new System.Windows.Media.SolidColorBrush(
+                ParseHexColor(border));
+            borderBrush.Freeze();
+            ToolbarGlass.BorderBrush = borderBrush;
+        }
+        catch (Exception ex)
+        {
+            Services.ErrorLog.Append(ex, "UpdateToolbarGlass");
+        }
+    }
 }
 
 public partial class MainWindow
@@ -295,11 +434,17 @@ public partial class MainWindow
         {
             _lastMouseMoveAt = DateTime.UtcNow;
             UpdateCursorVisibility();
+            if (_fullscreen && _cursorTimer?.IsEnabled == false)
+                _cursorTimer.Start();
         };
         _cursorTimer = new DispatcherTimer
         { Interval = TimeSpan.FromMilliseconds(400) };
-        _cursorTimer.Tick += (_, _) => UpdateCursorVisibility();
-        _cursorTimer.Start();
+        _cursorTimer.Tick += (_, _) =>
+        {
+            UpdateCursorVisibility();
+            // Idle poll only matters for fullscreen auto-hide.
+            if (!_fullscreen) _cursorTimer?.Stop();
+        };
         UpdateCursorVisibility();
     }
 
@@ -315,7 +460,7 @@ public partial class MainWindow
         }
         Canvas.Cursor = Canvas.EyedropperArmed ? Cursors.Cross
             : _tool == ToolKind.Pointer ? Cursors.Hand
-            : _tool == ToolKind.Lasso ? Cursors.Cross
+            : _tool is ToolKind.Lasso or ToolKind.Stamp ? Cursors.Cross
             : Cursors.Arrow;
     }
 }

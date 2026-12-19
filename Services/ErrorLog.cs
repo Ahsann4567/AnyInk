@@ -35,6 +35,36 @@ public static class ErrorLog
         return nl >= 0 && nl + 1 < text.Length ? text[(nl + 1)..] : text[start..];
     }
 
+    /// <summary>Pure formatting for an informational entry (startup
+    /// diagnostics such as the render tier), same shape as Format.</summary>
+    public static string FormatInfo(string message, string? context,
+                                    DateTimeOffset when, string version)
+    {
+        var sb = new StringBuilder();
+        sb.AppendLine("-----");
+        sb.AppendLine($"{when:yyyy-MM-dd HH:mm:ss zzz}  AnyInk v{version}" +
+                      (string.IsNullOrEmpty(context) ? "" : $"  [{context}]"));
+        sb.AppendLine(message);
+        return sb.ToString();
+    }
+
+    public static void AppendInfo(string message, string? context = null)
+    {
+        try
+        {
+            Directory.CreateDirectory(AnnotationStore.AppDataDir);
+            string entry = FormatInfo(message, context, DateTimeOffset.Now,
+                                      UpdateService.CurrentVersion.ToString());
+            if (File.Exists(LogPath) && new FileInfo(LogPath).Length > MaxBytes)
+            {
+                string kept = TrimToTail(File.ReadAllText(LogPath), (int)(MaxBytes / 2));
+                File.WriteAllText(LogPath, kept);
+            }
+            File.AppendAllText(LogPath, entry);
+        }
+        catch { /* logging must never crash the app */ }
+    }
+
     public static void Append(Exception? ex, string? context = null)
     {
         try
