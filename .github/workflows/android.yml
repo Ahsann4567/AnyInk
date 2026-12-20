@@ -99,7 +99,7 @@ jobs:
           # architectures are included (universal APK if several are listed).
           dotnet publish "${{ steps.project.outputs.project }}" \
             -c Release \
-            -f net9.0-android34.0 \
+            -f net9.0-android \
             -p:AndroidPackageFormat=apk \
             -p:EmbedAssembliesIntoApk=true
 
