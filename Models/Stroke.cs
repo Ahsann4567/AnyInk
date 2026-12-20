@@ -81,8 +81,9 @@ public enum ShapeKind
     Stamp
 }
 
-/// <summary>Note-style pen types. They scale the chosen thickness;
-/// every pen type lays 100% opaque ink.</summary>
+/// <summary>Note-style pen types. FIXED decision (v0.7.4): every
+/// brush/pen uses the SAME chosen thickness, no per-type scaling;
+/// types differ only in pressure feel. 100% opaque ink.</summary>
 public enum PenType
 {
     Fountain,
@@ -98,10 +99,8 @@ public static class PenTypeInfo
         // No opacity dimension: semi-transparent pen ink showed
         // through itself wherever strokes overlapped. Only the
         // highlighter (separate tool) is translucent.
-        PenType.Brush => (1.9, true),
-        PenType.Pencil => (0.65, true),
-        PenType.Marker => (2.6, false),
-        _ => (1.0, true) // Fountain
+        PenType.Marker => (1.0, false),
+        _ => (1.0, true) // Fountain / Brush / Pencil: same thickness
     };
 }
 

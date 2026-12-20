@@ -98,35 +98,31 @@ Eq(InkPalette.ClampHighlighterThickness(99),
    InkPalette.HighlighterThicknessMax, "highlighter max");
 Check(InkPalette.HighlighterThicknessDefault == 20,
       "highlighter default = shifted small preset");
-// v0.7.1 pen presets/default restored to pre-v0.6.0 options
-// (shifted-up values too thick on the smartboard); highlighter
-// keeps its shifted-up presets, pen slider range unchanged.
+// v0.7.4 FIXED presets 1.5/2.0/2.5, same default every pen.
 Check(InkPalette.PenThicknessPresets.SequenceEqual(
-        new[] { 2.0, 4.5, 9.0 }), "pen presets restored");
-Check(InkPalette.PenThicknessDefault == 3.0,
-      "pen default restored to previous 3.0");
+        new[] { 1.5, 2.0, 2.5 }), "pen presets fixed 1.5/2.0/2.5");
+Check(InkPalette.PenThicknessDefault == 2.0,
+      "pen default 2.0 for every brush/pen");
+Check(Enum.GetValues<PenType>().All(t =>
+        PenTypeInfo.Of(t).WidthFactor == 1.0),
+      "no pen-type thickness multiplier");
 Check(InkPalette.HighlighterThicknessPresets.SequenceEqual(
         new[] { 20.0, 36.0, 54.0 }), "highlighter presets unchanged");
-Check(InkPalette.MatchingPresetIndex(InkPalette.PenThicknessPresets, 2.0) == 0,
-      "restored small circle");
-Check(InkPalette.MatchingPresetIndex(InkPalette.PenThicknessPresets, 4.5) == 1,
-      "restored medium circle");
-Check(InkPalette.MatchingPresetIndex(InkPalette.PenThicknessPresets, 9.0) == 2,
-      "restored large circle");
-Check(InkPalette.MatchingPresetIndex(InkPalette.PenThicknessPresets, 3.0) == -1,
-      "default slider value lights no circle");
+Check(InkPalette.MatchingPresetIndex(InkPalette.PenThicknessPresets, 1.5) == 0,
+      "small circle 1.5");
+Check(InkPalette.MatchingPresetIndex(InkPalette.PenThicknessPresets, 2.0) == 1,
+      "medium circle 2.0 = default");
+Check(InkPalette.MatchingPresetIndex(InkPalette.PenThicknessPresets, 2.5) == 2,
+      "large circle 2.5");
 // One-time migration: saved shifted-up default 4.5 resets once,
 // deliberate values and already-migrated 4.5 stay.
 Check(new InkSettings { PenThickness = 4.5 }
-        .ApplyPenDefaultRestore().PenThickness == 3.0,
-      "saved 4.5 default migrated to restored default");
-Check(new InkSettings { PenThickness = 9.0 }
+        .ApplyPenDefaultRestore().PenThickness == 2.0,
+      "pre-v0.7.4 thickness resets once to fixed 2.0");
+Check(new InkSettings { PenThickness = 9.0,
+        FixedThicknessPresets = true }
         .ApplyPenDefaultRestore().PenThickness == 9.0,
-      "deliberate saved thickness kept by migration");
-Check(new InkSettings { PenThickness = 4.5,
-        PenThicknessDefaultRestored = true }
-        .ApplyPenDefaultRestore().PenThickness == 4.5,
-      "deliberate 4.5 after migration never reset");
+      "slider choice after fixed-preset migration kept");
 Check(InkPalette.MatchingPresetIndex(
         InkPalette.HighlighterThicknessPresets, 36.0) == 1,
       "highlighter preset match");
@@ -422,29 +418,39 @@ Check(InkPalette.PreviewDotDiameter(0.8) >= 3 &&
           FingerAction.TrackOnly,
           "resting palm while stylus writes: no pan");
     Check(FingerLogic.Decide(ToolKind.Pen, 2, false, false) ==
-          FingerAction.TrackOnly, "two fingers belong to the duster");
+          FingerAction.TrackOnly, "two fingers inert, never ink");
     Check(FingerLogic.Decide(ToolKind.Pen, 1, false, true) ==
           FingerAction.TrackOnly, "no finger ink during slide swap");
     Check(FingerLogic.Decide(ToolKind.Lasso, 1, false, false) ==
           FingerAction.Edit, "lasso + finger edits");
 }
 
-// Palm rub after finger writing: landing does not erase, rubbing does,
-// lifting returns to pen; stylus writing suppresses throughout.
+// Palm erase (v0.7.12): second finger inert, third finger erases,
+// dropping below 3 ends it; stylus writing suppresses throughout.
 {
     var palm = new PalmGestureMachine();
     // One finger writing (not a candidate).
     Check(palm.Observe(ToolKind.Pen, 1, 36, false, 100, 100) ==
           PalmPhase.Idle, "finger writing is not a palm candidate");
-    // Second finger lands far away: centroid jumps, still no erase.
-    Check(palm.Observe(ToolKind.Pen, 2, 36, false, 160, 100) ==
-          PalmPhase.Candidate, "second finger landing does not erase");
-    // Rub: steady 2 contacts moving.
-    palm.Observe(ToolKind.Pen, 2, 36, false, 168, 100);
-    Check(palm.Observe(ToolKind.Pen, 2, 36, false, 180, 100) ==
-          PalmPhase.Erasing, "two-finger rub erases");
+    // Second finger lands: inert, never erases (v0.7.12 mistouch).
+    Check(palm.ObserveContacts(ToolKind.Pen,
+              new List<(int, double, double, double)>{(1,100,100,36),(2,220,100,36)}, false) ==
+          PalmPhase.Candidate, "v0.7.15: second finger landing candidate, no erase");
+    palm.ObserveContacts(ToolKind.Pen,
+        new List<(int, double, double, double)>{(1,115,100,36),(2,235,100,36)}, false);
+    Check(palm.ObserveContacts(ToolKind.Pen,
+              new List<(int, double, double, double)>{(1,130,100,36),(2,250,100,36)}, false) ==
+          PalmPhase.Erasing, "v0.7.15: two-finger rub erases");
+    // Third finger: hand erase at once.
+    Check(palm.ObserveContacts(ToolKind.Pen,
+              new List<(int, double, double, double)>{(1,130,100,36),(2,250,100,36),(3,190,180,36)}, false) ==
+          PalmPhase.Erasing, "v0.7.12: third finger erases immediately");
+    Check(palm.Observe(ToolKind.Pen, 2, 36, false, 190, 100) ==
+          PalmPhase.Erasing, "v0.7.15: dropping to two keeps rub erase");
+    Check(palm.Observe(ToolKind.Pen, 3, 36, false, 190, 100) ==
+          PalmPhase.Erasing, "v0.7.12: hand again erases again");
     Check(palm.Observe(ToolKind.Pen, 1, 36, false, 190, 100) ==
-          PalmPhase.Erasing, "rub continues to one finger");
+          PalmPhase.Idle, "v0.7.12: one finger never erases");
     Check(palm.Lift() == ToolKind.Pen && !palm.IsErasing,
           "lift returns to pen");
     // Resting hand while stylus writes never erases.
@@ -452,7 +458,7 @@ Check(InkPalette.PreviewDotDiameter(0.8) >= 3 &&
     Check(palm2.Observe(ToolKind.Pen, 3, 80, true, 100, 100) ==
           PalmPhase.Idle, "palm suppressed while stylus writes");
     Check(palm2.Observe(ToolKind.Pen, 3, 80, false, 100, 100) ==
-          PalmPhase.Erasing, "whole hand erases once stylus lifts");
+          PalmPhase.Erasing, "whole hand erases at once once stylus lifts");
 }
 
 // Tabs: dedupe, close neighbour, titles.
@@ -706,8 +712,8 @@ Check(InkPalette.PenThicknessPresets.All(v =>
         v >= InkPalette.HighlighterThicknessMin &&
         v <= InkPalette.HighlighterThicknessMax),
       "circle presets inside slider range");
-Check(InkPalette.PenThicknessPresets[2] >= 3 * InkPalette.PenThicknessPresets[0],
-      "large circle visibly much thicker than small");
+Check(InkPalette.PenThicknessPresets[2] > InkPalette.PenThicknessPresets[0],
+      "large circle thicker than small (fixed 1.5/2.0/2.5)");
 Check(ChromeLogic.ShouldHideCursor(true, true, 0), "cursor hidden while writing");
 Check(!ChromeLogic.ShouldHideCursor(true, false, 1000),
       "cursor visible fullscreen not writing");
@@ -804,7 +810,8 @@ Check(!ChromeLogic.ShouldHideCursor(false, false, 60000),
     {
         arc += Math.Sqrt(Math.Pow(pts[i].X-pts[i-1].X,2)+Math.Pow(pts[i].Y-pts[i-1].Y,2));
         double taper = InkGeometry.TaperLength(6, InkProfile.Brush);
-        if (arc > taper && i < pts.Count - 12)
+        // Past the taper AND the half-width smoothing window.
+        if (arc > taper + 12 && i < pts.Count - 12)
         {
             double live = InkGeometry.HalfWidthAt(6, pts[i].P,
                 InkProfile.Brush, arc, double.MaxValue);
@@ -839,8 +846,274 @@ Check(!ChromeLogic.ShouldHideCursor(false, false, 60000),
     Check(palm3.Observe(ToolKind.Pen, 1, 90, false, 0, 0) == PalmPhase.Idle
           && palm3.Observe(ToolKind.Pen, 1, 90, false, 40, 0) == PalmPhase.Idle,
           "single finger move never becomes palm erase");
-    Check(PalmLogic.IsCandidate(2, 40, ToolKind.Pen),
-          "two-finger rub still duster candidate");
+    Check(PalmLogic.IsCandidate(2, 40, ToolKind.Pen)
+          && PalmLogic.IsCandidate(3, 40, ToolKind.Pen)
+          && !PalmLogic.IsCandidate(2, 40, ToolKind.Pointer),
+          "v0.7.15: two ink fingers candidate, pointer not");
+    // v0.7.5: ghost/second contact must not steal finger writing.
+    var ghost = new PalmGestureMachine();
+    Check(ghost.Observe(ToolKind.Pen, 2, 40, false, 0, 0)
+              == PalmPhase.Candidate,
+          "v0.7.15: any 2 contacts landing = candidate only");
+    var rub = new PalmGestureMachine();
+    rub.ObserveContacts(ToolKind.Pen, new List<(int, double, double, double)>{(1,0,0,40),(2,100,0,40)}, false);
+    rub.ObserveContacts(ToolKind.Pen, new List<(int, double, double, double)>{(1,15,0,40),(2,115,0,40)}, false);
+    Check(rub.ObserveContacts(ToolKind.Pen,
+              new List<(int, double, double, double)>{(1,30,0,40),(2,130,0,40)}, false)
+              == PalmPhase.Erasing,
+          "v0.7.15: deliberate 2-finger rub erases");
+    // One finger moves, second stationary (ghost/resting): no erase.
+    var oneMoves = new PalmGestureMachine();
+    oneMoves.ObserveContacts(ToolKind.Pen, new List<(int, double, double, double)>{(1,0,0,40),(2,100,0,40)}, false);
+    oneMoves.ObserveContacts(ToolKind.Pen, new List<(int, double, double, double)>{(1,40,0,40),(2,100,0,40)}, false);
+    Check(oneMoves.ObserveContacts(ToolKind.Pen,
+              new List<(int, double, double, double)>{(1,80,0,40),(2,100,0,40)}, false)
+              == PalmPhase.Candidate,
+          "v0.7.15: second contact stationary = no erase");
+    // Opposite directions: no erase.
+    var opposite = new PalmGestureMachine();
+    opposite.ObserveContacts(ToolKind.Pen, new List<(int, double, double, double)>{(1,100,0,40),(2,200,0,40)}, false);
+    opposite.ObserveContacts(ToolKind.Pen, new List<(int, double, double, double)>{(1,80,0,40),(2,220,0,40)}, false);
+    Check(opposite.ObserveContacts(ToolKind.Pen,
+              new List<(int, double, double, double)>{(1,60,0,40),(2,240,0,40)}, false)
+              == PalmPhase.Candidate,
+          "v0.7.15: opposite 2 contacts, no erase");
+    // Both move same direction but >260 DIP apart: no erase.
+    var far = new PalmGestureMachine();
+    far.ObserveContacts(ToolKind.Pen, new List<(int, double, double, double)>{(1,0,0,40),(2,400,0,40)}, false);
+    far.ObserveContacts(ToolKind.Pen, new List<(int, double, double, double)>{(1,20,0,40),(2,420,0,40)}, false);
+    Check(far.ObserveContacts(ToolKind.Pen,
+              new List<(int, double, double, double)>{(1,40,0,40),(2,440,0,40)}, false)
+              == PalmPhase.Candidate,
+          "v0.7.15: far-apart 2 contacts, no erase");
+    // Mirror ghost + stale palm.
+    Check(PalmLogic.IsMirrorGhost(200, 200, 1720, 880, 1920, 1080),
+          "centre-mirror ghost rejected");
+    Check(!PalmLogic.IsMirrorGhost(200, 200, 260, 240, 1920, 1080),
+          "nearby real finger is not a ghost");
+    var t0 = new DateTime(2026, 12, 20, 0, 0, 0, DateTimeKind.Utc);
+    Check(!PalmLogic.IsStale(t0, t0.AddSeconds(1))
+          && PalmLogic.IsStale(t0, t0.AddSeconds(3))
+          && !PalmLogic.IsStale(DateTime.MinValue, t0),
+          "stale palm timeout");
+    var hand = new PalmGestureMachine();
+    Check(hand.Observe(ToolKind.Pen, 3, 40, false, 0, 0)
+              == PalmPhase.Erasing,
+          "whole hand erases immediately on landing (v0.7.7)");
+    rub.Reset();
+    Check(rub.Phase == PalmPhase.Idle
+          && rub.Observe(ToolKind.Pen, 2, 40, false, 100, 0)
+              == PalmPhase.Candidate,
+          "v0.7.15: palm reset clears, landing candidate only");
+    // v0.7.6 touch brief: established-writer rejection, blob-split,
+    // stale pruning, two-contact rub gate (stricter v0.7.5 limits).
+    var tt = new DateTime(2026, 12, 20, 1, 0, 0, DateTimeKind.Utc);
+    // Established by time: second contact rejected, writer alone active.
+    var tr1 = new TouchContactTracker();
+    Check(!tr1.Down(1, 100, 100, 40, tt, writerId: 1),
+          "tracker: first finger active");
+    Check(tr1.Down(2, 500, 400, 60, tt.AddMilliseconds(300), writerId: 1)
+          && tr1.IsRejected(2) && tr1.ActiveCount == 1 && tr1.Count == 2,
+          "tracker: resting palm rejected while established finger writes");
+    // Established by travel before 250 ms.
+    var tr2 = new TouchContactTracker();
+    tr2.Down(1, 100, 100, 40, tt, writerId: 1);
+    tr2.Move(1, 130, 100, 40, tt.AddMilliseconds(80));
+    Check(tr2.IsEstablished(1, tt.AddMilliseconds(80))
+          && tr2.Down(2, 500, 400, 40, tt.AddMilliseconds(90), writerId: 1),
+          "tracker: travelled writer established, second rejected");
+    // Curve returning near start stays established (max travel).
+    tr2.Move(1, 104, 102, 40, tt.AddMilliseconds(120));
+    Check(tr2.IsEstablished(1, tt.AddMilliseconds(120)),
+          "tracker: max travel keeps writer established");
+    // Two fingers landing together: neither rejected, rub can form.
+    var tr3 = new TouchContactTracker();
+    tr3.Down(1, 100, 100, 40, tt, writerId: 1);
+    Check(!tr3.Down(2, 200, 100, 40, tt.AddMilliseconds(120), writerId: 1)
+          && tr3.ActiveCount == 2,
+          "tracker: two fingers landing together not rejected");
+    Check(!tr3.TwoContactRubQualified(),
+          "tracker: rub not qualified before travel");
+    tr3.Move(1, 120, 100, 40, tt.AddMilliseconds(200));
+    tr3.Move(2, 220, 100, 40, tt.AddMilliseconds(200));
+    Check(tr3.TwoContactRubQualified(),
+          "tracker: both travelled same direction qualifies");
+    // One moves, other stationary: never qualifies (ghost/resting).
+    var tr4 = new TouchContactTracker();
+    tr4.Down(1, 100, 100, 40, tt, writerId: 1);
+    tr4.Down(2, 200, 100, 40, tt.AddMilliseconds(50), writerId: 1);
+    tr4.Move(1, 160, 100, 40, tt.AddMilliseconds(200));
+    Check(!tr4.TwoContactRubQualified(),
+          "tracker: one moving + stationary never qualifies");
+    // Opposite directions / far apart: never qualifies.
+    var tr5 = new TouchContactTracker();
+    tr5.Down(1, 200, 100, 40, tt); tr5.Down(2, 300, 100, 40, tt);
+    tr5.Move(1, 170, 100, 40, tt.AddMilliseconds(100));
+    tr5.Move(2, 330, 100, 40, tt.AddMilliseconds(100));
+    Check(!tr5.TwoContactRubQualified(),
+          "tracker: opposite directions never qualify");
+    var tr6 = new TouchContactTracker();
+    tr6.Down(1, 100, 100, 40, tt); tr6.Down(2, 500, 100, 40, tt);
+    tr6.Move(1, 130, 100, 40, tt.AddMilliseconds(100));
+    tr6.Move(2, 530, 100, 40, tt.AddMilliseconds(100));
+    Check(!tr6.TwoContactRubQualified(),
+          "tracker: far-apart pair never qualifies (260 DIP limit)");
+    // Blob-split: second blob within 24 DIP rejected even
+    // unestablished; a real adjacent finger (~40 DIP) is not.
+    var tr7 = new TouchContactTracker();
+    tr7.Down(1, 100, 100, 40, tt, writerId: 1);
+    Check(tr7.Down(2, 114, 108, 40, tt.AddMilliseconds(30), writerId: 1)
+          && tr7.ActiveCount == 1,
+          "tracker: blob-split within 24 DIP rejected");
+    var tr7b = new TouchContactTracker();
+    tr7b.Down(1, 100, 100, 40, tt, writerId: 1);
+    Check(!tr7b.Down(2, 140, 100, 40, tt.AddMilliseconds(30), writerId: 1)
+          && tr7b.ActiveCount == 2,
+          "tracker: adjacent finger 40 DIP away not blob-rejected");
+    Check(!tr7.Down(3, 400, 300, 40, tt.AddMilliseconds(60), writerId: 1)
+          && tr7.ActiveCount == 3,
+          "tracker: third contact is a hand, all become active");
+    // Rejected palm + third contact: hand activates everything.
+    Check(tr1.Down(3, 600, 500, 40, tt.AddMilliseconds(400), writerId: 1) == false
+          && tr1.ActiveCount == 3 && !tr1.IsRejected(2),
+          "tracker: hand un-rejects resting palm");
+    // Stale pruning on new down, writer protected.
+    var tr8 = new TouchContactTracker();
+    tr8.Down(1, 100, 100, 40, tt, writerId: 1);
+    tr8.Down(2, 500, 400, 40, tt.AddMilliseconds(300), writerId: 1);
+    tr8.Move(1, 140, 100, 40, tt.AddMilliseconds(2000));
+    Check(tr8.PruneStale(tt.AddMilliseconds(2000), protectedId: 1) == 1
+          && tr8.Count == 1 && tr8.Contains(1),
+          "tracker: stale rejected contact pruned, writer kept");
+    var tr9 = new TouchContactTracker();
+    tr9.Down(9, 100, 100, 40, tt);
+    Check(!tr9.Down(10, 300, 100, 40, tt.AddMilliseconds(2000))
+          && tr9.Count == 1 && tr9.Contains(10),
+          "tracker: phantom contact pruned on next down");
+    Check(tr9.PruneStale(tt.AddMilliseconds(2100), protectedId: 10) == 0,
+          "tracker: fresh protected contact never pruned");
+    // MarkEstablished (promoted-stroke adoption) rejects at once.
+    var tr10 = new TouchContactTracker();
+    tr10.Down(1, 100, 100, 40, tt, writerId: 1);
+    tr10.MarkEstablished(1);
+    Check(tr10.Down(2, 500, 400, 40, tt.AddMilliseconds(10), writerId: 1),
+          "tracker: adopted stroke established immediately");
+    // Remove/clear/unknown move.
+    Check(!tr10.Move(99, 0, 0, 40, tt) && tr10.Remove(2)
+          && tr10.ActiveCount == 1,
+          "tracker: unknown move false, remove works");
+    tr10.Clear();
+    Check(tr10.Count == 0 && tr10.ActiveCount == 0,
+          "tracker: clear empties");
+    // Palm gate: unqualified pair cannot erase even with travel;
+    // qualified pair still erases; 3+ hand never gated.
+    var gated = new PalmGestureMachine();
+    var pair1 = new List<(int, double, double, double)>{(1,0,0,40),(2,100,0,40)};
+    var pair3 = new List<(int, double, double, double)>{(1,40,0,40),(2,140,0,40)};
+    Check(gated.ObserveContacts(ToolKind.Pen, pair1, false,
+              twoContactRubQualified: false) == PalmPhase.Candidate,
+          "v0.7.15: 2 contacts landing = candidate, no erase");
+    Check(gated.ObserveContacts(ToolKind.Pen, pair3, false,
+              twoContactRubQualified: true) == PalmPhase.Erasing,
+          "v0.7.15: both fingers rub together = erase");
+    var handGated = new PalmGestureMachine();
+    handGated.Observe(ToolKind.Pen, 3, 40, false, 0, 0,
+                      twoContactRubQualified: false);
+    Check(handGated.Observe(ToolKind.Pen, 3, 40, false, 2, 0,
+              twoContactRubQualified: false) == PalmPhase.Erasing,
+          "palm gate: whole hand never gated");
+}
+
+// v0.7.7 palm restore: board verdict was 2 fingers write and
+// 3 fingers write instead of erasing. Integration of tracker +
+// palm machine exactly as the canvases feed them (ALL contacts).
+{
+    var tt2 = new DateTime(2026, 12, 20, 2, 0, 0, DateTimeKind.Utc);
+    List<(int, double, double, double)> All(TouchContactTracker t) =>
+        t.AllContacts.Select(c => (c.Id, c.X, c.Y, c.Size)).ToList();
+
+    // Adjacent fingers landing together, small rub: erases.
+    var trA = new TouchContactTracker();
+    var palmA = new PalmGestureMachine();
+    trA.Down(1, 100, 100, 40, tt2, writerId: 1);
+    trA.Down(2, 142, 104, 40, tt2.AddMilliseconds(90), writerId: 1);
+    Check(!trA.StrongRubRequired
+          && palmA.ObserveContacts(ToolKind.Pen, All(trA), false,
+                 trA.TwoContactRubQualified(),
+                 trA.StrongRubRequired) == PalmPhase.Candidate,
+          "v0.7.15: adjacent 2 fingers landing = candidate");
+    trA.Move(1, 114, 102, 40, tt2.AddMilliseconds(220));
+    trA.Move(2, 156, 106, 40, tt2.AddMilliseconds(220));
+    Check(palmA.ObserveContacts(ToolKind.Pen, All(trA), false,
+              trA.TwoContactRubQualified(),
+              trA.StrongRubRequired) == PalmPhase.Candidate,
+          "v0.7.15: 14 DIP travel < 18 proof, no erase yet");
+
+    // Established writer + resting palm: rejected for writing,
+    // palm drift while writing never erases; a deliberate strong
+    // rub afterwards does.
+    var trB = new TouchContactTracker();
+    var palmB = new PalmGestureMachine();
+    trB.Down(1, 100, 100, 40, tt2, writerId: 1);
+    trB.Move(1, 130, 102, 40, tt2.AddMilliseconds(900));
+    Check(trB.Down(2, 140, 220, 70, tt2.AddMilliseconds(2000),
+                   writerId: 1)
+          && trB.IsRejected(2) && trB.StrongRubRequired,
+          "v0.7.7: resting palm rejected, strong rub required");
+    palmB.ObserveContacts(ToolKind.Pen, All(trB), false,
+        trB.TwoContactRubQualified(), trB.StrongRubRequired);
+    trB.Move(1, 170, 105, 40, tt2.AddMilliseconds(2600));
+    trB.Move(2, 146, 222, 70, tt2.AddMilliseconds(2600));
+    Check(palmB.ObserveContacts(ToolKind.Pen, All(trB), false,
+              trB.TwoContactRubQualified(),
+              trB.StrongRubRequired) == PalmPhase.Candidate,
+          "v0.7.15: resting second contact, no erase");
+    trB.Move(1, 202, 105, 40, tt2.AddMilliseconds(2900));
+    trB.Move(2, 178, 222, 70, tt2.AddMilliseconds(2900));
+    Check(palmB.ObserveContacts(ToolKind.Pen, All(trB), false,
+              trB.TwoContactRubQualified(),
+              trB.StrongRubRequired) == PalmPhase.Erasing,
+          "v0.7.15: deliberate 2-finger rub after writing erases");
+
+    // Three fingers landing staggered beside an established
+    // writer: hand erases on the landing observation, no move.
+    var trC = new TouchContactTracker();
+    var palmC = new PalmGestureMachine();
+    trC.Down(1, 100, 100, 40, tt2, writerId: 1);
+    trC.Move(1, 150, 100, 40, tt2.AddMilliseconds(800));
+    trC.Down(2, 185, 104, 40, tt2.AddMilliseconds(900), writerId: 1);
+    palmC.ObserveContacts(ToolKind.Pen, All(trC), false,
+        trC.TwoContactRubQualified(), trC.StrongRubRequired);
+    trC.Down(3, 225, 108, 40, tt2.AddMilliseconds(1050), writerId: 1);
+    Check(trC.Count == 3 && trC.ActiveCount == 3
+          && palmC.ObserveContacts(ToolKind.Pen, All(trC), false,
+                 trC.TwoContactRubQualified(),
+                 trC.StrongRubRequired) == PalmPhase.Erasing,
+          "v0.7.7: 3 fingers erase immediately, never write");
+
+    // Blob-split pair moving together is one fingertip: no erase.
+    var palmD = new PalmGestureMachine();
+    palmD.ObserveContacts(ToolKind.Pen,
+        new List<(int, double, double, double)>{(1,100,100,40),(2,114,106,40)}, false);
+    Check(palmD.ObserveContacts(ToolKind.Pen,
+              new List<(int, double, double, double)>{(1,140,100,40),(2,154,106,40)}, false)
+              == PalmPhase.Candidate,
+          "v0.7.15: blob-split pair (sep<26) never erases");
+
+    // v0.7.15 fringe regression: Sections half-width is EXACT
+    // HalfWidthAt (no chunk-vs-whole smoothing kernel), so live
+    // and committed edges coincide, single colour, no fringe.
+    var secPts = Enumerable.Range(0, 21)
+        .Select(i => new InkPoint(i * 5.0, 100, i == 10 ? 1.0 : 0.5))
+        .ToList();
+    var secs = InkGeometry.Sections(secPts, 4, InkProfile.Standard);
+    Check(Math.Abs(secs[10].HalfWidth
+              - InkGeometry.HalfWidthAt(4, 1.0, InkProfile.Standard,
+                    50, 50)) < 1e-9
+          && Math.Abs(secs[5].HalfWidth
+              - InkGeometry.HalfWidthAt(4, 0.5, InkProfile.Standard,
+                    25, 75)) < 1e-9,
+          "v0.7.15: section half-width exact, live==committed");
 }
 
 // v0.6.0: partial eraser split, stamp geometry, selection modes.
@@ -1244,6 +1517,599 @@ Eq(RenderPolicy.CacheRenderAtScale(1.5), 1.5, "cache scale follows UiScale above
 Eq(RenderPolicy.CacheRenderAtScale(3), 2, "cache scale capped at 2");
 Eq(RenderPolicy.CacheRenderAtScale(double.NaN), 1, "cache scale NaN-safe");
 Eq(RenderPolicy.CacheRenderAtScale(0), 1, "cache scale zero-safe");
+
+// ----- v0.7.16 supersampled ink rasterisation -----
+Check(InkSupersample.FactorForTier(2) == 3 && InkSupersample.FactorForTier(3) == 3,
+      "supersample: full GPU rasterises ink at 3x");
+Check(InkSupersample.FactorForTier(1) == 2,
+      "supersample: partial GPU rasterises ink at 2x");
+Check(InkSupersample.FactorForTier(0) == 1,
+      "supersample: Tier 0 weak PC keeps plain vector ink");
+{
+    // Typical board stroke: 200x40 pt at Fit-Width scale ~3.2, DPI 1.
+    var plan = InkSupersample.PlanFor(200, 40, 3.2, tier: 2);
+    Check(plan.UseBitmap && plan.PixelWidth == 1920 && plan.PixelHeight == 384,
+          "supersample: bitmap is exactly factor x display size");
+    Check(Math.Abs(plan.EffectiveFactor - 3.0) < 0.01,
+          "supersample: effective factor 3 at board scale");
+    var plan1 = InkSupersample.PlanFor(200, 40, 3.2, tier: 1);
+    Check(plan1.UseBitmap && Math.Abs(plan1.EffectiveFactor - 2.0) < 0.01,
+          "supersample: effective factor 2 on partial GPU");
+    Check(!InkSupersample.PlanFor(200, 40, 3.2, tier: 0).UseBitmap,
+          "supersample: Tier 0 plan stays vector");
+    // Page-spanning stroke at high zoom: caps bound the bitmap.
+    var huge = InkSupersample.PlanFor(595, 842, 9.0, tier: 2);
+    Check(huge.Pixels <= InkSupersample.MaxBitmapPixels
+          && huge.PixelWidth <= InkSupersample.MaxBitmapDimension
+          && huge.PixelHeight <= InkSupersample.MaxBitmapDimension,
+          "supersample: huge stroke bitmap capped, aspect kept");
+    // Degenerate input never allocates.
+    Check(!InkSupersample.PlanFor(0, 40, 3.2, 2).UseBitmap
+          && !InkSupersample.PlanFor(200, -1, 3.2, 2).UseBitmap
+          && !InkSupersample.PlanFor(200, 40, 0, 2).UseBitmap
+          && !InkSupersample.PlanFor(double.NaN, 40, 3.2, 2).UseBitmap
+          && !InkSupersample.PlanFor(200, 40, double.PositiveInfinity, 2).UseBitmap,
+          "supersample: degenerate bounds/scale stay vector");
+    // Tiny dot still supersamples (instant-ink dot edge smooth).
+    var dot = InkSupersample.PlanFor(3, 3, 3.2, tier: 2);
+    Check(dot.UseBitmap && dot.PixelWidth >= 28,
+          "supersample: tiny dot bitmap still 3x");
+}
+Check(!InkSupersample.NeedsReRender(3.2, 3.2)
+      && !InkSupersample.NeedsReRender(3.2, 3.9)
+      && !InkSupersample.NeedsReRender(3.2, 2.7),
+      "supersample: small zoom change reuses bitmaps");
+Check(InkSupersample.NeedsReRender(3.2, 4.5)
+      && InkSupersample.NeedsReRender(3.2, 2.0),
+      "supersample: settled zoom far from render scale re-rasterises");
+Check(!InkSupersample.NeedsReRender(0, 3.2)
+      && !InkSupersample.NeedsReRender(double.NaN, 3.2),
+      "supersample: unknown render scale never forces re-render");
+
+
+// v0.7.3 demo: per-pen thickness, nearest circle, finger floor,
+// pointer ownership, pressure smoothing.
+Check(InkPalette.NearestPresetIndex(InkPalette.PenThicknessPresets, 2.0) == 1,
+      "default thickness lights medium circle");
+Check(InkPalette.NearestPresetIndex(InkPalette.PenThicknessPresets, 10.0) == 2,
+      "slider 10 lights large circle");
+Check(InkPalette.NearestPresetIndex(InkPalette.PenThicknessPresets, 2.2) == 1,
+      "slider 2.2 lights medium circle");
+{
+    var migrated = new InkSettings { PenThickness = 10 }.Normalized();
+    Check(migrated.ThicknessFor(PenType.Fountain) == 10 &&
+          migrated.ThicknessFor(PenType.Brush) == 10 &&
+          migrated.ThicknessFor(PenType.Pencil) == 10,
+          "legacy shared thickness migrates to every pen type");
+    migrated.SetThicknessFor(PenType.Brush, 19);
+    migrated.PenType = PenType.Brush;
+    var round = migrated.Normalized();
+    Check(round.ThicknessFor(PenType.Brush) == 19 &&
+          round.ThicknessFor(PenType.Fountain) == 19 &&
+          round.ThicknessFor(PenType.Pencil) == 19 &&
+          round.PenThickness == 19 && round.PenType == PenType.Brush,
+          "one shared thickness for every pen/brush (v0.7.4 fixed)");
+    var bad = new InkSettings
+    {
+        PenType = (PenType)99,
+        PenThicknessByType = new() { ["Brush"] = 999, ["Junk"] = 5 }
+    }.Normalized();
+    Check(bad.PenType == PenType.Fountain &&
+          bad.ThicknessFor(PenType.Brush) == InkPalette.PenThicknessDefault &&
+          !bad.PenThicknessByType.ContainsKey("Junk"),
+          "invalid pen type/keys normalised away");
+}
+Check(InkDynamics.FingerPressure(0) == 0.5 &&
+      InkDynamics.FingerPressure(8) == 0.5 &&
+      InkDynamics.FingerPressure(25) >= 0.5 &&
+      InkDynamics.FingerPressure(45) > InkDynamics.FingerPressure(25) &&
+      InkDynamics.FingerPressure(200) <= 0.9,
+      "finger pressure floor matches pen neutral, press swells");
+{
+    var owner = new PointerOwnership();
+    Check(owner.TryClaim(PointerOwner.Mouse), "first flavour claims drag");
+    Check(!owner.TryClaim(PointerOwner.Stylus),
+          "promoted duplicate cannot restart drag");
+    Check(owner.AdoptByTouch() && owner.Owner == PointerOwner.Touch,
+          "touch adopts promoted stroke without restart");
+    Check(!owner.TryClaim(PointerOwner.Mouse),
+          "promoted mouse ignored while touch owns");
+    owner.TakeOverByPen();
+    Check(owner.Owner == PointerOwner.Stylus, "real pen wins over finger");
+    owner.Release();
+    Check(owner.TryClaim(PointerOwner.Touch), "release frees ownership");
+}
+{
+    // Pressure jitter smooths: alternating raw pressure must not
+    // scallop width sample-to-sample after FilterPoint + Smooth.
+    var raw = Enumerable.Range(0, 21)
+        .Select(i => new InkPoint(i * 4.0, 0, i % 2 == 0 ? 0.2 : 0.9))
+        .ToList();
+    var smooth = InkSmoothing.Smooth(raw);
+    double maxJump = 0;
+    for (int i = 1; i < smooth.Count; i++)
+        maxJump = Math.Max(maxJump, Math.Abs(smooth[i].P - smooth[i - 1].P));
+    Check(maxJump < 0.2, "pressure low-pass kills width scalloping");
+    var filtered = InkSmoothing.FilterPoint(
+        new InkPoint(0, 0, 0.5), new InkPoint(4, 0, 1.0));
+    Check(filtered.P > 0.5 && filtered.P < 0.8,
+          "live pressure blends slower than position");
+}
+
+
+// v0.7.12 palm rule: 1 contact writes, 2 inert (mistouch),
+// 3+ erase immediately; stylus writing protected.
+{
+    Check(new PalmGestureMachine().Observe(ToolKind.Pen, 2, 40, false, 0, 0)
+              == PalmPhase.Candidate,
+          "v0.7.15: pen + 2 contacts candidate, landing no erase");
+    Check(new PalmGestureMachine().Observe(ToolKind.Highlighter, 2, 40, false, 0, 0)
+              == PalmPhase.Candidate,
+          "v0.7.15: highlighter + 2 contacts candidate");
+    Check(new PalmGestureMachine().Observe(ToolKind.Pen, 3, 40, false, 0, 0)
+              == PalmPhase.Erasing,
+          "v0.7.8: pen + 3 contacts erase immediately");
+    Check(new PalmGestureMachine().ObserveContacts(ToolKind.Highlighter,
+              new List<(int, double, double, double)>{(1,0,0,40),(2,50,0,40),(3,100,0,40)},
+              false, twoContactRubQualified: false, strongRubRequired: true)
+              == PalmPhase.Erasing,
+          "v0.7.8: highlighter + 3 contacts erase, gates ignored");
+    Check(new PalmGestureMachine().Observe(ToolKind.Pen, 1, 40, false, 0, 0)
+              == PalmPhase.Idle,
+          "v0.7.8: pen + 1 contact writes, no palm");
+    Check(new PalmGestureMachine().Observe(ToolKind.Pen, 2, 40, true, 0, 0)
+              == PalmPhase.Idle,
+          "v0.7.8: stylus writing suppresses 2-contact palm erase");
+    Check(new PalmGestureMachine().Observe(ToolKind.Pointer, 2, 40, false, 0, 0)
+              == PalmPhase.Idle,
+          "v0.7.8: pointer + 2 contacts does not palm-erase");
+    var liftBack = new PalmGestureMachine();
+    liftBack.Observe(ToolKind.Pen, 3, 40, false, 0, 0);
+    Check(liftBack.Observe(ToolKind.Pen, 2, 40, false, 10, 0) == PalmPhase.Erasing
+          && liftBack.Observe(ToolKind.Pen, 1, 40, false, 10, 0) == PalmPhase.Idle
+          && liftBack.Lift() == ToolKind.Pen && !liftBack.IsErasing,
+          "v0.7.15: erase ends below 2, pen again instantly");
+}
+
+// Ink pointer tracker (v0.7.9): every finger is its own ink
+// pointer across touch/stylus/mouse ids; 2 inert, 3+ palm.
+{
+    // Same finger, three flavours at one spot: ONE pointer.
+    var dup = new InkPointerTracker();
+    Check(dup.Down("touch", 1, 100, 100, 0) == InkPointerEvent.Added
+          && dup.Down("stylus", 7, 104, 98, 5) == InkPointerEvent.Duplicate
+          && dup.Down("mouse", 0, 102, 101, 9) == InkPointerEvent.Duplicate
+          && dup.Count == 1 && !dup.IsMulti,
+          "v0.7.9: same finger touch+stylus+mouse aliases to one pointer");
+    // Entry survives until every flavour lifts.
+    Check(dup.Up("touch", 1) == 1 && dup.Up("stylus", 7) == 1
+          && dup.Up("mouse", 0) == 0,
+          "v0.7.9: aliased pointer lifts only when all flavours lift");
+
+    // Second finger as distinct stylus id while first writes.
+    var two = new InkPointerTracker();
+    two.Down("stylus", 1, 200, 200, 0);
+    Check(two.Down("stylus", 2, 320, 210, 80) == InkPointerEvent.Added
+          && two.Count == 2 && two.IsMulti,
+          "v0.7.9: second stylus finger while writing = multi (palm)");
+    var (tcx, tcy, tspread) = two.Centroid();
+    Check(Math.Abs(tcx - 260) < 1e-9 && Math.Abs(tcy - 205) < 1e-9
+          && tspread > 50,
+          "v0.7.9: palm centroid is between the two fingers");
+    // Third finger joins; lifts drop below 2 only at one left.
+    two.Down("touch", 9, 260, 300, 120);
+    Check(two.Count == 3 && two.Up("touch", 9) == 2
+          && two.Up("stylus", 2) == 1 && !two.IsMulti
+          && two.Up("stylus", 1) == 0,
+          "v0.7.9: 3 fingers multi, palm ends below 2 pointers");
+
+    // Second finger announced only by a far move (down suppressed).
+    var moveOnly = new InkPointerTracker();
+    moveOnly.Down("touch", 1, 100, 100, 0);
+    Check(moveOnly.Move("stylus", 5, 108, 104, 16)
+              == InkPointerEvent.Duplicate && moveOnly.Count == 1,
+          "v0.7.9: near unknown move is same-finger alias");
+    Check(moveOnly.Move("stylus", 6, 300, 120, 32)
+              == InkPointerEvent.Added && moveOnly.IsMulti,
+          "v0.7.9: far unknown move is a second finger (palm)");
+
+    // Shared mouse id alternating A,B,A: split into two pointers.
+    var shared = new InkPointerTracker();
+    shared.Down("mouse", 0, 100, 100, 0);
+    shared.Move("mouse", 0, 112, 102, 16);   // finger A moves
+    shared.Move("mouse", 0, 300, 110, 32);   // finger B sample
+    Check(shared.Move("mouse", 0, 124, 104, 48)
+              == InkPointerEvent.Split && shared.Count == 2
+          && shared.IsMulti,
+          "v0.7.9: shared mouse id alternating A,B,A splits (palm)");
+    // Later shared moves attribute to the nearest finger.
+    shared.Move("mouse", 0, 312, 112, 64);
+    shared.Move("mouse", 0, 136, 106, 80);
+    var (scx, _, _) = shared.Centroid();
+    Check(Math.Abs(scx - 224) < 1e-9,
+          "v0.7.9: shared moves keep both finger positions current");
+    Check(shared.Up("mouse", 0) == 0,
+          "v0.7.9: shared-id lift ends the whole shared gesture");
+
+    // Fast single-finger writing never splits: samples travel on.
+    var fast = new InkPointerTracker();
+    fast.Down("mouse", 0, 0, 0, 0);
+    bool split = false;
+    for (int i = 1; i <= 8; i++)
+        split |= fast.Move("mouse", 0, i * 90, i * 6, i * 16)
+                 == InkPointerEvent.Split;
+    Check(!split && fast.Count == 1,
+          "v0.7.9: fast monotonic writing is one pointer, no split");
+    // Unknown lift / idle move are harmless.
+    Check(fast.Up("touch", 42) == 1
+          && new InkPointerTracker().Move("mouse", 0, 5, 5, 0)
+             == InkPointerEvent.None,
+          "v0.7.9: unknown lift and idle move are no-ops");
+}
+
+// Write -> palm erase -> write cycle (v0.7.10): after a
+// 2-finger erase the next single finger must write again.
+// Board verdict v0.7.9: stuck as eraser until pen tool tapped,
+// because aliased flavour lifts never all arrived.
+{
+    var cycle = new InkPointerTracker();
+    var palm = new PalmGestureMachine();
+    // 1 finger writes.
+    cycle.Down("touch", 1, 100, 100, 0);
+    cycle.Down("stylus", 7, 102, 99, 4);   // same finger alias
+    cycle.Down("mouse", 0, 101, 100, 8);   // same finger alias
+    Check(cycle.Count == 1 && !cycle.IsMulti
+          && palm.Observe(ToolKind.Pen, 1, 40, false, 100, 100)
+             == PalmPhase.Idle,
+          "v0.7.10 cycle: one finger writes, no palm");
+    // Second finger: inert pair, no erase (v0.7.12).
+    cycle.Down("stylus", 8, 220, 110, 300);
+    Check(cycle.IsTwoFinger && !cycle.IsPalm
+          && palm.Observe(ToolKind.Pen, cycle.Count, 40, false, 160, 105)
+             == PalmPhase.Candidate,
+          "v0.7.15 cycle: second finger candidate, landing no erase");
+    // Third finger: hand erase.
+    cycle.Down("touch", 9, 300, 160, 350);
+    Check(cycle.IsPalm
+          && palm.Observe(ToolKind.Pen, cycle.Count, 40, false, 200, 120)
+             == PalmPhase.Erasing,
+          "v0.7.12 cycle: third finger palm-erases");
+    cycle.Move("stylus", 8, 260, 120, 400);
+    cycle.Move("touch", 1, 140, 105, 400);
+    // One finger lifts (below 3): erase ends instantly; alias
+    // lifts of the remainder may never arrive (phantom keys).
+    Check(cycle.Up("touch", 9) == 2 && !cycle.IsPalm,
+          "v0.7.12 cycle: palm ends below 3 pointers");
+    cycle.Up("stylus", 8);
+    palm.Lift();
+    Check(!palm.IsErasing && palm.Phase == PalmPhase.Idle,
+          "v0.7.10 cycle: palm phase idle after rub");
+    cycle.Up("touch", 1); // phantom alias keys remain
+    Check(cycle.Count == 1,
+          "v0.7.10 cycle: phantom alias remainder reproduced");
+    // A fresh finger far from the phantom is a new writer, not
+    // a second finger joining an erase.
+    Check(cycle.IsNewFinger("touch", 2, 500, 400)
+          && !cycle.IsNewFinger("stylus", 7, 103, 100)
+          && !cycle.IsNewFinger("touch", 3, 146, 108),
+          "v0.7.10 cycle: fresh finger detected, alias is not new");
+    // Canvas force-reset on that fresh down: tracker empty,
+    // then the finger registers as the single writer.
+    cycle.Clear();
+    Check(cycle.Down("touch", 2, 500, 400, 900)
+             == InkPointerEvent.Added
+          && cycle.Count == 1 && !cycle.IsMulti
+          && palm.Observe(ToolKind.Pen, 1, 40, false, 500, 400)
+             == PalmPhase.Idle,
+          "v0.7.10 cycle: next single finger writes after erase");
+    // Timeout path: suppressed remainder with no activity is
+    // pruned, tracker empty, writing resumes.
+    var stale = new InkPointerTracker();
+    stale.Down("touch", 1, 100, 100, 0);
+    stale.Down("stylus", 2, 220, 100, 100);
+    stale.Up("stylus", 2);
+    Check(stale.PruneStale(100 + InkPointerTracker.SuppressedResetMs + 1,
+                           InkPointerTracker.SuppressedResetMs) == 0
+          && stale.Count == 0,
+          "v0.7.10 cycle: suppressed remainder expires by timeout");
+    Check(stale.Down("touch", 5, 300, 300, 2000)
+             == InkPointerEvent.Added && !stale.IsMulti,
+          "v0.7.10 cycle: write after timeout reset");
+    // All-lift path: every flavour lifts, tracker empty.
+    var lifted = new InkPointerTracker();
+    lifted.Down("stylus", 1, 100, 100, 0);
+    lifted.Down("stylus", 2, 220, 100, 50);
+    Check(lifted.Up("stylus", 2) == 1 && lifted.Up("stylus", 1) == 0
+          && lifted.Count == 0 && lifted.LastActivityMs == 0,
+          "v0.7.10 cycle: all lifted = tracker empty, pen live");
+}
+
+// Close-time .ink save prompt (v0.7.10): only when
+// annotations/changes exist; No still keeps backend autosave
+// (wiring: autosave runs before the prompt, never deleted).
+{
+    var orig = PageSequence.Default(new List<(double, double)>
+        { (595, 842), (595, 842) });
+    Check(!PageSequence.CloseSavePromptNeeded(0, orig, 2),
+          "v0.7.10 close prompt: untouched PDF closes silently");
+    Check(PageSequence.CloseSavePromptNeeded(3, orig, 2),
+          "v0.7.10 close prompt: annotated PDF asks .ink save");
+    var blank = new List<PageEntry> { PageEntry.Blank(960, 540, "#FFFFFFFF") };
+    Check(!PageSequence.CloseSavePromptNeeded(0, blank, 1),
+          "v0.7.10 close prompt: untouched blank slide silent");
+    Check(PageSequence.CloseSavePromptNeeded(1, blank, 1),
+          "v0.7.10 close prompt: annotated blank slide asks");
+    var added = PageSequence.Default(new List<(double, double)>
+        { (595, 842) });
+    added.Add(PageEntry.Blank(595, 842, "#FFFFFFFF"));
+    Check(PageSequence.CloseSavePromptNeeded(0, added, 1),
+          "v0.7.10 close prompt: added page is a change, asks");
+}
+
+// Immediate write after erase (v0.7.11): board verdict was a
+// delay after 2-finger erase — writing at once still erased
+// with one finger, second touch wrote. Below-2 and fresh-down
+// now reset instantly; timeouts are near-zero backstops only.
+{
+    Check(InkPointerTracker.SuppressedResetMs <= 80
+          && InkPointerTracker.PalmStaleResetMs <= 80,
+          "v0.7.11 immediate: reset timeouts <= 80 ms");
+    var imm = new InkPointerTracker();
+    var palm2 = new PalmGestureMachine();
+    imm.Down("touch", 1, 100, 100, 0);
+    imm.Down("stylus", 7, 102, 99, 4); // alias, one finger
+    Check(imm.Count == 1 && !imm.IsMulti,
+          "v0.7.11 immediate: one finger writes");
+    imm.Down("stylus", 8, 220, 110, 200); // second finger: inert
+    Check(imm.IsTwoFinger && !imm.IsPalm
+          && palm2.Observe(ToolKind.Pen, imm.Count, 40, false, 160, 105)
+             == PalmPhase.Candidate,
+          "v0.7.15 immediate: two fingers candidate, no erase");
+    imm.Down("touch", 9, 300, 160, 220); // third finger: erase
+    Check(imm.IsPalm
+          && palm2.Observe(ToolKind.Pen, imm.Count, 40, false, 200, 120)
+             == PalmPhase.Erasing,
+          "v0.7.12 immediate: three fingers erase");
+    imm.Move("touch", 1, 140, 105, 260);
+    imm.Move("stylus", 8, 260, 120, 260);
+    imm.Up("touch", 9); // below 3: erase ends, canvas resets
+    // One more lifts -> below 2 -> canvas ForceReset instantly
+    // (tracker cleared, no suppressed window), even though
+    // the remaining finger's alias lifts never arrive.
+    Check(imm.Up("stylus", 8) == 1 && !imm.IsMulti,
+          "v0.7.11 immediate: below 2 ends palm");
+    imm.Clear(); palm2.Lift();
+    // FIRST touch right after, same id and same spot as the
+    // phantom remainder: writes, does not erase.
+    Check(imm.Down("touch", 1, 140, 105, 270)
+             == InkPointerEvent.Added
+          && imm.Count == 1 && !imm.IsMulti
+          && palm2.Observe(ToolKind.Pen, 1, 40, false, 140, 105)
+             == PalmPhase.Idle,
+          "v0.7.11 immediate: first touch after erase writes");
+    imm.Down("stylus", 7, 142, 104, 274); // alias of writer
+    imm.Move("touch", 1, 220, 140, 320);
+    Check(imm.Count == 1 && !imm.IsMulti,
+          "v0.7.11 immediate: stroke continues, no erase");
+    // Repeat cycle at once: second finger inert again, lift,
+    // immediate write again — no delay either way.
+    imm.Down("touch", 2, 340, 150, 400);
+    Check(imm.IsTwoFinger && !imm.IsPalm,
+          "v0.7.12 immediate: two fingers inert again");
+    Check(imm.Up("touch", 2) == 1, "v0.7.11 immediate: lift below 2");
+    imm.Clear();
+    Check(imm.Down("mouse", 0, 220, 140, 410)
+             == InkPointerEvent.Added && !imm.IsMulti,
+          "v0.7.11 immediate: write again with no wait");
+}
+
+// v0.7.12: 2 fingers inert / 3 erase + close-prompt audit.
+// Canvas wiring (commit-on-mistouch, instant reset below 3 /
+// pair end, app-close popup) mirrors these pure rules.
+{
+    var t12 = new InkPointerTracker();
+    var p12 = new PalmGestureMachine();
+    t12.Down("touch", 1, 100, 100, 0);
+    Check(t12.Count == 1 && !t12.IsTwoFinger && !t12.IsPalm
+          && p12.Observe(ToolKind.Pen, t12.Count, 40, false, 100, 100)
+             == PalmPhase.Idle,
+          "v0.7.12: 1 finger writes");
+    t12.Down("stylus", 2, 220, 110, 100);
+    t12.Move("touch", 1, 180, 130, 160);
+    t12.Move("stylus", 2, 300, 140, 160);
+    Check(t12.IsTwoFinger && !t12.IsPalm
+          && t12.TwoFingerRubQualified()
+          && PalmLogic.IsCandidate(2, 90, ToolKind.Pen)
+          && !PalmLogic.IsPalm(2, 90, false),
+          "v0.7.15: 2 fingers both rub = qualified erase");
+    t12.Down("touch", 3, 260, 220, 200);
+    Check(t12.IsPalm
+          && p12.Observe(ToolKind.Pen, t12.Count, 40, false, 240, 160)
+             == PalmPhase.Erasing,
+          "v0.7.12: 3rd finger upgrades inert pair to erase");
+    Check(t12.Up("touch", 3) == 2
+          && p12.Observe(ToolKind.Pen, t12.Count, 40, false, 240, 135)
+             == PalmPhase.Erasing,
+          "v0.7.15: drop to 2 keeps rub erase, below 2 ends");
+    t12.Clear(); p12.Lift(); // canvas instant reset
+    Check(t12.Down("touch", 1, 180, 130, 260)
+             == InkPointerEvent.Added && t12.Count == 1,
+          "v0.7.12: fresh finger writes at once after reset");
+    // Shared-id split is two fingers: inert, not palm.
+    var sh12 = new InkPointerTracker();
+    sh12.Down("mouse", 0, 100, 100, 0);
+    sh12.Move("mouse", 0, 112, 102, 16);
+    sh12.Move("mouse", 0, 300, 110, 32);
+    Check(sh12.Move("mouse", 0, 124, 104, 48)
+             == InkPointerEvent.Split
+          && sh12.IsTwoFinger && !sh12.IsPalm,
+          "v0.7.12: shared-id two fingers inert, not palm");
+    // Close prompt audit: recoloured blank slide is a change.
+    var recoloured = new List<PageEntry>
+        { PageEntry.Blank(960, 540, "#FF112233") };
+    Check(PageSequence.CloseSavePromptNeeded(0, recoloured, 1),
+          "v0.7.12 close prompt: recoloured blank slide asks");
+    var whiteBlank = new List<PageEntry>
+        { PageEntry.Blank(960, 540, "#FFFFFFFF") };
+    Check(!PageSequence.CloseSavePromptNeeded(0, whiteBlank, 1),
+          "v0.7.12 close prompt: untouched white blank silent");
+}
+
+// ----- v0.7.13 segmented round colour wheel -----
+{
+    Check(ColorMath.WheelSegmentAt(0, 0.05) == (0, -1),
+          "wheel: centre hub is white segment");
+    Check(ColorMath.WheelSegmentColor(0, -1) == "#FFFFFFFF",
+          "wheel: hub colour white");
+    Check(ColorMath.WheelSegmentAt(0, 0.97) == (0, 0),
+          "wheel: top outer segment red ring 0");
+    Check(ColorMath.WheelSegmentAt(90, 0.97) == (6, 0),
+          "wheel: right outer segment hue 90");
+    Check(ColorMath.WheelSegmentAt(0, 0.20) == (0, 5),
+          "wheel: inner segment lightest ring");
+    Check(ColorMath.WheelSegmentAt(0, 1.05) == null,
+          "wheel: outside picks nothing");
+    // Dark outside gradually light inside, every hue.
+    bool gradient = true;
+    for (int hue = 0; hue < ColorMath.WheelHues; hue++)
+    {
+        double prev = -1;
+        for (int ring = 0; ring < ColorMath.WheelRings; ring++)
+        {
+            var (_, r, g, b) = ColorMath.SplitHex(
+                ColorMath.WheelSegmentColor(hue, ring));
+            double lum = ColorMath.Luminance(r, g, b);
+            if (lum < prev - 0.001) gradient = false;
+            prev = lum;
+        }
+    }
+    Check(gradient, "wheel: dark outer to light inner all hues");
+    // Segment colour round-trips to itself as nearest (selected ring).
+    bool roundTrip = true;
+    for (int hue = 0; hue < ColorMath.WheelHues; hue += 3)
+        for (int ring = 0; ring < ColorMath.WheelRings; ring++)
+            if (ColorMath.NearestWheelSegment(
+                    ColorMath.WheelSegmentColor(hue, ring)) != (hue, ring))
+                roundTrip = false;
+    Check(roundTrip, "wheel: selected ring matches picked segment");
+    Check(ColorMath.NearestWheelSegment("#FFFFFFFF") == (0, -1),
+          "wheel: white selects hub");
+    Check(ColorMath.WheelHues == 24 && ColorMath.WheelRings == 6,
+          "wheel: 24 hues x 6 rings touch segments");
+}
+
+// ----- v0.7.14 Windows touch gestures off in fullscreen -----
+{
+    Check(TouchGestureLogic.Values.Count == 4
+          && TouchGestureLogic.Values.Any(
+              v => v.Name == "TouchGestureSetting")
+          && TouchGestureLogic.Values.Any(
+              v => v.Name == "ThreeFingerSlideEnabled")
+          && TouchGestureLogic.Values.Any(
+              v => v.Name == "FourFingerSlideEnabled")
+          && TouchGestureLogic.Values.Any(
+              v => v.Name == "AllowEdgeSwipe"),
+          "gestures: touchscreen+touchpad+edge switches covered");
+    Check(TouchGestureLogic.DisabledValue == 0
+          && TouchGestureLogic.ShouldDisable(1)
+          && !TouchGestureLogic.ShouldRestore(1)
+          && TouchGestureLogic.ShouldRestore(0),
+          "gestures: refcount restore only at zero holders");
+    var journal = TouchGestureLogic.Values.Select(v =>
+        new GestureJournalEntry { KeyPath = v.KeyPath, Name = v.Name,
+            Existed = true, Value = 1 }).ToList();
+    Check(TouchGestureLogic.JournalValid(journal),
+          "gestures: own journal valid for crash restore");
+    journal.Add(new GestureJournalEntry {
+        KeyPath = @"Software\Evil", Name = "X" });
+    Check(!TouchGestureLogic.JournalValid(journal)
+          && !TouchGestureLogic.JournalValid(null)
+          && !TouchGestureLogic.JournalValid(
+              new List<GestureJournalEntry>()),
+          "gestures: foreign/corrupt journal never restored");
+    // 3+ erase rule unchanged by gesture work.
+    Check(!PalmLogic.IsPalm(2, 40, false)
+          && PalmLogic.IsPalm(3, 40, false),
+          "gestures: 2 landing no erase, 3 erases at once");
+}
+
+// ----- v0.7.15 pen fringe + 2-finger rub -----
+{
+    // Mistouch: second finger lands, neither travels -> no erase.
+    var mis = new InkPointerTracker();
+    mis.Down("touch", 1, 100, 100, 0);
+    mis.Down("stylus", 2, 180, 110, 100);
+    mis.Move("touch", 1, 106, 102, 160);
+    Check(!mis.TwoFingerRubQualified(),
+          "v0.7.15 rub: mistouch/small move never erases");
+    // One finger moves far, other stationary ghost -> no erase.
+    mis.Move("touch", 1, 160, 110, 220);
+    Check(!mis.TwoFingerRubQualified(),
+          "v0.7.15 rub: one moving + stationary ghost no erase");
+    // Both rub together from re-anchored pair -> erase.
+    mis.Move("touch", 1, 190, 112, 280);
+    mis.Move("stylus", 2, 242, 112, 280);
+    Check(mis.TwoFingerRubQualified(),
+          "v0.7.15 rub: both travel together erases");
+    // Opposite directions (pinch) -> no erase.
+    var pinch = new InkPointerTracker();
+    pinch.Down("touch", 1, 100, 100, 0);
+    pinch.Down("stylus", 2, 220, 100, 50);
+    pinch.Move("touch", 1, 70, 100, 120);
+    pinch.Move("stylus", 2, 250, 100, 120);
+    Check(!pinch.TwoFingerRubQualified(),
+          "v0.7.15 rub: opposite directions no erase");
+    // Writing before second finger lands never counts.
+    var w = new InkPointerTracker();
+    w.Down("touch", 1, 0, 100, 0);
+    w.Move("touch", 1, 300, 100, 500);
+    w.Down("stylus", 2, 380, 110, 600);
+    w.Move("touch", 1, 310, 100, 660);
+    Check(!w.TwoFingerRubQualified(),
+          "v0.7.15 rub: pre-pair writing travel not counted");
+    // Outline: single smoothing, width preserved on a bend
+    // (Chaikin+Bezier double-shrink removed).
+    var bend = new List<InkPoint>();
+    for (int i = 0; i <= 20; i++)
+        bend.Add(new InkPoint(i * 5.0, 100 + i * i * 0.2, 0.5));
+    var outline = InkGeometry.RibbonOutline(bend, 4);
+    Check(outline.Count >= 10
+          && outline.Max(o => o.Y) > 180,
+          "v0.7.15 ink: bend outline keeps full extent");
+}
+
+// ----- v0.7.17 bug hunt regressions -----
+{
+    // Blank-page synthetic path: identity must not throw, stable.
+    string blankPath = System.IO.Path.Combine(
+        System.IO.Path.GetTempPath(), "anyink-blank-" + Guid.NewGuid().ToString("N") + ".pdf");
+    string id1 = AhsAnnotate.Services.AnnotationStore.FileIdentity(blankPath);
+    Check(id1.Length == 32 && id1 == AhsAnnotate.Services.AnnotationStore.FileIdentity(blankPath),
+          "v0.7.17 blank autosave identity stable, no throw");
+    // Corrupt autosave must not parse as empty-over-embedded.
+    Check(AhsAnnotate.Services.AnnotationStore.ParseDocument("{broken", new List<(double,double)>{(960,540)}) == null,
+          "v0.7.17 corrupt autosave parse null");
+    // Whole-stroke erase: crossing long segment middle hits.
+    Check(EraserGeometry.SegSegDistSq(0,0,100,0, 50,-10,50,10) == 0,
+          "v0.7.17 seg-seg crossing zero");
+    Check(EraserGeometry.SegSegDistSq(0,0,100,0, 50,5,50,20) == 25,
+          "v0.7.17 seg-seg gap squared");
+    // Vertical-only preserveX clamped to no-blank interval.
+    var (cx, _) = ViewGeometry.ClampOffset(1000, 600, 500, 700, 2.4, 50, 0, preserveX: true);
+    Check(cx == 0, "v0.7.17 preserveX no blank right");
+    var (cx2, _) = ViewGeometry.ClampOffset(1000, 600, 500, 700, 2.4, -999, 0, preserveX: true);
+    Check(cx2 == -200, "v0.7.17 preserveX clamped left");
+    // Update helper: Stop + quoted relaunch arg with spaces.
+    string script = AhsAnnotate.Services.UpdateService.BuildHelperScript(
+        123, @"C:\AnyInk\AnyInk.exe", @"C:\Temp\AnyInk.exe", @"C:\My Documents\lesson.pdf");
+    Check(script.Contains("$ErrorActionPreference = 'Stop'"),
+          "v0.7.17 update helper stop on error");
+    Check(script.Contains("\"C:\\My Documents\\lesson.pdf\""),
+          "v0.7.17 update relaunch arg quoted");
+    // Shell working directory drive root.
+    Check(AhsAnnotate.Services.ShellLogic.WorkingDirectory(@"C:\AnyInk.exe") == @"C:\",
+          "v0.7.17 shell root working dir");
+}
 
 Console.WriteLine(failures == 0 ? "ALL PASS" : $"{failures} FAILURES");
 return failures == 0 ? 0 : 1;

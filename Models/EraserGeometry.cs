@@ -388,6 +388,26 @@ public static class EraserGeometry
             a.P + (b.P - a.P) * t);
 
     /// <summary>Distance from point to segment (page points).</summary>
+    /// <summary>Squared distance between two segments (0 when they
+    /// cross). Endpoint-to-segment minima suffice in 2D.</summary>
+    public static double SegSegDistSq(
+        double ax, double ay, double bx, double by,
+        double cx, double cy, double dx, double dy)
+    {
+        double d1 = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
+        double d2 = (bx - ax) * (dy - ay) - (by - ay) * (dx - ax);
+        double d3 = (dx - cx) * (ay - cy) - (dy - cy) * (ax - cx);
+        double d4 = (dx - cx) * (by - cy) - (dy - cy) * (bx - cx);
+        if (((d1 > 0 && d2 < 0) || (d1 < 0 && d2 > 0)) &&
+            ((d3 > 0 && d4 < 0) || (d3 < 0 && d4 > 0)))
+            return 0;
+        return Math.Min(
+            Math.Min(DistToSegmentSq(ax, ay, cx, cy, dx, dy),
+                     DistToSegmentSq(bx, by, cx, cy, dx, dy)),
+            Math.Min(DistToSegmentSq(cx, cy, ax, ay, bx, by),
+                     DistToSegmentSq(dx, dy, ax, ay, bx, by)));
+    }
+
     public static double DistToSegment(
         double px, double py, double ax, double ay, double bx, double by) =>
         Math.Sqrt(DistToSegmentSq(px, py, ax, ay, bx, by));

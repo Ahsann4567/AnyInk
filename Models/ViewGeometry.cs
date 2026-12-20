@@ -34,8 +34,10 @@ public static class ViewGeometry
     {
         double scaledW = pageWPt * scale;
         double scaledH = pageHPt * scale;
+        // Preserve X only inside the no-blank interval; a resize
+        // must never leave blank space stranded on the right.
         double x = preserveX && scaledW >= viewportW
-            ? offsetX
+            ? Math.Clamp(offsetX, viewportW - scaledW, 0)
             : ClampAxis(viewportW, scaledW, offsetX);
         double y = ClampAxis(viewportH, scaledH, offsetY);
         return (x, y);

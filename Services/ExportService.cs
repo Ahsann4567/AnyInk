@@ -28,6 +28,38 @@ public static class ExportService
         return stroke.Points;
     }
 
+    /// <summary>True vector ribbon geometry (v0.7.3): the closed
+    /// outline is drawn as quadratic Bézier curves through edge
+    /// midpoints (outline vertices are control points), so the
+    /// edge is a smooth curve at ANY zoom instead of straight
+    /// PolyLineTo facets that read as stair-steps on the board.
+    /// No edge pen: it fattened/hardened the edge and made live
+    /// width differ from committed width. Shared by committed
+    /// ink, live ink and the screen overlay (live = final).</summary>
+    internal static StreamGeometry SmoothRibbonGeometry(
+        IReadOnlyList<(double X, double Y)> outline, double scale = 1.0)
+    {
+        var geo = new StreamGeometry { FillRule = FillRule.Nonzero };
+        using (var ctx = geo.Open())
+        {
+            int n = outline.Count;
+            Point P(int i) => new(outline[i].X * scale, outline[i].Y * scale);
+            Point Mid(int i, int j) => new(
+                (outline[i].X + outline[j].X) / 2 * scale,
+                (outline[i].Y + outline[j].Y) / 2 * scale);
+            ctx.BeginFigure(Mid(n - 1, 0), true, true);
+            var curves = new Point[n * 2];
+            for (int i = 0; i < n; i++)
+            {
+                curves[i * 2] = P(i);
+                curves[i * 2 + 1] = Mid(i, (i + 1) % n);
+            }
+            ctx.PolyQuadraticBezierTo(curves, true, false);
+        }
+        geo.Freeze();
+        return geo;
+    }
+
     /// <summary>
     /// Exports exactly the live page sequence: original pages imported
     /// untouched, added blank pages created at the same size with their
@@ -115,7 +147,9 @@ public static class ExportService
             DrawStrokes(pageGfx, pageStrokes);
         }
 
-        output.Save(outputPath);
+        string tmpPdf = outputPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        try { output.Save(tmpPdf); File.Move(tmpPdf, outputPath, overwrite: true); }
+        finally { try { if (File.Exists(tmpPdf)) File.Delete(tmpPdf); } catch { } }
     }
 
     private static void DrawStrokes(XGraphics gfx, IEnumerable<Stroke> strokes)
@@ -231,10 +265,18 @@ public static class ExportService
 
         var target = new RenderTargetBitmap(widthPx, heightPx, 96, 96, PixelFormats.Pbgra32);
         target.Render(visual);
-        using var fs = File.Create(outputPath);
-        var encoder = new PngBitmapEncoder();
-        encoder.Frames.Add(BitmapFrame.Create(target));
-        encoder.Save(fs);
+        string tmpPng = outputPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        try
+        {
+            using (var fs = File.Create(tmpPng))
+            {
+                var encoder = new PngBitmapEncoder();
+                encoder.Frames.Add(BitmapFrame.Create(target));
+                encoder.Save(fs);
+            }
+            File.Move(tmpPng, outputPath, overwrite: true);
+        }
+        finally { try { if (File.Exists(tmpPng)) File.Delete(tmpPng); } catch { } }
     }
 
     internal static void DrawStrokeWpf(DrawingContext dc, Stroke stroke, double scale,
@@ -317,80 +359,16 @@ public static class ExportService
             return;
         }
 
-        if (false && !stroke.PressureSensitive)
-        {
-            // True vector curve: quadratic Bézier through segment
-            // midpoints, round caps/joins — smooth at any zoom.
-            var geometry = new StreamGeometry();
-            using (var ctx = geometry.Open())
-            {
-                ctx.BeginFigure(Map(inkPoints[0]), false, false);
-                if (inkPoints.Count == 2)
-                {
-                    ctx.LineTo(Map(inkPoints[1]), true, false);
-                }
-                else
-                {
-                    var curves = new List<Point>();
-                    for (int i = 1; i < inkPoints.Count - 1; i++)
-                    {
-                        curves.Add(Map(inkPoints[i]));
-                        curves.Add(new Point(
-                            (inkPoints[i].X + inkPoints[i + 1].X) / 2 * scale,
-                            (inkPoints[i].Y + inkPoints[i + 1].Y) / 2 * scale));
-                    }
-                    curves.Add(Map(inkPoints[^1]));
-                    ctx.PolyQuadraticBezierTo(curves, true, false);
-                }
-            }
-            geometry.Freeze();
-            var pen = new Pen(brush, Math.Max(0.25, stroke.Width * scale))
-            {
-                StartLineCap = PenLineCap.Round,
-                EndLineCap = PenLineCap.Round,
-                LineJoin = PenLineJoin.Round
-            };
-            pen.Freeze();
-            dc.DrawGeometry(null, pen, geometry);
-        }
-        else
-        {
-            // Pressure ink as ONE filled vector ribbon (variable width,
-            // tapered ends). Segment-by-segment drawing scalloped the
-            // edges wherever width changed — the jagged look.
-            // Nonzero (winding) fill: default EvenOdd punched HOLES
-            // where the ribbon crossed itself, showing the dark slide
-            // through as black blotches in the overlap.
-            var outline = InkGeometry.RibbonOutline(
-                inkPoints, stroke.Width, stroke.Profile,
-                stroke.PressureSensitive);
-            if (outline.Count < 3) return;
-
-            StreamGeometry Polygon(List<(double X, double Y)> pts)
-            {
-                var geo = new StreamGeometry { FillRule = FillRule.Nonzero };
-                using (var ctx = geo.Open())
-                {
-                    ctx.BeginFigure(
-                        new Point(pts[0].X * scale, pts[0].Y * scale),
-                        true, true);
-                    // Array fill, no LINQ: this runs for every
-                    // member of every visual an erase cut re-records.
-                    var rest = new Point[pts.Count - 1];
-                    for (int i = 1; i < pts.Count; i++)
-                        rest[i - 1] = new Point(
-                            pts[i].X * scale, pts[i].Y * scale);
-                    ctx.PolyLineTo(rest, true, false);
-                }
-                geo.Freeze();
-                return geo;
-            }
-
-            // One opaque fill (highlighter: its translucent brush).
-            // No base+slice alpha compositing: overlap of pen ink
-            // with itself must stay one uniform colour.
-            dc.DrawGeometry(brush, null, Polygon(outline));
-        }
+        // Pressure ink as ONE filled vector ribbon (variable width,
+        // tapered ends), Bézier edges (v0.7.3). Nonzero fill:
+        // EvenOdd punched holes where the ribbon crossed itself.
+        // One opaque fill, no edge pen: overlap stays one uniform
+        // colour and live width equals committed width exactly.
+        var outline = InkGeometry.RibbonOutline(
+            inkPoints, stroke.Width, stroke.Profile,
+            stroke.PressureSensitive);
+        if (outline.Count < 3) return;
+        dc.DrawGeometry(brush, null, SmoothRibbonGeometry(outline, scale));
     }
 
     internal static (byte A, byte R, byte G, byte B) ParseColor(string hex)

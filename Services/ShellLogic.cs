@@ -96,6 +96,8 @@ public static class ShellLogic
     public static string WorkingDirectory(string exePath)
     {
         int cut = exePath.LastIndexOfAny(new[] { '\\', '/' });
-        return cut > 0 ? exePath[..cut] : "";
+        if (cut < 0) return "";
+        // Drive root: C:\AnyInk.exe -> C:\ (not drive-relative C:)
+        return cut == 2 && exePath[1] == ':' ? exePath[..3] : exePath[..cut];
     }
 }

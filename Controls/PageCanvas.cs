@@ -41,11 +41,23 @@ public sealed partial class PageCanvas : FrameworkElement
     public Size PageSizePt { get; private set; }
     public IReadOnlyList<Stroke> Strokes { get; private set; } = Array.Empty<Stroke>();
 
-    public ToolKind Tool { get; set; } = ToolKind.Pointer;
+    private ToolKind _tool = ToolKind.Pointer;
+    public ToolKind Tool
+    {
+        get => _tool;
+        set
+        {
+            if (_tool == value) return;
+            _tool = value;
+            // Tool change mid-contact: no stale touch/palm state may
+            // leak into the new tool (v0.7.5 analysis patch).
+            ResetTouchInput(commitLive: true);
+        }
+    }
     public string CurrentColor { get; set; } = "#FFDC2626";
     /// <summary>Highlighter ink colour (colour wheel can change it).</summary>
     public string HighlighterColor { get; set; } = "#FFFACC15";
-    public double CurrentThickness { get; set; } = 3;
+    public double CurrentThickness { get; set; } = InkPalette.PenThicknessDefault;
     /// <summary>Highlighter stroke width in PDF points (its own slider,
     /// persisted separately from pen thickness; was a fixed 14).</summary>
     public double HighlighterThickness { get; set; } =
@@ -206,12 +218,71 @@ public sealed partial class PageCanvas : FrameworkElement
 
     // Palm erase (board duster): pen selected + hand rub = erase,
     // hand lift = pen again (tool itself never changes).
+    // Active contacts only (rejected contacts are inert and never
+    // reach ink/pan/palm paths); _contacts is the classification
+    // source of truth (established-writer + blob-split rejection,
+    // stale pruning) and _touches is its synced active cache.
     private readonly Dictionary<int, (Point Pos, double Size)> _touches = new();
+    private readonly TouchContactTracker _contacts = new();
     private readonly PalmGestureMachine _palm = new();
+
+    private void SyncActiveTouches()
+    {
+        _touches.Clear();
+        foreach (var c in _contacts.ActiveContacts)
+            _touches[c.Id] = (new Point(c.X, c.Y), c.Size);
+    }
+
+    /// <summary>Register a touch-down with the tracker. True when
+    /// the contact is rejected (resting palm / blob-split while an
+    /// established finger writes): tracked for its lift, inert.</summary>
+    private bool TrackTouchDown(int id, Point pos, double size,
+                                int? writerId)
+    {
+        bool rejected = _contacts.Down(id, pos.X, pos.Y, size,
+                                       DateTime.UtcNow, writerId);
+        SyncActiveTouches();
+        return rejected;
+    }
+
+    private void TrackTouchMove(int id, Point pos, double size)
+    {
+        if (!_contacts.Move(id, pos.X, pos.Y, size, DateTime.UtcNow))
+        {
+            // Unknown id (board id change / stale-cleanup re-add):
+            // adopt as an active contact; a writing finger's new id
+            // is established at once (stroke already in progress).
+            _contacts.Down(id, pos.X, pos.Y, size, DateTime.UtcNow);
+            if (_touchWriting && id == _touchWritingId)
+                _contacts.MarkEstablished(id);
+        }
+        SyncActiveTouches();
+    }
+
+    private void TrackTouchRemove(int id)
+    {
+        _contacts.Remove(id);
+        SyncActiveTouches();
+    }
+
+    private void TrackTouchClear()
+    {
+        _contacts.Clear();
+        _touches.Clear();
+    }
     private bool _palmActive => _palm.IsErasing;
+    /// <summary>Live contacts/pointers (all flavours): the
+    /// fullscreen guard must see multi-finger gestures even when
+    /// the board reports fingers as stylus/mouse, not touch.</summary>
+    public int TouchContactCount =>
+        Math.Max(_contacts.Count, _inkPointers.Count);
+    /// <summary>True while the palm/hand duster is erasing.</summary>
+    public bool PalmErasing => _palmActive;
     private Point _touchStartOffset;
     private Point _palmPos;
     private double _palmRadius = 70;
+    private DateTime _lastPalmActivityUtc = DateTime.MinValue;
+    private string _lastPalmLogSig = "";
     private readonly DispatcherTimer _inertiaTimer;
     private Vector _inertiaVelocity;
 
@@ -233,6 +304,17 @@ public sealed partial class PageCanvas : FrameworkElement
     // stroke visuals, so ink disappears in real time with no mask
     // and no whole-layer repaint (v0.6.4).
     private readonly Dictionary<Stroke, DrawingVisual> _inkVisuals = new();
+    // Supersampled ink bitmaps (v0.7.16): total committed bitmap
+    // pixels on this canvas (budget in InkSupersample) and the
+    // display scale they were rasterised at, so a settled zoom far
+    // from it re-rasterises instead of upscaling soft.
+    private long _inkBitmapPixels;
+    private double _inkBitmapScale;
+    // Live shape preview raster cache: DrawLiveLayer runs on every
+    // render, so only a changed shape/view re-rasterises.
+    private DrawingVisual? _liveShapeRaster;
+    private (Stroke? Stroke, int Points, double LastX, double LastY,
+             double Scale, double OffX, double OffY) _liveShapeKey;
     private readonly DrawingVisual _liveInkVisual = new();
     private readonly DrawingVisual _predictedVisual = new();
     private readonly DrawingVisual _liveVisual = new();
@@ -272,8 +354,12 @@ public sealed partial class PageCanvas : FrameworkElement
     {
         var mode = ToWpfScaling(
             RenderPolicy.ScalingFor(GraphicsInfo.Tier, interacting));
-        if (RenderOptions.GetBitmapScalingMode(this) != mode)
-            RenderOptions.SetBitmapScalingMode(this, mode);
+        // Base page bitmap ONLY (v0.7.15): setting this on the
+        // whole canvas let Linear scaling touch cached ink
+        // visuals while writing — a blurred/fringed stroke edge
+        // that sharpened on settle. Vector ink is never scaled.
+        if (RenderOptions.GetBitmapScalingMode(_baseVisual) != mode)
+            RenderOptions.SetBitmapScalingMode(_baseVisual, mode);
     }
 
     /// <summary>Called from pan/zoom (NotifyViewChanged), writing
@@ -338,6 +424,426 @@ public sealed partial class PageCanvas : FrameworkElement
     // One-finger writing state (pen/highlighter/eraser + finger).
     private bool _touchWriting;
     private int? _touchWritingId;
+    // Second/ghost contact landed mid-stroke: writing is suspended,
+    // not killed. Back to one contact it resumes (gap-checked).
+    private bool _touchSuspended;
+    private bool _touchResumeGap;
+
+    // Pointer ownership (v0.7.3): first contact owns the drag,
+    // touch adopts a stroke its promoted mouse/stylus event
+    // started, promoted duplicates never end/restart it.
+    private readonly PointerOwnership _pointerOwner = new();
+    private bool _realPenDown; // true stylus (not finger promotion)
+    private bool _releasingCapture;
+    private DateTime _lastInputLogUtc = DateTime.MinValue;
+    private DateTime _lastTouchActivityUtc = DateTime.MinValue;
+    private DateTime _lastTouchMoveUtc = DateTime.MinValue;
+    /// <summary>Sentinel writing id: finger stroke started by its
+    /// promoted stylus event before any touch event arrived.</summary>
+    private const int PromotedFingerId = -999;
+
+    // ALL simultaneous ink pointers across flavours/ids (v0.7.9).
+    // Board verdict: each finger arrives as its own stylus/mouse
+    // ink pointer, never as simultaneous touch contacts, so the
+    // touch-contact palm rule never fired and 2/3 fingers drew
+    // 2/3 overlapping lines into the one live stroke. Pen/
+    // highlighter: 2 ink pointers inert, 3+ = palm erase,
+    // whatever flavour each finger arrived as (v0.7.12). Same-finger promoted
+    // duplicates alias to one pointer (see InkPointerTracker).
+    private readonly InkPointerTracker _inkPointers = new();
+    private bool _inkPalmActive;
+    // Exactly two ink pointers (v0.7.12): inert pair. A mistouch
+    // second finger must not erase and must not draw a second
+    // line; the live stroke is committed, both fingers do
+    // nothing until a third finger turns it into a hand erase
+    // or the pair lifts / drops to one (instant reset).
+    private bool _inkTwoFingerInert;
+    // Palm ended below 3 pointers: the remaining finger is inert
+    // until it lifts, it must not start writing mid-rub.
+    private bool _inkPalmSuppressed;
+    private DateTime _inkPalmSuppressedSinceUtc = DateTime.MinValue;
+    private DateTime _liveStrokeStartedUtc = DateTime.MinValue;
+    // Decisive palm reset (v0.7.10): board verdict was palm erase
+    // worked, then writing never came back — stuck as eraser
+    // until the pen tool was tapped several times (tool change
+    // reset state). Cause: an aliased pointer entry survives
+    // until EVERY flavour (touch+stylus+mouse) lifts, and the
+    // board does not reliably send every flavour lift, so the
+    // suppressed remainder / palm phase never cleared and the
+    // next finger joined a phantom pointer as "second finger"
+    // = erase again. Fix: palm state resets by itself — on
+    // all-lift, on a fresh single-finger down after the rub, and
+    // on a short timeout — never only on tool tap.
+    private readonly DispatcherTimer _palmResetTimer =
+        new() { Interval = TimeSpan.FromMilliseconds(40) };
+
+    private void ArmPalmResetTimer()
+    {
+        if (!_palmResetTimer.IsEnabled) _palmResetTimer.Start();
+    }
+
+    /// <summary>Force palm/pointer state back to idle: erase
+    /// session committed as one undo, tracker empty, inert flag
+    /// cleared, palm phase idle. The selected pen tool was never
+    /// changed, so the next single finger writes at once.</summary>
+    private void ForceResetPalmState(string reason,
+                                     int? keepTouchId = null)
+    {
+        if (!_inkPalmActive && !_inkPalmSuppressed && !_palmActive
+            && !_inkTwoFingerInert
+            && _inkPointers.Count == 0) return;
+        LogInput($"palm force reset ({reason})", force: true);
+        _palmResetTimer.Stop();
+        if (_palmActive) EndPalmErase(force: true);
+        _inkPalmActive = false;
+        _inkPalmSuppressed = false;
+        _inkTwoFingerInert = false;
+        _inkPalmSuppressedSinceUtc = DateTime.MinValue;
+        _inkPointers.Clear();
+        _palm.Reset();
+        // A fresh finger that triggered this reset keeps its
+        // contact (it is about to write); every phantom contact
+        // from the rub is dropped.
+        if (keepTouchId is int keep)
+        {
+            foreach (var c in _contacts.AllContacts.ToList())
+                if (c.Id != keep) _contacts.Remove(c.Id);
+            SyncActiveTouches();
+        }
+        else TrackTouchClear();
+        _touchId = null;
+        InvalidateVisual(); // duster glyph gone
+    }
+
+    private void PalmResetTimerTick()
+    {
+        var now = DateTime.UtcNow;
+        if (_inkPalmSuppressed
+            && (now - _inkPalmSuppressedSinceUtc).TotalMilliseconds
+                >= InkPointerTracker.SuppressedResetMs)
+        {
+            ForceResetPalmState("suppressed remainder timeout");
+            return;
+        }
+        // Active palm with 2+ pointers still down is NOT timer-
+        // killed for holding still; missed lifts are caught by
+        // the fresh-down stale reset (<=80 ms silence). Timer
+        // only backstops a below-2/suppressed remainder.
+        if ((_inkPalmActive || _palmActive)
+            && _inkPointers.Count < 2
+            && _lastPalmActivityUtc != DateTime.MinValue
+            && (now - _lastPalmActivityUtc).TotalMilliseconds
+                >= InkPointerTracker.PalmStaleResetMs)
+        {
+            ForceResetPalmState("palm activity timeout");
+            return;
+        }
+        if (!_inkPalmActive && !_inkPalmSuppressed && !_palmActive
+            && !_inkTwoFingerInert)
+            _palmResetTimer.Stop();
+    }
+
+    private bool InkToolActive =>
+        PalmLogic.IsInkTool(Tool) && ActiveGeoTool == GeoToolKind.None
+        && !_realPenDown && !PageSwapPending;
+
+    /// <summary>Register an ink pointer-down (touch/stylus/mouse).
+    /// True = handled here (palm erase or suppressed remainder):
+    /// caller must not write with this event.</summary>
+    private bool InkPointerDown(string source, int id, Point pos)
+    {
+        if (!InkToolActive) return false;
+        // Decisive reset (v0.7.10): palm already ended below 3
+        // pointers and this is a genuinely NEW finger landing
+        // (not an alias flavour of the remaining finger): the
+        // rub is over, this finger writes. Without this it
+        // joined the phantom remainder as a second pointer and
+        // palm erase restarted forever (stuck eraser).
+        // v0.7.11: ANY fresh down after the rub resets at once,
+        // even same key / same spot as the phantom remainder
+        // (IsNewFinger gating made the first immediate write
+        // erase and only the second touch write). A down while
+        // palm is active but silent >80 ms is likewise a new
+        // write after missed lifts, not a finger joining a rub
+        // (a joining finger lands while the rub is moving).
+        if ((_inkPalmSuppressed && !_inkPalmActive)
+            || ((_inkPalmActive || _palmActive)
+                && _lastPalmActivityUtc != DateTime.MinValue
+                && (DateTime.UtcNow - _lastPalmActivityUtc)
+                    .TotalMilliseconds
+                    >= InkPointerTracker.PalmStaleResetMs))
+            ForceResetPalmState("fresh down after palm erase",
+                keepTouchId: source == "touch" ? id : null);
+        // Self-heal between gestures: a missed lift must not make
+        // the next single finger a phantom second pointer.
+        if (!_inkPalmActive && !_inkPalmSuppressed && !_touchWriting
+            && !_inkTwoFingerInert
+            && _drag == DragMode.None && !_palmActive)
+            _inkPointers.Clear();
+        var ev = _inkPointers.Down(source, id, pos.X, pos.Y, NowMs);
+        LogInput($"inkPointerDown {source}:{id} ev={ev} " +
+                 $"pointers={_inkPointers.Count}" +
+                 $"[{string.Join(",", _inkPointers.Keys)}] pos={pos}",
+                 force: true);
+        if (_inkPointers.IsPalm)
+        {
+            BeginInkPalm(alwaysDiscard: false);
+            return true;
+        }
+        if (_inkPointers.IsTwoFinger)
+        {
+            EnterTwoFingerInert(discardZigzag: false);
+            return true;
+        }
+        return _inkPalmSuppressed || _inkTwoFingerInert;
+    }
+
+    /// <summary>Second finger landed (v0.7.12): commit the live
+    /// stroke (a mistouch must not destroy annotation), then both
+    /// fingers are inert — no erase, no second line. A shared-id
+    /// zigzag stroke is the one exception: it is already corrupted
+    /// alternating lines, so it is discarded. A third finger
+    /// upgrades this to palm erase; dropping to one finger resets
+    /// instantly so the next fresh touch writes.</summary>
+    private void EnterTwoFingerInert(bool discardZigzag)
+    {
+        if (_inkTwoFingerInert && !discardZigzag) return;
+        LogInput($"twoFinger inert pointers={_inkPointers.Count}" +
+                 $"[{string.Join(",", _inkPointers.Keys)}] " +
+                 $"discardZigzag={discardZigzag}", force: true);
+        if (_touchWriting)
+        {
+            if (discardZigzag) CancelTouchInk();
+            else EndTouchInk(); // commit, never discard on mistouch
+        }
+        else if (_drag == DragMode.Draw)
+        {
+            if (discardZigzag) { _liveStroke = null; ClearLiveInk(); }
+            else FinishLiveStroke();
+            _drag = DragMode.None;
+            _pointerOwner.Release();
+        }
+        _inkTwoFingerInert = true;
+        _touchId = null;
+        _touchVelocity = new Vector(0, 0);
+        _inertiaTimer.Stop();
+    }
+
+    /// <summary>Register an ink pointer move. True = handled here
+    /// (palm erasing at the pointers' centroid, or suppressed).</summary>
+    private bool InkPointerMove(string source, int id, Point pos)
+    {
+        if (!InkToolActive) return false;
+        // Backstop (v0.7.11): a suppressed remainder move resets
+        // state instantly and is inert itself — it never erases
+        // with one finger and never blocks the next fresh down.
+        if (_inkPalmSuppressed && !_inkPalmActive)
+        {
+            ForceResetPalmState("suppressed remainder move");
+            return true;
+        }
+        if (_inkPointers.Count == 0) return false;
+        var ev = _inkPointers.Move(source, id, pos.X, pos.Y, NowMs);
+        if (ev == InkPointerEvent.Split)
+        {
+            // One shared id alternating between two fingers: the
+            // live stroke is a zigzag between them, always discard.
+            LogInput($"inkPointerSplit {source}:{id} " +
+                     $"pointers={_inkPointers.Count}" +
+                     $"[{string.Join(",", _inkPointers.Keys)}]",
+                     force: true);
+            // Split = two fingers share one id: inert pair (the
+            // zigzag stroke is discarded), NOT erase (v0.7.12).
+            if (_inkPointers.IsPalm) BeginInkPalm(alwaysDiscard: true);
+            else EnterTwoFingerInert(discardZigzag: true);
+            return true;
+        }
+        if (_inkPointers.IsPalm)
+        {
+            if (_inkPalmActive) PalmEraseStep();
+            else BeginInkPalm(alwaysDiscard: false);
+            return true;
+        }
+        if (_inkPointers.IsTwoFinger)
+        {
+            // 2-finger rub (v0.7.15): both fingers travelled
+            // together = duster. Landing/mistouch alone (one
+            // finger still, or neither travelled) stays inert.
+            if (_inkPointers.TwoFingerRubQualified())
+                BeginInkPalm(alwaysDiscard: false);
+            else
+                EnterTwoFingerInert(discardZigzag: false);
+            return true;
+        }
+        return _inkPalmSuppressed || _inkTwoFingerInert;
+    }
+
+    /// <summary>Register an ink pointer lift. Palm erase ends
+    /// below 3 pointers as ONE undo unit; a remaining finger
+    /// stays suppressed until it lifts. True = handled here.</summary>
+    private bool InkPointerUp(string source, int id)
+    {
+        if (!_inkPointers.Contains($"{source}:{id}")
+            && !_inkPalmActive && !_inkPalmSuppressed
+            && !_inkTwoFingerInert)
+            return false;
+        int remaining = _inkPointers.Up(source, id);
+        LogInput($"inkPointerUp {source}:{id} remaining={remaining} " +
+                 $"inkPalm={_inkPalmActive} suppressed={_inkPalmSuppressed}",
+                 force: true);
+        if (_inkPalmActive)
+        {
+            if (remaining < InkPointerTracker.PalmPointerCount)
+            {
+                // Rub over: reset INSTANTLY (v0.7.11), whether one
+                // finger remains or none. No suppressed window:
+                // the remaining finger is simply forgotten (its
+                // later moves/lift are inert unknowns), and the
+                // next fresh down writes at once. Suppressed is
+                // set first only so ForceReset does not early-out
+                // when remaining == 0 and contacts still linger.
+                _inkPalmSuppressed = true;
+                _inkPalmSuppressedSinceUtc = DateTime.UtcNow;
+                EndPalmErase(force: true); // one undo for the rub
+                ForceResetPalmState("pointers below 3");
+            }
+            return true;
+        }
+        if (_inkTwoFingerInert)
+        {
+            // Pair dropped to one/none: instant reset, remaining
+            // finger forgotten (its moves are inert unknowns),
+            // next fresh touch writes with no delay (v0.7.11/12).
+            if (remaining < 2)
+                ForceResetPalmState("two-finger pair ended");
+            return true;
+        }
+        if (_inkPalmSuppressed)
+        {
+            if (remaining == 0)
+                ForceResetPalmState("suppressed remainder lifted");
+            return true;
+        }
+        return false;
+    }
+
+    /// <summary>Second ink pointer while the first is active:
+    /// the gesture is a duster, not two strokes. A young stroke
+    /// (fingers landing together to rub) is discarded, never
+    /// committed as stray ink; a long-established stroke the
+    /// teacher really wrote is committed first.</summary>
+    private void BeginInkPalm(bool alwaysDiscard)
+    {
+        if (_inkPalmActive) { PalmEraseStep(); return; }
+        if (PageSwapPending) return;
+        bool young = (DateTime.UtcNow - _liveStrokeStartedUtc)
+                     .TotalMilliseconds < 1200;
+        bool discard = alwaysDiscard || young;
+        LogInput($"inkPalm begin pointers={_inkPointers.Count}" +
+                 $"[{string.Join(",", _inkPointers.Keys)}] " +
+                 $"discardStroke={discard} young={young}", force: true);
+        if (_touchWriting)
+        {
+            if (discard) CancelTouchInk();
+            else EndTouchInk();
+        }
+        else if (_drag == DragMode.Draw)
+        {
+            if (discard) { _liveStroke = null; ClearLiveInk(); }
+            else FinishLiveStroke();
+            _drag = DragMode.None;
+            _pointerOwner.Release();
+        }
+        _inkPalmActive = true;
+        _inkPalmSuppressed = false;
+        _inkTwoFingerInert = false;
+        ArmPalmResetTimer(); // missed lifts reset by timeout
+        var (cx, cy, _) = _inkPointers.Centroid();
+        _palm.Observe(Tool,
+                      Math.Max(InkPointerTracker.PalmPointerCount,
+                               _inkPointers.Count), 40,
+                      false, cx, cy);
+        _touchId = null;
+        _touchVelocity = new Vector(0, 0);
+        _inertiaTimer.Stop();
+        BeginEraseSession(partialOnly: true);
+        _lastPalmActivityUtc = DateTime.UtcNow;
+        _palmPos = new Point(cx, cy);
+        WritingStarted?.Invoke(this, EventArgs.Empty);
+        PalmEraseStep();
+    }
+
+    /// <summary>Clear every touch/palm/stylus flag (window
+    /// deactivated, tool change, page change). A missed TouchUp on
+    /// the board must never leave a phantom contact that makes
+    /// every later finger a "second contact" with no ink.</summary>
+    public void ResetTouchInput(bool commitLive = true)
+    {
+        if (_palmActive) EndPalmErase(force: true);
+        else _palm.Reset();
+        _palmResetTimer.Stop();
+        _inkPointers.Clear();
+        _inkPalmActive = false;
+        _inkPalmSuppressed = false;
+        _inkTwoFingerInert = false;
+        _inkPalmSuppressedSinceUtc = DateTime.MinValue;
+        if (_touchWriting)
+        {
+            if (commitLive) EndTouchInk();
+            else
+            {
+                _touchWriting = false;
+                _touchWritingId = null;
+                _liveStroke = null;
+                ClearLiveInk();
+                if (_drag is DragMode.Draw or DragMode.Erase)
+                    _drag = DragMode.None;
+            }
+        }
+        _touchSuspended = false;
+        _touchResumeGap = false;
+        TrackTouchClear();
+        _touchId = null;
+        _touchEditing = false;
+        _touchVelocity = new Vector(0, 0);
+        _inertiaTimer.Stop();
+        _stylusDown = false;
+        _realPenDown = false;
+        _pointerOwner.Release();
+        _swipeGate.Lift();
+    }
+
+    private void LogInput(string what, bool force = false)
+    {
+        // Board diagnosis: every down/up is logged (force), moves
+        // throttled. error.log shows exactly which flavour the
+        // board sent and why a finger did or did not write.
+        var now = DateTime.UtcNow;
+        if (!force && (now - _lastInputLogUtc).TotalSeconds < 1) return;
+        _lastInputLogUtc = now;
+        ErrorLog.AppendInfo(
+            $"input {what}: owner={_pointerOwner.Owner} drag={_drag} " +
+            $"tool={Tool} geo={ActiveGeoTool} touches={_touches.Count}/{_contacts.Count} " +
+            $"touchWriting={_touchWriting}/{_touchWritingId} " +
+            $"palmPhase={_palm.Phase} palmContacts={_contacts.Count} " +
+            $"inkPointers={_inkPointers.Count}" +
+            $"[{string.Join(",", _inkPointers.Keys)}] " +
+            $"inkPalm={_inkPalmActive} " +
+            $"stylusDown={_stylusDown} realPen={_realPenDown} " +
+            $"swapPending={PageSwapPending}", "Input");
+    }
+
+    /// <summary>True when a touch lands on/near the live stroke:
+    /// it is the same finger whose promoted stylus/mouse event
+    /// started the stroke, not a resting hand elsewhere.</summary>
+    private bool TouchNearLiveStroke(Point pos)
+    {
+        if (_liveStroke == null || _liveStroke.Points.Count == 0)
+            return false;
+        var last = _liveStroke.Points[^1];
+        var screen = PageToScreen(last.X, last.Y);
+        return (pos - screen).Length <= 90;
+    }
 
     public PageCanvas()
     {
@@ -364,7 +870,7 @@ public sealed partial class PageCanvas : FrameworkElement
         // huge page bitmap every frame, and Linear always on Tier 0
         // software rendering. See NoteInteraction / RenderPolicy.
         // Ink is vector geometry, unaffected — AA stays on below.
-        RenderOptions.SetBitmapScalingMode(this, ToWpfScaling(
+        RenderOptions.SetBitmapScalingMode(_baseVisual, ToWpfScaling(
             RenderPolicy.ScalingFor(GraphicsInfo.Tier, interacting: false)));
         _scalingSettleTimer = new DispatcherTimer
         {
@@ -374,10 +880,25 @@ public sealed partial class PageCanvas : FrameworkElement
         {
             _scalingSettleTimer.Stop();
             ApplyScaling(interacting: false);
+            // Zoom settled far from the scale committed ink bitmaps
+            // were supersampled at: re-rasterise at the new scale
+            // so edges stay sharp, never upscaled-soft (v0.7.16).
+            // Never mid-drag or mid-erase: those own the visuals.
+            if (_drag == DragMode.None && _eraseSnapshot == null
+                && InkSupersample.NeedsReRender(
+                    _inkBitmapScale, InkDisplayScale))
+                RebuildInkVisuals();
         };
         // Vector ink must anti-alias (never EdgeMode.Aliased): smooth
         // edges at any zoom/DPI, ink is geometry, not a bitmap.
         RenderOptions.SetEdgeMode(this, EdgeMode.Unspecified);
+        // Supersampled ink bitmaps downscale with Fant only
+        // (v0.7.16), on the ink layers themselves — the base page
+        // bitmap keeps its own Linear/HighQuality policy above.
+        foreach (var inkLayer in new[]
+                 { _inkVisual, _liveInkVisual, _predictedVisual, _liveVisual })
+            RenderOptions.SetBitmapScalingMode(
+                inkLayer, BitmapScalingMode.HighQuality);
 
         _laserTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(30) };
         _laserTimer.Tick += (_, _) =>
@@ -388,6 +909,7 @@ public sealed partial class PageCanvas : FrameworkElement
         };
 
         _inertiaTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(16) };
+        _palmResetTimer.Tick += (_, _) => PalmResetTimerTick();
         _inertiaTimer.Tick += (_, _) =>
         {
             _inertiaVelocity *= 0.92;
@@ -414,13 +936,12 @@ public sealed partial class PageCanvas : FrameworkElement
             FlushEraseQueue();
             FinalizeEraseSession();
         }
+        ResetTouchInput(commitLive: false); // page change: no stale contacts
         PageImage = image;
         PageSizePt = pageSizePt;
         Strokes = strokes;
         _liveStroke = null;
         ClearLiveInk();
-        _touchWriting = false;
-        _touchWritingId = null;
         _selected.Clear(); SelectionChanged?.Invoke(); // always sync selection UI
         PageSwapPending = false;
         MarkInkDirty();
@@ -698,7 +1219,14 @@ public sealed partial class PageCanvas : FrameworkElement
     {
         _baseDirty = false;
         using var dc = _baseVisual.RenderOpen();
-        if (PageSizePt.Width <= 0) return;
+        if (PageSizePt.Width <= 0 || PageSizePt.Height <= 0)
+        {
+            // Document closed: drop old ink visuals/bitmaps.
+            _inkVisual.Children.Clear();
+            _inkVisuals.Clear();
+            _inkBitmapPixels = 0;
+            return;
+        }
         // Recorded in PAGE coordinates; _baseTransform applies the
         // view. Pan/zoom/selection of view never re-records ink.
         var pageRect = new Rect(0, 0, PageSizePt.Width, PageSizePt.Height);
@@ -715,8 +1243,29 @@ public sealed partial class PageCanvas : FrameworkElement
         RebuildInkVisuals();
     }
 
+    /// <summary>Device pixels per page point right now: view scale
+    /// times monitor DPI scale. Supersampled ink rasterises at a
+    /// multiple of this (InkSupersample).</summary>
+    private double InkDisplayScale =>
+        ViewScale * SupersampledInk.DpiScale(this);
+
     private DrawingVisual RecordStrokeVisual(Stroke stroke)
     {
+        // Supersampled bitmap of the exact same geometry when the
+        // tier and canvas budget allow; plain vector otherwise
+        // (Tier 0 weak PC). Stroke data/export never change.
+        if (_inkBitmapPixels < InkSupersample.MaxCanvasPixels)
+        {
+            var raster = SupersampledInk.TryRender(
+                dc => ExportService.DrawStrokeWpf(dc, stroke, 1.0),
+                InkDisplayScale, out long pixels);
+            if (raster != null && _inkBitmapPixels + pixels <= InkSupersample.MaxCanvasPixels)
+            {
+                _inkBitmapPixels += pixels;
+                _inkBitmapScale = InkDisplayScale;
+                return raster;
+            }
+        }
         var visual = new DrawingVisual();
         using var dc = visual.RenderOpen();
         ExportService.DrawStrokeWpf(dc, stroke, 1.0);
@@ -725,6 +1274,7 @@ public sealed partial class PageCanvas : FrameworkElement
 
     private void RebuildInkVisuals()
     {
+        _inkBitmapPixels = 0;
         _inkVisual.Children.Clear();
         _inkVisuals.Clear();
         _eraseMaskedVisuals.Clear();
@@ -755,15 +1305,45 @@ public sealed partial class PageCanvas : FrameworkElement
     /// stroke costs the same per point as a short one.</summary>
     private void DrawLiveLayer()
     {
-        using var dc = _liveVisual.RenderOpen();
+        _liveVisual.Children.Clear();
+        using (_liveVisual.RenderOpen()) { }
         if (_liveStroke == null || PageSizePt.Width <= 0 ||
             _drag == DragMode.Draw)
             return;
-        dc.PushTransform(new TranslateTransform(ViewOffset.X, ViewOffset.Y));
-        dc.PushTransform(new ScaleTransform(ViewScale, ViewScale));
-        ExportService.DrawStrokeWpf(dc, _liveStroke, 1.0, live: true);
-        dc.Pop();
-        dc.Pop();
+        var stroke = _liveStroke;
+        var last = stroke.Points.Count > 0 ? stroke.Points[^1] : null;
+        var key = (stroke, stroke.Points.Count,
+                   last?.X ?? 0, last?.Y ?? 0,
+                   ViewScale, ViewOffset.X, ViewOffset.Y);
+        if (_liveShapeRaster == null || _liveShapeKey != key)
+        {
+            _liveShapeRaster = SupersampledInk.TryRender(
+                dc => ExportService.DrawStrokeWpf(dc, stroke, 1.0, live: true),
+                InkDisplayScale, out _)
+                ?? VectorVisual(
+                    dc => ExportService.DrawStrokeWpf(dc, stroke, 1.0, live: true));
+            _liveShapeRaster.Transform = ViewTransform();
+            _liveShapeKey = key;
+        }
+        _liveVisual.Children.Add(_liveShapeRaster);
+    }
+
+    /// <summary>Page-to-screen transform for live ink visuals.</summary>
+    private TransformGroup ViewTransform() => new()
+    {
+        Children =
+        {
+            new ScaleTransform(ViewScale, ViewScale),
+            new TranslateTransform(ViewOffset.X, ViewOffset.Y),
+        },
+    };
+
+    private static DrawingVisual VectorVisual(Action<DrawingContext> draw)
+    {
+        var visual = new DrawingVisual();
+        using var dc = visual.RenderOpen();
+        draw(dc);
+        return visual;
     }
 
     // ----- Incremental live ink (fast writing) -----
@@ -833,6 +1413,7 @@ public sealed partial class PageCanvas : FrameworkElement
 
     private void ClearLiveInk()
     {
+        _predictedVisual.Children.Clear();
         using (_predictedVisual.RenderOpen()) { }
         _liveInkVisual.Children.Clear();
         _liveStarted = false;
@@ -938,46 +1519,44 @@ public sealed partial class PageCanvas : FrameworkElement
         var lefts = new List<(double X, double Y)> { _livePrevLeft };
         var rights = new List<(double X, double Y)> { _livePrevRight };
         double opacitySum = 0;
+        // Exact HalfWidthAt, NO chunk smoothing (v0.7.15): the
+        // v0.7.7 kernel smoothed each emitted chunk here but
+        // the whole stroke in committed Sections, so live and
+        // committed widths differed and overlapped as a fringe
+        // beside the stroke. Same function, same normal as
+        // Sections = live shape is committed shape.
+        var halves = new List<double> { _livePrevHalf };
         for (int i = 1; i < centers.Count; i++)
         {
             var prev = centers[i - 1];
             var cur = centers[i];
             double dx = cur.X - prev.X, dy = cur.Y - prev.Y;
-            double len = Math.Sqrt(dx * dx + dy * dy);
-            // Direction from neighbours so the normal turns
-            // gradually through the curve (no edge kinks).
+            _liveArcLength += Math.Sqrt(dx * dx + dy * dy);
+            halves.Add(LiveHalfWidth(cur, _liveArcLength));
+            opacitySum += LiveOpacity();
+        }
+        for (int i = 1; i < centers.Count; i++)
+        {
+            var cur = centers[i];
+            // Central-difference normal, exactly as Sections.
+            var behind = centers[Math.Max(0, i - 1)];
             var ahead = centers[Math.Min(centers.Count - 1, i + 1)];
-            double ddx = ahead.X - prev.X, ddy = ahead.Y - prev.Y;
+            double ddx = ahead.X - behind.X, ddy = ahead.Y - behind.Y;
             double dlen = Math.Sqrt(ddx * ddx + ddy * ddy);
             if (dlen < 1e-6) { ddx = 1; ddy = 0; dlen = 1; }
-            _liveArcLength += len;
-            double half = LiveHalfWidth(cur, _liveArcLength);
+            double half = halves[i];
             double nx = -ddy / dlen, ny = ddx / dlen;
             lefts.Add((cur.X + nx * half, cur.Y + ny * half));
             rights.Add((cur.X - nx * half, cur.Y - ny * half));
-            _livePrevHalf = half;
-            opacitySum += LiveOpacity();
+            _livePrevHalf = halves[i];
         }
         var brush = LiveBrush(opacitySum / Math.Max(1, samples.Count));
-        // Joint disc at the segment start, same opaque brush and
-        // exact half-width: adjacent segment polygons share an edge
-        // and anti-aliasing left a hairline seam there. Overlap of
-        // opaque ink is invisible, so the seam is covered.
-        var jointCentre = centers[0];
-        double jointRadius = Math.Max(0.12,
-            Math.Sqrt(Math.Pow(lefts[0].X - jointCentre.X, 2) +
-                      Math.Pow(lefts[0].Y - jointCentre.Y, 2)));
-        bool opaque = !_liveStroke!.IsHighlighterInk;
-        AddLiveVisual(dc =>
-        {
-            DrawRibbonPolygon(dc, brush, lefts, rights);
-            // Opaque ink only: a translucent highlighter disc would
-            // darken where it overlaps.
-            if (opaque)
-                dc.DrawEllipse(brush, null,
-                    new Point(jointCentre.X, jointCentre.Y),
-                    jointRadius, jointRadius);
-        });
+        // NO joint disc (v0.7.15): a disc of radius=half-width at
+        // every segment joint protrudes past the ribbon on bends
+        // and its AA edge read as a different-colour fringe
+        // hugging the stroke. Adjacent segments share the exact
+        // edge points, so the ribbon is continuous without it.
+        AddLiveVisual(dc => DrawRibbonPolygon(dc, brush, lefts, rights));
         _livePrevLeft = lefts[^1];
         _livePrevRight = rights[^1];
         _liveTipCenter = centers[^1].Clone();
@@ -988,17 +1567,15 @@ public sealed partial class PageCanvas : FrameworkElement
         List<(double X, double Y)> lefts,
         List<(double X, double Y)> rights)
     {
-        var geo = new StreamGeometry { FillRule = FillRule.Nonzero };
-        using (var ctx = geo.Open())
-        {
-            ctx.BeginFigure(new Point(lefts[0].X, lefts[0].Y), true, true);
-            for (int i = 1; i < lefts.Count; i++)
-                ctx.LineTo(new Point(lefts[i].X, lefts[i].Y), true, false);
-            for (int i = rights.Count - 1; i >= 0; i--)
-                ctx.LineTo(new Point(rights[i].X, rights[i].Y), true, false);
-        }
-        geo.Freeze();
-        dc.DrawGeometry(brush, null, geo);
+        // Same Bézier ribbon as committed ink (v0.7.3), no edge
+        // pen: live edge is final edge, smooth at any zoom.
+        var outline = new List<(double X, double Y)>(
+            lefts.Count + rights.Count);
+        outline.AddRange(lefts);
+        for (int i = rights.Count - 1; i >= 0; i--) outline.Add(rights[i]);
+        if (outline.Count < 3) return;
+        dc.DrawGeometry(brush, null,
+            ExportService.SmoothRibbonGeometry(outline));
     }
 
     /// <summary>
@@ -1011,21 +1588,20 @@ public sealed partial class PageCanvas : FrameworkElement
     /// </summary>
     private void DrawLiveTip()
     {
-        using var dc = _predictedVisual.RenderOpen();
+        _predictedVisual.Children.Clear();
+        using (_predictedVisual.RenderOpen()) { }
         var stroke = _liveStroke;
         if (stroke == null || _drag != DragMode.Draw ||
             _liveTipCenter == null)
             return;
         var pts = stroke.Points;
-        dc.PushTransform(new TranslateTransform(ViewOffset.X, ViewOffset.Y));
-        dc.PushTransform(new ScaleTransform(ViewScale, ViewScale));
         // Single contact, no move yet: instant dot at final size.
         if (pts.Count == 1 && _livePending.Count == 0)
         {
             double r = LiveDotRadius(pts[0]);
-            dc.DrawEllipse(LiveBrush(LiveOpacity()), null,
-                           new Point(pts[0].X, pts[0].Y), r, r);
-            dc.Pop(); dc.Pop();
+            var brush = LiveBrush(LiveOpacity());
+            var centre = new Point(pts[0].X, pts[0].Y);
+            ShowTipVisual(dc => dc.DrawEllipse(brush, null, centre, r, r));
             return;
         }
         int remStart = Math.Min(pts.Count, Math.Max(1, _liveCurveIndex));
@@ -1038,7 +1614,7 @@ public sealed partial class PageCanvas : FrameworkElement
         var centers = new List<InkPoint> { _liveTipCenter };
         centers.AddRange(_livePending);
         centers.AddRange(samples);
-        if (centers.Count < 2) { dc.Pop(); dc.Pop(); return; }
+        if (centers.Count < 2) return;
         double windowArc = 0;
         for (int i = 1; i < centers.Count; i++)
         {
@@ -1054,32 +1630,41 @@ public sealed partial class PageCanvas : FrameworkElement
             _liveArcLength + windowArc, stroke.PressureSensitive);
         var lefts = sections.Select(s => s.Left).ToList();
         var rights = sections.Select(s => s.Right).ToList();
-        var tipBrush = LiveBrush(LiveOpacity());
-        DrawRibbonPolygon(dc, tipBrush, lefts, rights);
-        // Same joint-disc seam cover where tip meets emitted ink.
-        if (!stroke.IsHighlighterInk)
+        // Exact joint with emitted ink (v0.7.15): Sections taper
+        // narrows the tip start when the window is shorter than
+        // the taper, stepping in from the emitted edge and
+        // leaving a fringe notch. Pin the first edge to the
+        // emitted segment's last edge points.
+        if (lefts.Count > 0)
         {
-            double tipJoint = Math.Max(0.12, sections[0].HalfWidth);
-            dc.DrawEllipse(tipBrush, null,
-                new Point(centers[0].X, centers[0].Y), tipJoint, tipJoint);
+            lefts[0] = _livePrevLeft;
+            rights[0] = _livePrevRight;
         }
-        dc.Pop(); dc.Pop();
+        var tipBrush = LiveBrush(LiveOpacity());
+        // No joint disc here either (v0.7.15 fringe fix): the tip
+        // starts at the exact emitted edge points.
+        ShowTipVisual(dc => DrawRibbonPolygon(dc, tipBrush, lefts, rights));
+    }
+
+    /// <summary>Shows the live tip supersampled like committed ink
+    /// (v0.7.16): the tip is what the eye follows while writing, so
+    /// it gets the same sharp smooth edge, never a stair-stepped
+    /// preview that only smooths on lift. Tier 0 stays vector.</summary>
+    private void ShowTipVisual(Action<DrawingContext> draw)
+    {
+        var visual = SupersampledInk.TryRender(draw, InkDisplayScale, out _)
+                     ?? VectorVisual(draw);
+        visual.Transform = ViewTransform();
+        _predictedVisual.Children.Add(visual);
     }
 
     private void AddLiveVisual(Action<DrawingContext> draw)
     {
-        var visual = new DrawingVisual
-        {
-            Transform = new TransformGroup
-            {
-                Children =
-                {
-                    new ScaleTransform(ViewScale, ViewScale),
-                    new TranslateTransform(ViewOffset.X, ViewOffset.Y)
-                }
-            }
-        };
-        using (var dc = visual.RenderOpen()) draw(dc);
+        // Each emitted slice supersampled (v0.7.16): small bounds,
+        // so the bitmap is tiny and writing stays O(1) per sample.
+        var visual = SupersampledInk.TryRender(draw, InkDisplayScale, out _)
+                     ?? VectorVisual(draw);
+        visual.Transform = ViewTransform();
         _liveInkVisual.Children.Add(visual);
     }
 
@@ -1108,6 +1693,8 @@ public sealed partial class PageCanvas : FrameworkElement
         if (!_touchWriting) return;
         _touchWriting = false;
         _touchWritingId = null;
+        if (_pointerOwner.Owner == PointerOwner.Touch)
+            _pointerOwner.Release();
         if (_drag == DragMode.Draw)
         {
             _liveStroke = null;
@@ -1515,45 +2102,192 @@ public sealed partial class PageCanvas : FrameworkElement
 
     protected override void OnStylusDown(StylusDownEventArgs e)
     {
+        // Boards also report a finger as a stylus: that promoted
+        // event must not end the finger stroke it belongs to
+        // (dot-line-dot: middle touch moves were discarded).
+        bool isPen = e.StylusDevice?.TabletDevice?.Type
+            == TabletDeviceType.Stylus;
+        LogInput($"stylusDown pen={isPen} id={e.StylusDevice?.Id} " +
+                 $"pos={e.GetPosition(this)}", force: true);
+        // Finger-as-stylus: track every device id. A second
+        // distinct finger while the first writes is palm erase,
+        // not a second line in the same stroke (v0.7.9). The
+        // same finger's duplicate aliases to one pointer.
+        if (!isPen && InkPointerDown("stylus",
+                e.StylusDevice?.Id ?? 0, e.GetPosition(this)))
+        { e.Handled = true; return; }
+        if (_touchWriting && !isPen) { e.Handled = true; return; }
+        if (!isPen && _pointerOwner.Owner == PointerOwner.Touch)
+        { e.Handled = true; return; }
+        // Finger reported ONLY as stylus (no touch event follows on
+        // some boards): write directly from the stylus path instead
+        // of relying on mouse promotion, which the handled touch
+        // event can suppress. A later touch event adopts this
+        // stroke (PromotedFingerId), stylus moves feed it below.
+        if (!isPen && !_touchWriting && _drag == DragMode.None &&
+            !PageSwapPending && ActiveGeoTool == GeoToolKind.None &&
+            Tool is ToolKind.Pen or ToolKind.Highlighter or ToolKind.Eraser)
+        {
+            _stylusDown = true;
+            BeginTouchInk(e.GetPosition(this), 40, PromotedFingerId);
+            e.Handled = true;
+            return;
+        }
         _stylusDown = true;
-        if (_touchWriting) EndTouchInk(); // commit finger ink, never discard it
-        EndPalmErase(); // stylus wins: commit any rub, never erase while writing
+        if (isPen) _realPenDown = true;
+        if (_touchWriting)
+        {
+            EndTouchInk(); // commit finger ink, never discard it
+            _pointerOwner.TakeOverByPen();
+            LogInput("pen takeover from finger");
+        }
+        else if (isPen) _pointerOwner.TryClaim(PointerOwner.Stylus);
+        // Real pen wins: commit any rub, never erase while writing.
+        EndPalmErase(force: isPen);
+        if (isPen)
+        {
+            _inkPointers.Clear();
+            _inkPalmSuppressed = false;
+            _inkTwoFingerInert = false;
+        }
         base.OnStylusDown(e); // promotes to mouse: stylus draws with pen tool
+    }
+
+    protected override void OnStylusMove(StylusEventArgs e)
+    {
+        // Finger-as-stylus moves: a second device id (or one id
+        // alternating between two fingers) is palm erase; its
+        // moves must never feed the live stroke (v0.7.9).
+        bool isPenMove = e.StylusDevice?.TabletDevice?.Type
+            == TabletDeviceType.Stylus;
+        if (!isPenMove && InkPointerMove("stylus",
+                e.StylusDevice?.Id ?? 0, e.GetPosition(this)))
+        { e.Handled = true; return; }
+        // Direct stylus path (no mouse promotion needed): finger
+        // strokes started above and pen strokes whose promoted
+        // mouse moves were suppressed both keep writing here.
+        if (_touchWriting && _touchWritingId == PromotedFingerId)
+        {
+            MoveTouchInk(e.GetPosition(this), 40);
+            e.Handled = true;
+            return;
+        }
+        if (!_touchWriting && _drag is DragMode.Draw or DragMode.Erase &&
+            _pointerOwner.Owner == PointerOwner.Stylus)
+        {
+            double pressure = 0.5;
+            try
+            {
+                var pts = e.StylusDevice?.GetStylusPoints(this);
+                if (pts == null) throw new InvalidOperationException();
+                if (pts.Count > 0)
+                    pressure = Math.Clamp(pts[^1].PressureFactor, 0.05, 1.0);
+            }
+            catch { }
+            MoveTouchInk(e.GetPosition(this), 40, pressure);
+            e.Handled = true;
+            return;
+        }
+        base.OnStylusMove(e);
     }
 
     protected override void OnStylusUp(StylusEventArgs e)
     {
+        bool isPenUp = e.StylusDevice?.TabletDevice?.Type
+            == TabletDeviceType.Stylus;
+        LogInput($"stylusUp pen={isPenUp} id={e.StylusDevice?.Id}",
+                 force: true);
         _stylusDown = false;
+        _realPenDown = false;
+        // Palm lift: ends below 3 pointers, one undo (v0.7.9).
+        if (!isPenUp && InkPointerUp("stylus",
+                e.StylusDevice?.Id ?? 0))
+        { e.Handled = true; return; }
+        if (_touchWriting && _touchWritingId == PromotedFingerId)
+        {
+            MoveTouchInk(e.GetPosition(this), 40);
+            EndTouchInk();
+            e.Handled = true;
+            return;
+        }
         base.OnStylusUp(e);
         // Hand may still be rubbing after the stylus lifts: its touch
         // contacts were tracked all along, so the duster can start now
         // without the teacher lifting and re-touching.
-        if (_touches.Count > 0) TryStartPalmErase();
+        if (_contacts.Count > 0) TryStartPalmErase();
     }
 
     protected override void OnStylusLeave(StylusEventArgs e)
     {
-        // Never let a stale stylus flag block touch/palm input forever.
-        if (_drag is not (DragMode.Draw or DragMode.Shape or DragMode.Erase))
-            _stylusDown = false;
+        // Always clear stylus flags (v0.7.5): a flag left set by a
+        // leave mid-drag blocked touch/palm input afterwards. A
+        // promoted-finger stroke is committed, never left hanging;
+        // a real pen stroke keeps its drag (capture may return),
+        // only the down flags reset.
+        _stylusDown = false;
+        _realPenDown = false;
+        if ((_inkPalmActive || _inkPalmSuppressed || _inkTwoFingerInert)
+            && InkPointerUp("stylus", e.StylusDevice?.Id ?? 0))
+        { base.OnStylusLeave(e); return; }
+        if (_touchWriting && _touchWritingId == PromotedFingerId)
+            EndTouchInk();
         base.OnStylusLeave(e);
     }
 
     protected override void OnLostMouseCapture(MouseEventArgs e)
     {
-        if (_drag == DragMode.None) _stylusDown = false;
+        // Capture lost mid-drag (board/OS stole it): finish the
+        // stroke/erase instead of leaving it hanging forever.
+        // Our own release on mouse-up is flagged and ignored.
+        if (!_releasingCapture &&
+            _drag is DragMode.Draw or DragMode.Shape or DragMode.Erase)
+        {
+            LogInput("lost mouse capture, finishing drag");
+            if (_drag == DragMode.Erase)
+            {
+                CommitEraseSession();
+                InvalidateVisual();
+            }
+            else FinishLiveStroke();
+            _drag = DragMode.None;
+            _pointerOwner.Release();
+            _stylusDown = false;
+        }
+        else if (_drag == DragMode.None) _stylusDown = false;
         base.OnLostMouseCapture(e);
     }
 
     /// <summary>Stylus is actively laying ink (suppresses palm erase).
     /// Mere stylus-down state must not block hand-rub detection.</summary>
-    private bool StylusWriting => _stylusDown &&
+    // A finger stroke started by its promoted stylus event sets
+    // _stylusDown too; that is TOUCH writing, not a real pen, and
+    // must never suppress palm erase (v0.7.7).
+    private bool StylusWriting => _stylusDown && !_touchWriting &&
         _drag is DragMode.Draw or DragMode.Shape or DragMode.Erase;
 
     protected override void OnMouseLeftButtonDown(MouseButtonEventArgs e)
     {
+        // Finger promoted to mouse: track it. A second finger's
+        // mouse-down far from the writer is palm erase; the same
+        // finger's promotion aliases to one pointer (v0.7.9).
+        // A real pen's promotion is not a finger pointer.
+        bool penMouse = e.StylusDevice?.TabletDevice?.Type
+            == TabletDeviceType.Stylus;
+        if (!penMouse && InkPointerDown("mouse", 0,
+                e.GetPosition(this)))
+        { e.Handled = true; return; }
+        // Promoted mouse event for the writing finger: touch owns
+        // this stroke, promotion must not end/restart it.
+        if (_touchWriting) { e.Handled = true; return; }
+        // First flavour owns the drag; a promoted duplicate from
+        // another flavour is ignored, never a restart.
+        var flavour = e.StylusDevice != null
+            ? PointerOwner.Stylus : PointerOwner.Mouse;
+        if (_drag != DragMode.None &&
+            !_pointerOwner.TryClaim(flavour))
+        { e.Handled = true; return; }
+        _pointerOwner.TryClaim(flavour);
         base.OnMouseLeftButtonDown(e);
-        if (_touchWriting) EndTouchInk(); // commit finger ink first
         var pos = e.GetPosition(this);
         if (TryEyedropperPick(pos)) { e.Handled = true; return; }
         _inertiaTimer.Stop();
@@ -1616,6 +2350,7 @@ public sealed partial class PageCanvas : FrameworkElement
                     break;
                 case ToolKind.Pen:
                 case ToolKind.Highlighter:
+                    _liveStrokeStartedUtc = DateTime.UtcNow;
                     bool snapped = Tool == ToolKind.Pen && TryBeginEdgeSnap(pos);
                     _liveStroke = NewStroke(snapped ? SnapToEdge(pos) : pos, PressureOf(e));
                     _drag = DragMode.Draw;
@@ -1956,13 +2691,31 @@ public sealed partial class PageCanvas : FrameworkElement
 
     protected override void OnMouseMove(MouseEventArgs e)
     {
+        // Shared mouse id alternating between two fingers splits
+        // into two pointers -> palm erase; the zigzag stroke is
+        // discarded, never committed (v0.7.9).
+        bool penMouseMove = e.StylusDevice?.TabletDevice?.Type
+            == TabletDeviceType.Stylus;
+        if (!penMouseMove
+            && e.LeftButton == MouseButtonState.Pressed
+            && InkPointerMove("mouse", 0, e.GetPosition(this)))
+        { e.Handled = true; return; }
+        if (_touchWriting)
+        {
+            // Fallback: touch adopted the stroke but touch moves
+            // stopped arriving (board sends only promoted mouse
+            // moves). After a short silence, mouse moves feed the
+            // finger stroke so the middle path is never lost.
+            if ((DateTime.UtcNow - _lastTouchMoveUtc).TotalMilliseconds > 120 &&
+                e.LeftButton == MouseButtonState.Pressed)
+                MoveTouchInk(e.GetPosition(this), 40);
+            e.Handled = true;
+            return;
+        }
         base.OnMouseMove(e);
         var pos = e.GetPosition(this);
-        if (Tool == ToolKind.Eraser)
-        {
-            _eraserPos = pos;
-            if (_drag != DragMode.Erase) InvalidateVisual();
-        }
+        if (Tool == ToolKind.Eraser && _drag == DragMode.Erase)
+            _eraserPos = pos; // hover shows nothing
         if (GeometryMouseMove(pos, e.LeftButton == MouseButtonState.Pressed))
             return;
 
@@ -2063,7 +2816,7 @@ public sealed partial class PageCanvas : FrameworkElement
                 return;
             }
             case DragMode.Shape:
-                if (_liveStroke != null && e.LeftButton == MouseButtonState.Pressed)
+                if (_liveStroke != null) // drag active: promoted finger moves may report no button
                 {
                     var p = ScreenToPage(pos);
                     bool freePath = IntelligentShapes ||
@@ -2088,7 +2841,7 @@ public sealed partial class PageCanvas : FrameworkElement
                 }
                 return;
             case DragMode.Draw:
-                if (_liveStroke != null && e.LeftButton == MouseButtonState.Pressed)
+                if (_liveStroke != null) // drag active: promoted finger moves may report no button
                 {
                     // Collect EVERY stylus sample since the last event
                     // (coalesced packets: boards report faster than
@@ -2145,7 +2898,7 @@ public sealed partial class PageCanvas : FrameworkElement
                 }
                 return;
             case DragMode.Erase:
-                if (e.LeftButton == MouseButtonState.Pressed) EraseAt(pos);
+                EraseAt(pos); // drag active, button state unreliable on boards
                 return;
         }
     }
@@ -2224,9 +2977,20 @@ public sealed partial class PageCanvas : FrameworkElement
 
     protected override void OnMouseLeftButtonUp(MouseButtonEventArgs e)
     {
+        bool penMouseUp = e.StylusDevice?.TabletDevice?.Type
+            == TabletDeviceType.Stylus;
+        if (!penMouseUp && InkPointerUp("mouse", 0))
+        { e.Handled = true; return; }
+        if (_touchWriting) { e.Handled = true; return; }
         base.OnMouseLeftButtonUp(e);
         var pos = e.GetPosition(this);
+        // Final point at the lift position for every flavour
+        // (touch already did this; mouse/stylus truncated the
+        // tail on a fast lift).
+        AddFinalMousePoint(pos, PressureOf(e));
+        _releasingCapture = true;
         ReleaseMouseCapture();
+        _releasingCapture = false;
         _swipeGate.Lift();
         if (GeometryMouseUp(pos))
         {
@@ -2246,6 +3010,7 @@ public sealed partial class PageCanvas : FrameworkElement
                 break;
             case DragMode.Erase:
                 CommitEraseSession();
+                InvalidateVisual(); // duster gone on lift
                 break;
             case DragMode.SelectRect:
             {
@@ -2285,7 +3050,53 @@ public sealed partial class PageCanvas : FrameworkElement
                 break;
         }
         _drag = DragMode.None;
+        _pointerOwner.Release();
         e.Handled = true;
+    }
+
+    /// <summary>Lift-position point for mouse/stylus drags:
+    /// draw appends it, shape endpoint lands on it, eraser
+    /// erases under it. No-op for other drags.</summary>
+    private void AddFinalMousePoint(Point pos, double pressure)
+    {
+        if (_drag == DragMode.Erase) { EraseAt(pos); return; }
+        if (_liveStroke == null) return;
+        if (_drag == DragMode.Shape)
+        {
+            bool freePath = IntelligentShapes ||
+                _liveStroke.Kind is ShapeKind.Polyline or ShapeKind.Curve;
+            var p = ScreenToPage(pos);
+            if (freePath)
+            {
+                var last = _liveStroke.Points[^1];
+                if (Math.Abs(p.X - last.X) + Math.Abs(p.Y - last.Y) > 0.04)
+                    _liveStroke.Points.Add(new InkPoint(p.X, p.Y, pressure));
+            }
+            else if (_liveStroke.Points.Count > 1)
+            {
+                var end = new InkPoint(p.X, p.Y);
+                if (_liveStroke.Kind == ShapeKind.Square ||
+                    (Keyboard.Modifiers & ModifierKeys.Shift) != 0)
+                    end = ShapeGeometry.Constrain(
+                        _liveStroke.Kind, _liveStroke.Points[0], end);
+                _liveStroke.Points[1] = end;
+            }
+            return;
+        }
+        if (_drag != DragMode.Draw) return;
+        var effective = _snapSegment != null ? SnapToEdge(pos) : pos;
+        var page = ScreenToPage(effective);
+        var lastPt = _liveStroke.Points[^1];
+        if (Math.Abs(page.X - lastPt.X) + Math.Abs(page.Y - lastPt.Y) <= 0.04)
+            return;
+        double dyn = DynamicPressure(
+            new InkPoint(page.X, page.Y), pressure,
+            Math.Max(1.0, (DateTime.UtcNow - _lastInkAt).TotalMilliseconds));
+        _liveStroke.Points.Add(_snapSegment != null
+            ? new InkPoint(page.X, page.Y, dyn)
+            : InkSmoothing.FilterPoint(lastPt,
+                new InkPoint(page.X, page.Y, dyn)));
+        AppendLiveInk();
     }
 
     protected override void OnMouseRightButtonDown(MouseButtonEventArgs e)
@@ -2420,7 +3231,9 @@ public sealed partial class PageCanvas : FrameworkElement
     /// exactly like the stylus path (same stroke, same commit).</summary>
     private void BeginTouchInk(Point pos, double contactSize, int touchId)
     {
+        _liveStrokeStartedUtc = DateTime.UtcNow;
         WritingStarted?.Invoke(this, EventArgs.Empty);
+        _pointerOwner.TryClaim(PointerOwner.Touch);
         _touchWriting = true;
         _touchWritingId = touchId;
         _touchId = touchId;
@@ -2447,7 +3260,8 @@ public sealed partial class PageCanvas : FrameworkElement
         BeginLiveInk();
     }
 
-    private void MoveTouchInk(Point pos, double contactSize)
+    private void MoveTouchInk(Point pos, double contactSize,
+                              double? pressureOverride = null)
     {
         if (_drag == DragMode.Erase)
         {
@@ -2455,6 +3269,23 @@ public sealed partial class PageCanvas : FrameworkElement
             return;
         }
         if (_drag != DragMode.Draw || _liveStroke == null) return;
+        if (_touchResumeGap)
+        {
+            _touchResumeGap = false;
+            // Finger moved while a ghost/second contact suspended
+            // writing: start a fresh stroke here instead of drawing
+            // a straight chord across the gap. Small movement just
+            // continues the same stroke.
+            var lastScreen = PageToScreen(_liveStroke.Points[^1].X,
+                                          _liveStroke.Points[^1].Y);
+            if ((pos - lastScreen).Length > 24)
+            {
+                int id = _touchWritingId ?? PromotedFingerId;
+                EndTouchInk();
+                BeginTouchInk(pos, contactSize, id);
+                return;
+            }
+        }
         var now = DateTime.UtcNow;
         double elapsedMs = Math.Max(1.0,
             (now - _lastInkAt).TotalMilliseconds);
@@ -2464,7 +3295,8 @@ public sealed partial class PageCanvas : FrameworkElement
         var last = _liveStroke.Points[^1];
         double pressure = DynamicPressure(
             new InkPoint(target.X, target.Y),
-            InkDynamics.FingerPressure(contactSize), elapsedMs);
+            pressureOverride ?? InkDynamics.FingerPressure(contactSize),
+            elapsedMs);
         // Filter the target once (jitter), then subdivide the gap:
         // touch reports far fewer samples than a stylus, and fast
         // finger writing must not facet into straight chords.
@@ -2472,8 +3304,8 @@ public sealed partial class PageCanvas : FrameworkElement
             ? new InkPoint(target.X, target.Y, pressure)
             : InkSmoothing.FilterPoint(last,
                   new InkPoint(target.X, target.Y, pressure));
-        double maxStep = Math.Clamp(3.0 / Math.Max(0.2, ViewScale),
-                                    0.8, 6.0);
+        double maxStep = Math.Clamp(2.0 / Math.Max(0.2, ViewScale),
+                                    0.6, 3.0);
         foreach (var pt in InkDynamics.Subdivide(last, filtered, maxStep))
         {
             var l = _liveStroke.Points[^1];
@@ -2487,6 +3319,10 @@ public sealed partial class PageCanvas : FrameworkElement
     {
         _touchWriting = false;
         _touchWritingId = null;
+        _touchSuspended = false;
+        _touchResumeGap = false;
+        if (_pointerOwner.Owner == PointerOwner.Touch)
+            _pointerOwner.Release();
         if (_drag == DragMode.Draw)
             FinishLiveStroke();
         else if (_drag == DragMode.Erase)
@@ -2505,7 +3341,41 @@ public sealed partial class PageCanvas : FrameworkElement
         // prevents mouse promotion; finger ink is handled explicitly
         // here so it can never double-draw through promotion.
         _inertiaTimer.Stop();
+        // Fresh touch after a rub (v0.7.11): reset BEFORE tracking
+        // so this finger is never rejected as a blob/second
+        // contact against a phantom remainder — it writes on
+        // this first touch, not the second. Same for a palm
+        // silent >80 ms (missed lifts).
+        if ((_inkPalmSuppressed && !_inkPalmActive)
+            || ((_inkPalmActive || _palmActive)
+                && _lastPalmActivityUtc != DateTime.MinValue
+                && (DateTime.UtcNow - _lastPalmActivityUtc)
+                    .TotalMilliseconds
+                    >= InkPointerTracker.PalmStaleResetMs))
+            ForceResetPalmState("fresh touch after palm erase");
+        // Stale palmActive (missed lift): clean up before anything.
+        if (_palmActive && PalmLogic.IsStale(_lastPalmActivityUtc,
+                                             DateTime.UtcNow))
+        {
+            LogInput("stale palm cleanup", force: true);
+            EndPalmErase();
+            TrackTouchClear();
+            _touchId = null;
+        }
         var pos = e.GetTouchPoint(this).Position;
+        // Stale contacts (missed TouchUp/Leave) made every new
+        // finger a 'second contact' -> palm candidate -> no ink.
+        if (_touches.Count > 0 && !_touchWriting && !_palmActive &&
+            _drag == DragMode.None &&
+            (DateTime.UtcNow - _lastTouchActivityUtc).TotalSeconds > 1.5)
+        {
+            LogInput($"pruning {_touches.Count} stale touches", force: true);
+            TrackTouchClear();
+            _palm.Lift();
+            _touchId = null;
+        }
+        _lastTouchActivityUtc = DateTime.UtcNow;
+        _lastTouchMoveUtc = DateTime.UtcNow;
         if (EyedropperArmed)
         {
             TryEyedropperPick(pos);
@@ -2513,21 +3383,120 @@ public sealed partial class PageCanvas : FrameworkElement
             return;
         }
         double contactSize = ContactSize(e, this);
-        _touches[e.TouchDevice.Id] = (pos, contactSize);
+        // Ghost mirror of the writing finger: reject outright,
+        // first finger keeps writing untouched. NOT for ink tools
+        // (v0.7.12: 2 contacts inert, 3+ contacts = palm erase).
+        if (_touchWriting && _touches.Count == 1
+            && !PalmLogic.IsInkTool(Tool))
+        {
+            var first = _touches.Values.First().Pos;
+            if (PalmLogic.IsMirrorGhost(first.X, first.Y, pos.X, pos.Y,
+                                        ActualWidth, ActualHeight))
+            {
+                LogInput("mirror ghost rejected", force: true);
+                e.Handled = true;
+                return;
+            }
+        }
+        // A touch that IS the writing finger (promoted-event
+        // adoption) must never be rejected as a second contact.
+        // ROOT CAUSE of "2/3 fingers write instead of erase"
+        // (v0.7.7): adoption also fired for any NEW finger landing
+        // within 90 DIP of the live stroke tip — exactly where a
+        // hand lands to erase — removing the writer contact and
+        // making the extra finger the writer, so the contact
+        // count never reached 2/3. Adoption is now only possible
+        // when no real writer contact is tracked (promoted event
+        // arrived first / writer contact already gone); a new
+        // finger beside a tracked writer is a new finger.
+        bool writerTracked = _touchWritingId is int wid
+            && wid != PromotedFingerId && _contacts.Contains(wid);
+        bool adoptionCandidate =
+            (_touchWriting && !writerTracked
+                && (_touchWritingId == PromotedFingerId ||
+                    TouchNearLiveStroke(pos)))
+            || (!_touchWriting && _contacts.Count == 0 &&
+                _drag is DragMode.Draw or DragMode.Erase &&
+                _pointerOwner.Owner is PointerOwner.Mouse
+                    or PointerOwner.Stylus &&
+                Tool is ToolKind.Pen or ToolKind.Highlighter
+                    or ToolKind.Eraser &&
+                (!_realPenDown || TouchNearLiveStroke(pos)));
+        if (adoptionCandidate && _touchWritingId is int oldWriterId
+            && oldWriterId != e.TouchDevice.Id)
+            TrackTouchRemove(oldWriterId); // board changed the id
+        bool rejected = TrackTouchDown(
+            e.TouchDevice.Id, pos, contactSize,
+            adoptionCandidate ? null
+                : _touchWriting ? _touchWritingId : null);
         e.TouchDevice.Capture(this);
         e.Handled = true;
+        LogInput($"touchDown id={e.TouchDevice.Id} size={contactSize:0} pos={pos}" +
+                 (rejected ? " REJECTED (first finger wins)" : ""),
+                 force: true);
+        // All-flavour pointer count decides (v0.7.9): a touch far
+        // from a promoted-stylus/mouse writer is a second finger
+        // (palm erase), never an adoption of that stroke. The
+        // same finger's touch aliases near the writer and adopts.
+        if (InkPointerDown("touch", e.TouchDevice.Id, pos)) return;
+        if (rejected)
+        {
+            // Inert for writing (first finger wins), but a
+            // deliberate rub / third finger is a hand: the palm
+            // machine must see ALL contacts or the duster can
+            // never start (v0.7.7). Resting palm: no rub, no erase.
+            TryStartPalmErase();
+            return;
+        }
+        // Stroke already writing from this finger's promoted
+        // stylus event: adopt the real touch id, never restart.
+        if (_touchWriting && adoptionCandidate)
+        {
+            _touchWritingId = e.TouchDevice.Id;
+            _touchId = e.TouchDevice.Id;
+            _contacts.MarkEstablished(e.TouchDevice.Id);
+            _realPenDown = false;
+            _stylusDown = false;
+            LogInput("touch adopted promoted-finger stroke", force: true);
+            return;
+        }
+
+        // Race (v0.7.3): the finger's promoted mouse/stylus event
+        // arrived BEFORE this touch event and already started the
+        // stroke. Touch adopts it without restarting, so touch
+        // moves supply the whole middle path (dot-line-dot fix
+        // for the opposite event order too).
+        if (!_touchWriting && adoptionCandidate)
+        {
+            _pointerOwner.AdoptByTouch();
+            _realPenDown = false;
+            _stylusDown = false;
+            _touchWriting = true;
+            _touchWritingId = e.TouchDevice.Id;
+            _touchId = e.TouchDevice.Id;
+            _contacts.MarkEstablished(e.TouchDevice.Id);
+            LogInput("touch adopted promoted stroke");
+            return;
+        }
 
         // Resting palm/fingers while the stylus writes: track only.
         // No ink, no pan, no erase — the writing hand is safe.
         if (StylusWriting) return;
 
-        // Second contact while finger-writing: commit what was
-        // written (never discard — that was the lift-and-write
-        // miss), then the hand may rub-erase.
-        if (_touchWriting && _touches.Count > 1) EndTouchInk();
+        // Decisive rule (v0.7.8): a second contact with an ink
+        // tool is palm erase at once (TryStartPalmErase commits
+        // the current stroke first, never discards it).
+        if (_touchWriting && _contacts.Count > 1)
+            LogInput("extra contact: palm erase takes over",
+                     force: true);
 
         if (TryStartPalmErase()) return;
-        if (_palm.IsCandidate || _touches.Count > 1)
+        // Rub candidate forming blocks new ink/pan — except when
+        // the only other contact is a rejected resting palm and
+        // this is the single active finger: it writes, and its
+        // moves still feed the palm machine for a proven rub.
+        if ((_palm.IsCandidate || _contacts.Count > 1)
+            && (_touchWriting || _touches.Count != 1))
         {
             // Rub candidate forming: stop panning and undo the small
             // pan the first finger made, so the page does not jump
@@ -2584,39 +3553,80 @@ public sealed partial class PageCanvas : FrameworkElement
 
     protected override void OnTouchMove(TouchEventArgs e)
     {
+        if (_contacts.IsRejected(e.TouchDevice.Id))
+        {
+            // Inert for writing/pan, but its movement is exactly
+            // what proves a deliberate rub: feed the palm machine
+            // (v0.7.7). A resting palm that does not rub with the
+            // writer never erases; the stroke is untouched.
+            var rp = e.GetTouchPoint(this).Position;
+            TrackTouchMove(e.TouchDevice.Id, rp, ContactSize(e, this));
+            _lastTouchActivityUtc = DateTime.UtcNow;
+            if (InkPointerMove("touch", e.TouchDevice.Id, rp)) { }
+            else if (_palmActive) PalmEraseStep();
+            else TryStartPalmErase();
+            e.Handled = true;
+            return;
+        }
         if (!_touches.ContainsKey(e.TouchDevice.Id))
         {
-            base.OnTouchMove(e);
-            return;
+            // Board changed the contact id mid-stroke: adopt it as
+            // the writing finger instead of dropping every move.
+            if (_touchWriting && _touches.Count <= 1)
+            {
+                TrackTouchClear();
+                _touchWritingId = e.TouchDevice.Id;
+                _touchId = e.TouchDevice.Id;
+            }
+            else
+            {
+                base.OnTouchMove(e);
+                return;
+            }
         }
         var pos = e.GetTouchPoint(this).Position;
         double contactSize = ContactSize(e, this);
-        _touches[e.TouchDevice.Id] = (pos, contactSize);
+        TrackTouchMove(e.TouchDevice.Id, pos, contactSize);
+        _lastTouchActivityUtc = DateTime.UtcNow;
+        _lastTouchMoveUtc = DateTime.UtcNow;
         e.Handled = true;
+        // Second finger by move (down suppressed): palm erase at
+        // the centroid, never a second line (v0.7.9).
+        if (InkPointerMove("touch", e.TouchDevice.Id, pos)) return;
 
-        if (StylusWriting) return; // resting hand: tracked, inert
+        if (StylusWriting && !_touchWriting) return; // resting hand
         if (_touchEditing)
         {
             if (e.TouchDevice.Id == _touchId) SelectDragTo(pos);
             return;
         }
-        if (_palmActive) { PalmEraseStep(); return; }
-        // One finger writing NEVER becomes palm mid-stroke, however
-        // large the contact: it writes until it lifts.
-        if (_touchWriting && _touches.Count == 1)
+        if (_palmActive)
         {
+            if (PalmLogic.IsStale(_lastPalmActivityUtc, DateTime.UtcNow))
+            {
+                EndPalmErase(force: true);
+                _inkPointers.Clear();
+                _inkPalmSuppressed = false;
+                _inkTwoFingerInert = false;
+                TrackTouchClear();
+                TrackTouchMove(e.TouchDevice.Id, pos, contactSize);
+                ResumeRemainingTouch();
+                return;
+            }
+            PalmEraseStep(); return;
+        }
+        // First finger wins: writing continues with extra contacts
+        // down; only a proven palm rub interrupts it.
+        if (_touchWriting)
+        {
+            if (_contacts.Count > 1 && TryStartPalmErase()) return;
             if (e.TouchDevice.Id == _touchWritingId)
                 MoveTouchInk(pos, contactSize);
             return;
         }
         if (TryStartPalmErase()) return;
-        if (_palm.IsCandidate || _touches.Count > 1) return; // rub forming
-        if (_touchWriting)
-        {
-            if (e.TouchDevice.Id == _touchWritingId)
-                MoveTouchInk(pos, contactSize);
-            return;
-        }
+        if ((_palm.IsCandidate || _contacts.Count > 1)
+            && _touches.Count != 1) return; // rub forming
         if (_touchId == null || e.TouchDevice.Id != _touchId) return;
         var now = DateTime.UtcNow;
         double dt = Math.Max(0.001, (now - _touchLastAt).TotalSeconds);
@@ -2647,20 +3657,101 @@ public sealed partial class PageCanvas : FrameworkElement
         ApplyPanDelta(delta.X, delta.Y); // lock-aware: vertical-only in fullscreen
     }
 
+    protected override void OnTouchLeave(TouchEventArgs e)
+    {
+        // Contact slid off / board cancelled it: same cleanup as
+        // lift, so no stale contact blocks the next finger.
+        LogInput($"touchLeave id={e.TouchDevice.Id}", force: true);
+        OnTouchUp(e);
+    }
+
+    protected override void OnLostTouchCapture(TouchEventArgs e)
+    {
+        if (_contacts.Contains(e.TouchDevice.Id))
+        {
+            LogInput($"lostTouchCapture id={e.TouchDevice.Id}", force: true);
+            OnTouchUp(e);
+        }
+        base.OnLostTouchCapture(e);
+    }
+
+    /// <summary>Back to exactly one contact after a second/ghost
+    /// contact: that finger takes over without needing a fresh
+    /// TouchDown (which will never come for a finger already down).
+    /// Ink tools start writing at its current position; Pointer
+    /// resumes panning from there.</summary>
+    private void ResumeRemainingTouch()
+    {
+        // Remaining finger after a palm rub is inert until lift.
+        if (_inkPalmSuppressed) return;
+        if (_touches.Count != 1 || _palmActive || _touchWriting ||
+            _touchEditing || StylusWriting || PageSwapPending) return;
+        var (id, contact) = _touches.First();
+        _palm.Reset();
+        var action = FingerLogic.Decide(Tool, 1, StylusWriting,
+                                        PageSwapPending);
+        if (action == FingerAction.Ink && ActiveGeoTool == GeoToolKind.None)
+        {
+            LogInput($"touch resume remaining id={id}", force: true);
+            BeginTouchInk(contact.Pos, contact.Size, id);
+            return;
+        }
+        if (Tool == ToolKind.Pointer)
+        {
+            _touchId = id;
+            _touchLast = contact.Pos;
+            _touchStart = contact.Pos;
+            _touchStartOffset = ViewOffset;
+            _touchStartAt = DateTime.UtcNow;
+            _touchLastAt = DateTime.UtcNow;
+            _touchSwipeFired = false;
+            _touchVelocity = new Vector(0, 0);
+        }
+    }
+
     protected override void OnTouchUp(TouchEventArgs e)
     {
+        _lastTouchActivityUtc = DateTime.UtcNow;
+        // Multi-pointer palm lift: ends below 3 pointers
+        // as one undo; contact bookkeeping still cleaned here.
+        if (InkPointerUp("touch", e.TouchDevice.Id))
+        {
+            TrackTouchRemove(e.TouchDevice.Id);
+            e.TouchDevice.Capture(null);
+            _swipeGate.Lift();
+            e.Handled = true;
+            return;
+        }
+        if (_contacts.IsRejected(e.TouchDevice.Id))
+        {
+            // Inert contact lifted: writing untouched, but if it
+            // was part of an erasing hand the rub ends only when
+            // EVERY contact has lifted (one undo unit).
+            TrackTouchRemove(e.TouchDevice.Id);
+            e.TouchDevice.Capture(null);
+            if (_palmActive)
+            {
+                // Below 3 contacts the hand erase ends (2 never erase).
+                if (_contacts.Count < PalmLogic.RubContactCount)
+                    EndPalmErase();
+                else PalmEraseStep();
+            }
+            e.Handled = true;
+            return;
+        }
+        LogInput($"touchUp id={e.TouchDevice.Id}", force: true);
         _swipeGate.Lift();
         if (_touchEditing)
         {
             if (e.TouchDevice.Id != _touchId)
             {
-                _touches.Remove(e.TouchDevice.Id);
+                TrackTouchRemove(e.TouchDevice.Id);
                 e.TouchDevice.Capture(null);
                 e.Handled = true;
                 return;
             }
             _touchEditing = false;
-            _touches.Remove(e.TouchDevice.Id);
+            TrackTouchRemove(e.TouchDevice.Id);
             e.TouchDevice.Capture(null);
             EndSelectDrag();
             _touchId = null;
@@ -2669,28 +3760,51 @@ public sealed partial class PageCanvas : FrameworkElement
         }
         if (_touchWriting && e.TouchDevice.Id == _touchWritingId)
         {
-            _touches.Remove(e.TouchDevice.Id);
+            // Final point at the lift position, path never truncated
+            // (skipped while suspended: that point would chord).
+            if (!_touchSuspended)
+                MoveTouchInk(e.GetTouchPoint(this).Position,
+                             ContactSize(e, this));
+            TrackTouchRemove(e.TouchDevice.Id);
             e.TouchDevice.Capture(null);
             EndTouchInk(); // commit finger ink like stylus ink
             _touchId = null;
             if (_touches.Count == 0) _palm.Lift();
+            else ResumeRemainingTouch(); // remaining finger writes on
             e.Handled = true;
             return;
         }
         bool wasPan = _touchId != null && e.TouchDevice.Id == _touchId;
-        _touches.Remove(e.TouchDevice.Id);
+        TrackTouchRemove(e.TouchDevice.Id);
         e.TouchDevice.Capture(null);
         if (_palmActive)
         {
-            // Rub session ends when the hand fully lifts; one undo unit.
+            // Hand erase ends below 3 contacts; one undo unit.
             // Tool was never switched, so the pen is live again at once.
-            if (_touches.Count == 0) EndPalmErase();
+            if (_contacts.Count < PalmLogic.RubContactCount)
+                EndPalmErase();
             else PalmEraseStep();
             e.Handled = true;
             return;
         }
         if (_touches.Count == 0) _palm.Lift(); // candidate dropped
-        if (!wasPan) { e.Handled = true; return; }
+        // Extra/ghost contact lifted: suspended writing resumes on
+        // the original finger, gap-checked on its next move.
+        if (_touchWriting && _touchSuspended && _touches.Count == 1)
+        {
+            _touchSuspended = false;
+            _touchResumeGap = true;
+            _palm.Reset();
+            LogInput("touch writing resumed", force: true);
+            e.Handled = true;
+            return;
+        }
+        if (!wasPan)
+        {
+            ResumeRemainingTouch();
+            e.Handled = true;
+            return;
+        }
         _touchId = null;
         if (_touchSwipeFired) _touchVelocity = new Vector(0, 0);
         if (_touchVelocity.Length > 60 && LockMode != MoveLock.Locked &&
@@ -2707,19 +3821,56 @@ public sealed partial class PageCanvas : FrameworkElement
     private bool TryStartPalmErase()
     {
         if (_palmActive) return true;
-        if (_touchWriting && _touches.Count == 1) return false;
+        if (_touchWriting && _contacts.Count == 1) return false;
         if (PageSwapPending) return false; // never erase the wrong page
-        if (_touches.Count == 0) return false;
-        double maxSize = _touches.Values.Max(t => t.Size);
+        if (_contacts.Count == 0) return false;
+        // ALL contacts, rejected-for-writing included: first
+        // finger wins protects the stroke, it must not hide a
+        // deliberate rub or a hand from the duster (v0.7.7).
+        var all = _contacts.AllContacts;
         var (cx, cy, _) = PalmLogic.Centroid(
-            _touches.Values.Select(t => (t.Pos.X, t.Pos.Y)).ToList());
-        var phase = _palm.Observe(Tool, _touches.Count, maxSize,
-                                  StylusWriting, cx, cy);
+            all.Select(t => (t.X, t.Y)).ToList());
+        // v0.7.12: 3+ contacts erase immediately; 2 never erase.
+        var phase = _palm.ObserveContacts(Tool,
+            all.Select(t => (t.Id, t.X, t.Y, t.Size)).ToList(),
+            StylusWriting);
+        string sig = $"{Tool}|{_contacts.Count}|{phase}|{StylusWriting}";
+        if (sig != _lastPalmLogSig)
+        {
+            _lastPalmLogSig = sig;
+            LogInput($"palm check contacts={_contacts.Count} " +
+                     $"active={_contacts.ActiveCount} phase={phase} " +
+                     $"stylusWriting={StylusWriting}", force: true);
+        }
         if (phase != PalmPhase.Erasing) return false;
+        // Fingers landing together to rub: the young stroke is
+        // stray ink, discard it. A long-established stroke the
+        // teacher really wrote is committed first (v0.7.9).
+        if (_touchWriting)
+        {
+            bool young = (DateTime.UtcNow - _liveStrokeStartedUtc)
+                         .TotalMilliseconds < 1200;
+            if (young) CancelTouchInk();
+            else EndTouchInk();
+        }
+        else if (_drag == DragMode.Draw)
+        {
+            // Audit fix: a mouse/stylus live stroke must not hang
+            // through the erase session and commit on a later up.
+            bool young = (DateTime.UtcNow - _liveStrokeStartedUtc)
+                         .TotalMilliseconds < 1200;
+            if (young) { _liveStroke = null; ClearLiveInk(); }
+            else FinishLiveStroke();
+            _drag = DragMode.None;
+            _pointerOwner.Release();
+        }
+        _inkTwoFingerInert = false;
         _touchId = null; // panning stops, duster takes over
         _touchVelocity = new Vector(0, 0);
         _inertiaTimer.Stop();
+        ArmPalmResetTimer(); // missed lifts reset by timeout
         BeginEraseSession(partialOnly: true);
+        _lastPalmActivityUtc = DateTime.UtcNow;
         _palmPos = new Point(cx, cy); // rub path starts at the hand
         WritingStarted?.Invoke(this, EventArgs.Empty); // hide popovers/panel
         PalmEraseStep();
@@ -2728,10 +3879,26 @@ public sealed partial class PageCanvas : FrameworkElement
 
     private void PalmEraseStep()
     {
-        if (!_palmActive || _touches.Count == 0) return;
-        var points = _touches.Values.Select(t => (t.Pos.X, t.Pos.Y)).ToList();
+        if (!_palmActive) return;
+        // Multi-pointer palm erases at the ink pointers' centroid
+        // (fingers may have arrived as stylus/mouse, with no touch
+        // contacts at all); touch palm uses the contacts.
+        List<(double X, double Y)> points;
+        double maxSize;
+        if (_inkPalmActive && _inkPointers.Count > 0)
+        {
+            points = _inkPointers.Positions.ToList();
+            maxSize = 40;
+        }
+        else
+        {
+            if (_contacts.Count == 0) return;
+            var all = _contacts.AllContacts;
+            points = all.Select(t => (t.X, t.Y)).ToList();
+            maxSize = all.Max(t => t.Size);
+        }
+        _lastPalmActivityUtc = DateTime.UtcNow;
         var (cx, cy, spread) = PalmLogic.Centroid(points);
-        double maxSize = _touches.Values.Max(t => t.Size);
         var centre = new Point(cx, cy);
         _palmRadius = PalmLogic.EraseRadius(spread, maxSize);
 
@@ -2744,10 +3911,18 @@ public sealed partial class PageCanvas : FrameworkElement
     }
 
     /// <summary>Ends the rub: everything erased becomes one undoable
-    /// action (same event the eraser tool uses).</summary>
-    private void EndPalmErase()
+    /// action (same event the eraser tool uses). A multi-pointer
+    /// palm still holding 2+ pointers never ends from a stray
+    /// touch-up of another flavour; only below-2 (InkPointerUp)
+    /// or an explicit force (reset / real pen) ends it.</summary>
+    private void EndPalmErase(bool force = false)
     {
+        if (_inkPalmActive
+            && _inkPointers.Count >= InkPointerTracker.PalmPointerCount
+            && !force)
+            return;
         bool wasErasing = _palmActive;
+        _inkPalmActive = false;
         _palm.Lift(); // pen tool was never switched: live again now
         if (!wasErasing) return;
         CommitEraseSession();
@@ -2756,26 +3931,12 @@ public sealed partial class PageCanvas : FrameworkElement
 
     private void DrawPalmFeedback(DrawingContext dc)
     {
+        // Nothing on hover/select: a duster glyph only while the
+        // hand is actively erasing, gone on lift.
         if (_palmActive)
-            DrawEraserBox(dc, _palmPos, _palmRadius);
-        else if (Tool == ToolKind.Eraser && _eraserPos is { } pos)
-            DrawEraserBox(dc, pos, EraserRadiusDip);
-    }
-
-    /// <summary>Note-style eraser box: a small rounded rectangle
-    /// showing exactly the area that will be erased.</summary>
-    private static void DrawEraserBox(DrawingContext dc, Point centre,
-                                      double radiusDip)
-    {
-        // Circle exactly the size of the erased area, strong ring:
-        // the teacher sees precisely what the hand is removing.
-        double r = Math.Max(17, radiusDip);
-        dc.DrawEllipse(
-            new SolidColorBrush(Color.FromArgb(64, 248, 113, 113)),
-            new Pen(new SolidColorBrush(Color.FromArgb(235, 220, 38, 38)), 2.2),
-            centre, r, r);
-        dc.DrawEllipse(new SolidColorBrush(Color.FromArgb(235, 220, 38, 38)),
-            null, centre, 2.2, 2.2);
+            DusterGlyph.Draw(dc, _palmPos, _palmRadius);
+        else if (_drag == DragMode.Erase && _eraserPos is { } pos)
+            DusterGlyph.Draw(dc, pos, EraserRadiusDip);
     }
 
     // ----- Helpers -----
@@ -3470,8 +4631,8 @@ public sealed partial class PageCanvas : FrameworkElement
         if (st.Kind != ShapeKind.Freehand)
         {
             foreach (var seg in ShapeGeometry.Segments(st))
-                if (EraserGeometry.DistToSegmentSq(seg.X1, seg.Y1, a.X, a.Y, b.X, b.Y) <= r2 ||
-                    EraserGeometry.DistToSegmentSq(seg.X2, seg.Y2, a.X, a.Y, b.X, b.Y) <= r2)
+                if (EraserGeometry.SegSegDistSq(seg.X1, seg.Y1, seg.X2, seg.Y2,
+                        a.X, a.Y, b.X, b.Y) <= r2)
                     return true;
             return false;
         }
@@ -3484,9 +4645,7 @@ public sealed partial class PageCanvas : FrameworkElement
             // the midpoint, so a crossing eraser path still hits.
             // Squared distances: no sqrt per point (v0.6.7).
             var p = pts[i - 1]; var q = pts[i];
-            if (EraserGeometry.DistToSegmentSq(p.X, p.Y, a.X, a.Y, b.X, b.Y) <= r2 ||
-                EraserGeometry.DistToSegmentSq(q.X, q.Y, a.X, a.Y, b.X, b.Y) <= r2 ||
-                EraserGeometry.DistToSegmentSq((p.X + q.X) / 2, (p.Y + q.Y) / 2,
+            if (EraserGeometry.SegSegDistSq(p.X, p.Y, q.X, q.Y,
                     a.X, a.Y, b.X, b.Y) <= r2)
                 return true;
         }

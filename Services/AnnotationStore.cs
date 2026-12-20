@@ -111,7 +111,11 @@ public static class AnnotationStore
     public static string FileIdentity(string path)
     {
         var info = new FileInfo(path);
-        string raw = $"{Path.GetFullPath(path).ToLowerInvariant()}|{info.Length}|{info.LastWriteTimeUtc.Ticks}";
+        // Synthetic documents (blank page) have a unique path whose
+        // file need not exist: path-only identity, never throw.
+        long len = info.Exists ? info.Length : 0;
+        long ticks = info.Exists ? info.LastWriteTimeUtc.Ticks : 0;
+        string raw = $"{Path.GetFullPath(path).ToLowerInvariant()}|{len}|{ticks}";
         byte[] hash = SHA256.HashData(Encoding.UTF8.GetBytes(raw));
         return Convert.ToHexString(hash)[..32].ToLowerInvariant();
     }
@@ -160,6 +164,30 @@ public static class AnnotationStore
             }
         }
         return Empty(originalSizes);
+    }
+
+    /// <summary>Like LoadDocument but reports whether an autosave
+    /// actually parsed. Corrupt main+.bak must not override valid
+    /// annotations embedded in a .ink project.</summary>
+    public static bool TryLoadDocument(
+        string sourcePath,
+        IReadOnlyList<(double WidthPt, double HeightPt)> originalSizes,
+        out LoadedAnnotations loaded)
+    {
+        loaded = Empty(originalSizes);
+        string file;
+        try { file = PathFor(sourcePath); } catch { return false; }
+        foreach (string candidate in new[] { file, file + ".bak" })
+        {
+            try
+            {
+                if (!File.Exists(candidate)) continue;
+                var parsed = ParseDocument(File.ReadAllText(candidate), originalSizes);
+                if (parsed != null) { loaded = parsed; return true; }
+            }
+            catch { }
+        }
+        return false;
     }
 
     private static LoadedAnnotations Empty(
@@ -254,6 +282,10 @@ public static class AnnotationStore
                 if (text.Contains("\"Strokes\":[{", StringComparison.Ordinal) ||
                     text.Contains("\"Pages\":[{", StringComparison.Ordinal))
                     return true;
+                // Main autosave exists and is readable but empty:
+                // ink was deleted; stale .bak must not resurrect badge.
+                if (candidate == file && text.Contains("\"Strokes\"", StringComparison.Ordinal))
+                    return false;
             }
         }
         catch { /* badge is best-effort */ }
@@ -299,7 +331,7 @@ public static class AnnotationStore
                 Strokes = clean
             };
             string file = PathFor(annotationsDir, sourcePath);
-            string tmp = file + ".tmp";
+            string tmp = file + "." + Guid.NewGuid().ToString("N") + ".tmp";
             File.WriteAllText(tmp, JsonSerializer.Serialize(doc, JsonOptions));
             // Atomic replace keeping previous good copy as .bak
             // (no whole-file copy: audit write amplification).

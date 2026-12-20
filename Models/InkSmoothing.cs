@@ -32,16 +32,21 @@ public static class InkSmoothing
         pts.Add(raw[^1].Clone());
         if (pts.Count < 3) return pts;
 
-        // 2) Pressure low-pass: each sample blends with its neighbours so
-        //    width changes gradually, like a real fountain pen.
-        var pressures = new double[pts.Count];
-        for (int i = 0; i < pts.Count; i++)
+        // 2) Pressure low-pass, two passes (v0.7.3): board pressure
+        //    is quantised/jittery and width scallops on both edges
+        //    read as stair-steps. Two neighbour blends keep width
+        //    change gradual like a real fountain pen.
+        for (int pass = 0; pass < 2; pass++)
         {
-            double prev = pts[Math.Max(0, i - 1)].P;
-            double next = pts[Math.Min(pts.Count - 1, i + 1)].P;
-            pressures[i] = 0.25 * prev + 0.5 * pts[i].P + 0.25 * next;
+            var pressures = new double[pts.Count];
+            for (int i = 0; i < pts.Count; i++)
+            {
+                double prev = pts[Math.Max(0, i - 1)].P;
+                double next = pts[Math.Min(pts.Count - 1, i + 1)].P;
+                pressures[i] = 0.25 * prev + 0.5 * pts[i].P + 0.25 * next;
+            }
+            for (int i = 0; i < pts.Count; i++) pts[i].P = pressures[i];
         }
-        for (int i = 0; i < pts.Count; i++) pts[i].P = pressures[i];
 
         // 3) Midpoint quadratic smoothing: curve passes through segment
         //    midpoints with the raw samples as control points, sampled
@@ -96,7 +101,7 @@ public static class InkSmoothing
             return samples;
         }
         double approxLen = Dist(p0, b) + Dist(b, p2);
-        int steps = Math.Clamp((int)Math.Ceiling(approxLen / 1.0), 2, 64);
+        int steps = Math.Clamp((int)Math.Ceiling(approxLen / 0.3), 2, 256);
         for (int s = 1; s <= steps; s++)
             samples.Add(Quadratic(p0, b, p2, (double)s / steps));
         return samples;
@@ -158,7 +163,7 @@ public static class InkSmoothing
                 continue;
             }
             int steps = Math.Clamp(
-                (int)Math.Ceiling(Dist(p1, p2) / 1.0), 1, 64);
+                (int)Math.Ceiling(Dist(p1, p2) / 0.3), 1, 256);
             for (int s = 1; s <= steps; s++)
                 samples.Add(CatmullRom(p0, p1, p2, p3, (double)s / steps));
         }
@@ -169,7 +174,7 @@ public static class InkSmoothing
         List<InkPoint> samples, InkPoint from, InkPoint to)
     {
         int steps = Math.Clamp(
-            (int)Math.Ceiling(Dist(from, to) / 1.0), 1, 64);
+            (int)Math.Ceiling(Dist(from, to) / 0.3), 1, 256);
         for (int s = 1; s <= steps; s++)
         {
             double t = (double)s / steps;
@@ -207,8 +212,11 @@ public static class InkSmoothing
         // flicks missed). 0.82 tiny moves -> 0.99 fast; the curve
         // sampling, not input lag, shapes the line.
         double alpha = Math.Clamp(0.82 + dist * 0.04, 0.82, 0.99);
+        // Pressure blends slower than position (0.45, restored
+        // v0.7.15): 0.35 lagged width behind the hand, so the
+        // live edge trailed the committed edge as a fringe.
         return new InkPoint(last.X + dx * alpha, last.Y + dy * alpha,
-                            last.P + (raw.P - last.P) * 0.75);
+                            last.P + (raw.P - last.P) * 0.45);
     }
 
     /// <summary>Predicted next point for live rendering only (never

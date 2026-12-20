@@ -750,10 +750,10 @@
                                  selected front slot, same as pen. The
                                  eyedropper is the sixth grid cell. -->
                             <controls:ColorWheel x:Name="ShapeColorWheelControl"
-                                                 Width="126" Height="126"
+                                                 Width="136" Height="136"
                                                  HorizontalAlignment="Center"
                                                  Margin="0,10,0,0"
-                                                 ToolTip="Colour wheel — drag to pick any colour for shapes and geometry"/>
+                                                 ToolTip="Colour wheel — tap a segment, dark outside to light inside"/>
                             <Slider x:Name="ShapeBrightnessSlider" Minimum="0.02"
                                     Maximum="1" Value="1" Margin="0,6,0,0"
                                     ToolTip="Colour brightness"/>
@@ -1005,8 +1005,8 @@
                             <ColumnDefinition Width="Auto"/>
                             <ColumnDefinition Width="*"/>
                         </Grid.ColumnDefinitions>
-                        <controls:ColorWheel x:Name="ColorWheelControl" Width="150" Height="150"
-                                             ToolTip="Drag to pick any custom colour (front five unchanged)"/>
+                        <controls:ColorWheel x:Name="ColorWheelControl" Width="176" Height="176"
+                                             ToolTip="Tap a colour segment — dark outside, light inside (front five unchanged)"/>
                         <StackPanel Grid.Column="1" Margin="14,0,0,0">
                             <TextBlock Text="COLOUR WHEEL" Foreground="{StaticResource MutedBrush}"
                                        FontSize="11" FontWeight="Bold"/>
@@ -1111,8 +1111,8 @@
                             <ColumnDefinition Width="Auto"/>
                             <ColumnDefinition Width="*"/>
                         </Grid.ColumnDefinitions>
-                        <controls:ColorWheel x:Name="HlColorWheelControl" Width="150" Height="150"
-                                             ToolTip="Drag to pick any custom colour (front five unchanged)"/>
+                        <controls:ColorWheel x:Name="HlColorWheelControl" Width="176" Height="176"
+                                             ToolTip="Tap a colour segment — dark outside, light inside (front five unchanged)"/>
                         <StackPanel Grid.Column="1" Margin="14,0,0,0">
                             <TextBlock Text="COLOUR WHEEL" Foreground="{StaticResource MutedBrush}"
                                        FontSize="11" FontWeight="Bold"/>
@@ -1313,10 +1313,9 @@
                     <TextBlock x:Name="PageColourHint" Foreground="{StaticResource TextBrush}"
                                FontSize="12.5" TextWrapping="Wrap" Margin="0,7,0,0"
                                Text="New pages will use this colour until you change it."/>
-                    <WrapPanel x:Name="PageColourPanel" Margin="0,10,0,0"/>
-                    <controls:ColorWheel x:Name="PageColourWheel" Width="150" Height="150"
+                    <controls:ColorWheel x:Name="PageColourWheel" Width="196" Height="196"
                                          HorizontalAlignment="Center" Margin="0,10,0,0"
-                                         ToolTip="Drag to pick any page colour"/>
+                                         ToolTip="Tap a colour segment — dark outside, light inside, white centre"/>
                     <Grid Margin="0,8,0,2">
                         <Path Data="{StaticResource IconSun}" Width="17" Height="17" Stretch="Uniform" Stroke="{StaticResource MutedBrush}" StrokeThickness="1.8" StrokeStartLineCap="Round" StrokeEndLineCap="Round" ToolTip="Brightness"/>
                     </Grid>
@@ -1470,7 +1469,7 @@
                               Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
                               StrokeThickness="1.9" StrokeLineJoin="Round" Fill="Transparent"/>
                     </Button>
-                    <Button x:Name="ScreenToolbarBtn" Style="{StaticResource ToolButton}"
+                    <Button x:Name="ScreenToolbarBtn" Style="{StaticResource ToolButton}" Foreground="#86EFAC"
                             ToolTip="Screen annotate: bubble over browser / any app, tap bubble to write on it"
                             Click="ScreenAnnotate_Click">
                         <Path Data="{StaticResource IconScreen}" Width="18" Height="18" Stretch="Uniform"
@@ -1495,13 +1494,13 @@
                     <StackPanel x:Name="ThicknessPanel" Orientation="Horizontal" VerticalAlignment="Center"/>
                     <Border Style="{StaticResource Divider}"/>
 
-                    <Button x:Name="UndoBtn" Style="{StaticResource ToolButton}" ToolTip="Undo (Ctrl+Z)" Click="Undo_Click">
+                    <Button x:Name="UndoBtn" Style="{StaticResource ToolButton}" Foreground="#93C5FD" ToolTip="Undo (Ctrl+Z)" Click="Undo_Click">
                         <Path Data="{StaticResource IconUndo}" Width="17" Height="17" Stretch="Uniform"
                               Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
                               StrokeThickness="1.9" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
                               StrokeLineJoin="Round" Fill="Transparent"/>
                     </Button>
-                    <Button x:Name="RedoBtn" Style="{StaticResource ToolButton}" ToolTip="Redo (Ctrl+Y)" Click="Redo_Click">
+                    <Button x:Name="RedoBtn" Style="{StaticResource ToolButton}" Foreground="#5EEAD4" ToolTip="Redo (Ctrl+Y)" Click="Redo_Click">
                         <Path Data="{StaticResource IconRedo}" Width="17" Height="17" Stretch="Uniform"
                               Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
                               StrokeThickness="1.9" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
@@ -1523,16 +1522,16 @@
                                        Margin="4,0,0,0" VerticalAlignment="Center"/>
                         </StackPanel>
                     </Button>
-                    <Button Style="{StaticResource ToolButton}" Content="−" FontSize="17"
+                    <Button Style="{StaticResource ToolButton}" Content="−" FontSize="17" FontWeight="Bold" Foreground="#67E8F9"
                             ToolTip="Zoom out" Click="ZoomOut_Click"/>
                     <TextBlock x:Name="ZoomLabel" Text="100%" Foreground="{StaticResource AccentSoftBrush}"
                                FontWeight="Bold" FontSize="12.5" Width="46" TextAlignment="Center"
                                VerticalAlignment="Center"/>
-                    <Button Style="{StaticResource ToolButton}" Content="+" FontSize="16"
+                    <Button Style="{StaticResource ToolButton}" Content="+" FontSize="16" FontWeight="Bold" Foreground="#67E8F9"
                             ToolTip="Zoom in" Click="ZoomIn_Click"/>
                     <!-- Fullscreen tab switch (⏪/⏩): beside zoom, only in
                          fullscreen; wraps around, never exits fullscreen. -->
-                    <Button x:Name="PrevTabBtn" Style="{StaticResource ToolButton}"
+                    <Button x:Name="PrevTabBtn" Style="{StaticResource ToolButton}" Foreground="#A5B4FC"
                             Width="44" Height="44" Visibility="Collapsed" IsEnabled="False"
                             ToolTip="Previous tab (wraps to the last tab)"
                             Click="PrevTab_Click">
@@ -1541,7 +1540,7 @@
                               StrokeThickness="2.4" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
                               StrokeLineJoin="Round" Fill="Transparent"/>
                     </Button>
-                    <Button x:Name="NextTabBtn" Style="{StaticResource ToolButton}"
+                    <Button x:Name="NextTabBtn" Style="{StaticResource ToolButton}" Foreground="#A5B4FC"
                             Width="44" Height="44" Visibility="Collapsed" IsEnabled="False"
                             ToolTip="Next tab (wraps to the first tab)"
                             Click="NextTab_Click">
@@ -1553,22 +1552,22 @@
 
                     <Border Style="{StaticResource Divider}"/>
 
-                    <Button Style="{StaticResource ToolButton}" ToolTip="Previous page (PageUp)" Click="PrevPage_Click">
+                    <Button Style="{StaticResource ToolButton}" Foreground="#93C5FD" ToolTip="Previous page (PageUp)" Click="PrevPage_Click">
                         <Path Data="{StaticResource IconPrev}" Width="17" Height="17" Stretch="Uniform"
                               Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
                               StrokeThickness="2.4" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
                               StrokeLineJoin="Round" Fill="Transparent"/>
                     </Button>
-                    <Button x:Name="CountBtn" Style="{StaticResource ToolButton}" Width="62"
+                    <Button x:Name="CountBtn" Style="{StaticResource ToolButton}" Width="62" Foreground="#E0E7FF"
                             Content="– / –" FontWeight="Bold" FontSize="12.5"
                             ToolTip="Slide list on/off" Click="Count_Click"/>
-                    <Button Style="{StaticResource ToolButton}" ToolTip="Next page (PageDown)" Click="NextPage_Click">
+                    <Button Style="{StaticResource ToolButton}" Foreground="#93C5FD" ToolTip="Next page (PageDown)" Click="NextPage_Click">
                         <Path Data="{StaticResource IconNext}" Width="17" Height="17" Stretch="Uniform"
                               Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
                               StrokeThickness="2.4" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
                               StrokeLineJoin="Round" Fill="Transparent"/>
                     </Button>
-                    <Button x:Name="AddPageToolbarBtn" Style="{StaticResource ToolButton}"
+                    <Button x:Name="AddPageToolbarBtn" Style="{StaticResource ToolButton}" Foreground="#86EFAC" FontWeight="Bold"
                             Content="＋" FontSize="15" IsEnabled="False"
                             ToolTip="Add blank page after this one, matching slide colour (Ctrl+Shift+N)"
                             Click="AddPage_Click"/>

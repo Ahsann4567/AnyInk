@@ -22,12 +22,38 @@ public sealed class InkSettings
     public string CustomPenColor { get; set; } = InkPalette.DefaultCustomColor;
     public string CustomHighlighterColor { get; set; } = InkPalette.DefaultCustomColor;
     public double PenThickness { get; set; } = InkPalette.PenThicknessDefault;
+    /// <summary>Per-pen-type thickness memory (v0.7.3): fountain,
+    /// brush and pencil each remember their own last thickness, so
+    /// switching pen never silently rescales the chosen value.
+    /// Keyed by PenType name; missing entries migrate from the
+    /// legacy shared PenThickness. PenThickness itself stays as
+    /// the current type's value for downgrade compatibility.</summary>
+    public Dictionary<string, double> PenThicknessByType { get; set; } = new();
+    /// <summary>Last pen type chosen (restored on restart).</summary>
+    public PenType PenType { get; set; } = PenType.Fountain;
+
+    /// <summary>Same thickness for every pen/brush (v0.7.4 fixed):
+    /// ThicknessFor ignores the type, SetThicknessFor writes the
+    /// one shared value to every entry.</summary>
+    public double ThicknessFor(PenType type) =>
+        InkPalette.ClampPenThickness(PenThickness);
+
+    public void SetThicknessFor(PenType type, double value)
+    {
+        PenThickness = InkPalette.ClampPenThickness(value);
+        foreach (var t in Enum.GetValues<PenType>())
+            PenThicknessByType[t.ToString()] = PenThickness;
+    }
     /// <summary>One-time v0.7.1 migration marker: settings saved while
     /// the shifted-up 4.5 was the pen default get the restored 3.0
     /// default once, instead of keeping the too-thick smartboard ink
     /// forever. Set on every save from v0.7.1 on, so a deliberate
     /// later choice of 4.5 is never reset again.</summary>
     public bool PenThicknessDefaultRestored { get; set; }
+    /// <summary>One-time v0.7.4 marker: fixed presets 1.5/2.0/2.5
+    /// with the same 2.0 default for every pen. Saved pre-v0.7.4
+    /// thickness resets once to 2.0; slider choices after kept.</summary>
+    public bool FixedThicknessPresets { get; set; }
     public double HighlighterThickness { get; set; } =
         InkPalette.HighlighterThicknessDefault;
 
@@ -65,6 +91,12 @@ public sealed class InkSettings
                 PenThickness = InkPalette.PenThicknessDefault;
             PenThicknessDefaultRestored = true;
         }
+        if (!FixedThicknessPresets)
+        {
+            PenThickness = InkPalette.PenThicknessDefault; // 2.0
+            PenThicknessByType.Clear();
+            FixedThicknessPresets = true;
+        }
         return this;
     }
 
@@ -79,6 +111,12 @@ public sealed class InkSettings
         CustomPenColor = ColorMath.ParseHex(CustomPenColor) ?? InkPalette.DefaultCustomColor;
         CustomHighlighterColor = ColorMath.ParseHex(CustomHighlighterColor) ?? InkPalette.DefaultCustomColor;
         PenThickness = InkPalette.ClampPenThickness(PenThickness);
+        if (!Enum.IsDefined(PenType)) PenType = PenType.Fountain;
+        // One shared thickness for every pen/brush (v0.7.4).
+        var byType = new Dictionary<string, double>();
+        foreach (var type in Enum.GetValues<PenType>())
+            byType[type.ToString()] = PenThickness;
+        PenThicknessByType = byType;
         HighlighterThickness = InkPalette.ClampHighlighterThickness(HighlighterThickness);
         ShapeThickness = InkPalette.ClampShapeThickness(ShapeThickness);
         if (!Enum.IsDefined(EraserMode)) EraserMode = EraserMode.Partial;

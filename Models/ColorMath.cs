@@ -208,6 +208,70 @@ public static class ColorMath
         return ((byte)(sumR / count), (byte)(sumG / count), (byte)(sumB / count));
     }
 
+    // ----- Segmented round colour wheel (v0.7.13) -----
+    // Like a printed colour fan: 24 hues around, 6 rings, DARK on the
+    // outside gradually LIGHT toward the centre, white hub. One tap on
+    // a segment selects that exact colour immediately.
+    public const int WheelHues = 24;
+    public const int WheelRings = 6;
+    public const double WheelCenterFraction = 0.16;
+
+    // Ring 0 = outermost (darkest) .. ring 5 = innermost (lightest).
+    private static readonly (double S, double V)[] WheelRingHsv =
+    {
+        (1.00, 0.36), (1.00, 0.55), (1.00, 0.78),
+        (0.92, 1.00), (0.58, 1.00), (0.26, 1.00),
+    };
+
+    /// <summary>Exact colour of one wheel segment. Ring -1 = white hub.</summary>
+    public static string WheelSegmentColor(int hueIndex, int ringIndex)
+    {
+        if (ringIndex < 0) return "#FFFFFFFF";
+        int hue = ((hueIndex % WheelHues) + WheelHues) % WheelHues;
+        int ring = Math.Clamp(ringIndex, 0, WheelRings - 1);
+        var (sat, val) = WheelRingHsv[ring];
+        var (r, g, b) = HsvToRgb(hue * 360.0 / WheelHues, sat, val);
+        return ToHex(r, g, b);
+    }
+
+    /// <summary>Segment under a polar point: angle clockwise from top
+    /// (0 = top/red, 90 = right), radius 0..1 of the wheel radius.
+    /// Null outside the wheel; ring -1 is the white centre hub.</summary>
+    public static (int HueIndex, int RingIndex)? WheelSegmentAt(
+        double angleFromTopDeg, double radiusFraction)
+    {
+        if (double.IsNaN(angleFromTopDeg) || double.IsNaN(radiusFraction)
+            || radiusFraction > 1.0) return null;
+        if (radiusFraction <= WheelCenterFraction) return (0, -1);
+        double step = 360.0 / WheelHues;
+        double a = ((angleFromTopDeg % 360) + 360) % 360;
+        int hue = (int)Math.Floor((a + step / 2) / step) % WheelHues;
+        double t = (radiusFraction - WheelCenterFraction)
+                   / (1 - WheelCenterFraction); // 0 inner .. 1 outer
+        int fromInner = Math.Clamp((int)Math.Floor(t * WheelRings),
+                                   0, WheelRings - 1);
+        return (hue, WheelRings - 1 - fromInner);
+    }
+
+    /// <summary>Nearest wheel segment to an arbitrary colour, for the
+    /// selected-segment ring. Near-white maps to the hub.</summary>
+    public static (int HueIndex, int RingIndex) NearestWheelSegment(string? hex)
+    {
+        var (_, r, g, b) = SplitHex(hex);
+        var (h, s, v) = RgbToHsv(r, g, b);
+        if (s < 0.10 && v > 0.92) return (0, -1);
+        double step = 360.0 / WheelHues;
+        int hue = (int)Math.Round(h / step) % WheelHues;
+        int best = 0; double bestDist = double.MaxValue;
+        for (int ring = 0; ring < WheelRings; ring++)
+        {
+            var (rs, rv) = WheelRingHsv[ring];
+            double d = (s - rs) * (s - rs) * 1.6 + (v - rv) * (v - rv);
+            if (d < bestDist) { bestDist = d; best = ring; }
+        }
+        return (hue, best);
+    }
+
     /// <summary>Recent-colours rule: newest first, de-duplicated
     /// (case-insensitive), capped. Returns a new list.</summary>
     public static List<string> PushRecent(IEnumerable<string>? recent, string color, int cap = 12)

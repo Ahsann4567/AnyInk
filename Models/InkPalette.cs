@@ -72,17 +72,17 @@ public static class InkPalette
 
     public const double PenThicknessMin = 0.5;
     public const double PenThicknessMax = 24.0;
-    public const double PenThicknessDefault = 3.0;
+    public const double PenThicknessDefault = 2.0;
 
     public const double HighlighterThicknessMin = 2.0;
     public const double HighlighterThicknessMax = 64.0;
     public const double HighlighterThicknessDefault = 20.0;
 
     /// <summary>Toolbar three circles, pen values (small/medium/large).
-    /// Restored in v0.7.1 to the pre-v0.6.0 options: the shifted-up
-    /// values looked too thick on the smartboard. The slider range is
-    /// unchanged, so bolder than the large circle stays selectable.</summary>
-    public static readonly double[] PenThicknessPresets = { 2.0, 4.5, 9.0 };
+    /// FIXED decision (v0.7.4, teacher): 1.5 / 2.0 / 2.5, the same
+    /// for every brush and pen; the popover slider is for anyone
+    /// who wants more or less than the circles.</summary>
+    public static readonly double[] PenThicknessPresets = { 1.5, 2.0, 2.5 };
 
     /// <summary>Same three toolbar circles while the highlighter is the
     /// active tool, shifted up the same way (10 dropped).</summary>
@@ -122,6 +122,19 @@ public static class InkPalette
         for (int i = 0; i < presets.Count; i++)
             if (Math.Abs(presets[i] - value) < 0.01) return i;
         return -1;
+    }
+
+    /// <summary>Nearest preset index (toolbar circle to light for
+    /// any slider value, including in-between values and the 3.0
+    /// default): the front circles and the slider are one state,
+    /// so one circle always shows where the thickness sits.</summary>
+    public static int NearestPresetIndex(IReadOnlyList<double> presets, double value)
+    {
+        int best = 0;
+        for (int i = 1; i < presets.Count; i++)
+            if (Math.Abs(presets[i] - value) < Math.Abs(presets[best] - value))
+                best = i;
+        return best;
     }
 
     /// <summary>Preview-dot diameter (DIP) for an effective stroke width

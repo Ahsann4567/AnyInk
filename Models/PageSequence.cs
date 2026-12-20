@@ -98,6 +98,26 @@ public static class PageSequence
         return false;
     }
 
+    /// <summary>Close-time .ink save prompt needed? Only when
+    /// annotations or page changes exist. A single untouched
+    /// blank page (new slide, nothing written) closes silently.
+    /// Pure logic for headless tests.</summary>
+    public static bool CloseSavePromptNeeded(
+        int strokeCount, IReadOnlyList<PageEntry> pages,
+        int originalCount)
+    {
+        if (strokeCount > 0) return true;
+        if (pages.Count == 1 && pages[0].IsBlank)
+        {
+            // A recoloured blank slide is a change worth saving;
+            // only the untouched white default closes silently.
+            string fill = pages[0].FillColor ?? "#FFFFFFFF";
+            return !string.Equals(fill, "#FFFFFFFF",
+                                  StringComparison.OrdinalIgnoreCase);
+        }
+        return IsModified(pages, originalCount);
+    }
+
     /// <summary>
     /// Repairs a persisted sequence against the current source document:
     /// drops original pages that no longer exist, fixes sizes from the

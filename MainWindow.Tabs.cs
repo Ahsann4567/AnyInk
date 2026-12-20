@@ -51,6 +51,11 @@ public partial class MainWindow
 
     private readonly List<DocumentTab> _tabs = new();
     private DocumentTab? _activeTab;
+    // Whole-app close .ink prompt (v0.7.12): OnClosing cancels the
+    // first close, asks per annotated tab, then re-closes with
+    // _allowAppClose set. Cancel at any point stays in the app.
+    private bool _allowAppClose;
+    private bool _appClosePromptRunning;
     private (double Scale, Point Offset)? _pendingTabView;
 
     // ----- Tab state capture / load -----
@@ -156,6 +161,71 @@ public partial class MainWindow
         if (SaveProjectAsBtn != null) SaveProjectAsBtn.IsEnabled = open;
     }
 
+    /// <summary>Any open tab with annotations/page changes?
+    /// Captures the active tab first so its live ink counts.</summary>
+    private bool AnyAnnotatedTabOpen()
+    {
+        CaptureActiveTab();
+        return _tabs.Any(tab => PageSequence.CloseSavePromptNeeded(
+            tab.Strokes.Count, tab.Pages, tab.Doc.PageCount));
+    }
+
+    /// <summary>Whole software closing with annotated file(s) open:
+    /// same .ink popup as the Close button, per annotated tab.
+    /// Backend autosave runs first and is never deleted — No still
+    /// keeps annotations for reopen; Yes saves an explicit .ink
+    /// (for another PC); Cancel (or cancelling the save dialog)
+    /// stays in the app. Only after every tab is answered does
+    /// the app actually close.</summary>
+    private async Task PromptSaveInkBeforeAppCloseAsync()
+    {
+        if (_appClosePromptRunning) return;
+        _appClosePromptRunning = true;
+        try
+        {
+            SaveCurrentSync();
+            CaptureActiveTab();
+            foreach (var tab in _tabs.ToList())
+            {
+                AnnotationStore.Save(tab.Doc.SourcePath, tab.Strokes,
+                                     tab.Pages, tab.Doc.PageCount);
+                if (!PageSequence.CloseSavePromptNeeded(
+                        tab.Strokes.Count, tab.Pages,
+                        tab.Doc.PageCount))
+                    continue;
+                var answer = MessageBox.Show(this,
+                    $"Save \u201c{tab.Doc.DisplayName}\u201d as an " +
+                    "editable .ink file before closing AnyInk?\n\n" +
+                    "Yes \u2014 choose where to save the .ink file.\n" +
+                    "No \u2014 close without a .ink file. Your " +
+                    "annotations stay autosaved and will be " +
+                    "restored when you reopen this file.\n" +
+                    "Cancel \u2014 keep AnyInk open.",
+                    "AnyInk \u2014 save as .ink?",
+                    MessageBoxButton.YesNoCancel,
+                    MessageBoxImage.Question);
+                if (answer == MessageBoxResult.Cancel) return;
+                if (answer == MessageBoxResult.Yes)
+                {
+                    if (!ReferenceEquals(tab, _activeTab))
+                        await ActivateTabAsync(tab);
+                    if (!await SaveProjectAsync(saveAs: true))
+                        return; // dialog cancelled/failed: stay
+                }
+            }
+            _allowAppClose = true;
+            Close();
+        }
+        catch (Exception ex)
+        {
+            ErrorLog.Append(ex, "PromptSaveInkBeforeAppClose");
+        }
+        finally
+        {
+            _appClosePromptRunning = false;
+        }
+    }
+
     /// <summary>Closes one tab (autosaved first; the file/project on
     /// disk and the library entry are untouched). Closing the active
     /// tab activates its neighbour; closing the last tab returns to
@@ -166,6 +236,10 @@ public partial class MainWindow
         if (index < 0) return;
         bool wasActive = ReferenceEquals(tab, _activeTab);
         int countBefore = _tabs.Count;
+        // Backend autosave FIRST and always: whatever the teacher
+        // chooses in the .ink prompt below (even No), the
+        // autosaved annotations remain and reopening restores
+        // them. The prompt is only about an explicit .ink file.
         if (wasActive)
         {
             SaveCurrentSync();
@@ -175,6 +249,42 @@ public partial class MainWindow
         {
             AnnotationStore.Save(tab.Doc.SourcePath, tab.Strokes,
                                  tab.Pages, tab.Doc.PageCount);
+        }
+        // Close button / tab X / Ctrl+W on an annotated slide or
+        // PDF: ask about saving an editable .ink file. Yes =
+        // .ink save dialog, No = close (autosave remains),
+        // Cancel = stay. No annotations/changes = no popup.
+        if (PageSequence.CloseSavePromptNeeded(
+                tab.Strokes.Count, tab.Pages, tab.Doc.PageCount))
+        {
+            var answer = MessageBox.Show(this,
+                $"Save “{tab.Doc.DisplayName}” as an editable " +
+                ".ink file before closing?\n\n" +
+                "Yes — choose where to save the .ink file.\n" +
+                "No — close without a .ink file. Your annotations " +
+                "stay autosaved and will be restored when you " +
+                "reopen this file.\n" +
+                "Cancel — keep it open.",
+                "AnyInk — save as .ink?",
+                MessageBoxButton.YesNoCancel,
+                MessageBoxImage.Question);
+            if (answer == MessageBoxResult.Cancel) return; // stay
+            if (answer == MessageBoxResult.Yes)
+            {
+                // Save dialog works on the active tab: bring a
+                // background tab forward first so the right
+                // document is saved.
+                if (!wasActive)
+                {
+                    await ActivateTabAsync(tab);
+                    wasActive = true;
+                    index = _tabs.IndexOf(tab);
+                    countBefore = _tabs.Count;
+                }
+                // Dialog cancelled / save failed: stay open.
+                if (!await SaveProjectAsync(saveAs: true)) return;
+            }
+            // No: fall through and close; autosave untouched.
         }
         _tabs.Remove(tab);
 
@@ -359,9 +469,9 @@ public partial class MainWindow
     /// saves straight back to the project path when there is one;
     /// otherwise (or Ctrl+Shift+S) a save dialog asks where.
     /// </summary>
-    private async Task SaveProjectAsync(bool saveAs)
+    private async Task<bool> SaveProjectAsync(bool saveAs)
     {
-        if (_doc == null || _activeTab == null) return;
+        if (_doc == null || _activeTab == null) return false;
         string? path = !saveAs ? _activeTab.ProjectPath : null;
         if (path == null)
         {
@@ -374,7 +484,7 @@ public partial class MainWindow
                 DefaultExt = ProjectFile.Extension,
                 AddExtension = true,
             };
-            if (dialog.ShowDialog(this) != true) return;
+            if (dialog.ShowDialog(this) != true) return false;
             path = dialog.FileName;
         }
 
@@ -436,6 +546,16 @@ public partial class MainWindow
                 return missing;
             });
             tab.ProjectPath = path;
+            // Later edits must autosave against the new project too,
+            // so reopening it restores post-save ink (not just the
+            // ink embedded at save time).
+            try
+            {
+                AnnotationStore.Save(path,
+                    strokes.Select(s => s.Clone()).ToList(),
+                    pages.Select(p => p.Clone()).ToList(), doc.PageCount);
+            }
+            catch (Exception ex) { ErrorLog.Append(ex, "SaveProjectAutosave"); }
             if (string.IsNullOrWhiteSpace(tab.SourceName))
                 tab.SourceName = doc.DisplayName;
             RefreshTabBar();
@@ -446,6 +566,7 @@ public partial class MainWindow
                     string.Join("\n", warnings),
                     "AnyInk", MessageBoxButton.OK,
                     MessageBoxImage.Warning);
+            return true;
         }
         catch (Exception ex)
         {
@@ -453,6 +574,7 @@ public partial class MainWindow
             MessageBox.Show(this, "Project save failed.\n\n" + ex.Message,
                 "AnyInk", MessageBoxButton.OK,
                 MessageBoxImage.Warning);
+            return false;
         }
         finally { SetBusy(false); }
     }
@@ -519,10 +641,9 @@ public partial class MainWindow
                     }
                 }
                 // Newer autosave (unsaved edits) wins over embedded ink.
-                if (AnnotationStore.HasAutosaveFile(full))
+                if (AnnotationStore.TryLoadDocument(
+                        full, opened!.OriginalSizes, out var autosave))
                 {
-                    var autosave = AnnotationStore.LoadDocument(
-                        full, opened!.OriginalSizes);
                     project = new ProjectData
                     {
                         Manifest = project.Manifest,

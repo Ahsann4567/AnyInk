@@ -28,6 +28,7 @@ public partial class App : Application
         }
         catch { /* diagnostics must never block startup */ }
 
+        WindowsTouchGestures.RestoreStaleJournal();
         base.OnStartup(e);
 
         // Last-resort safety: on any unhandled exception, try to autosave

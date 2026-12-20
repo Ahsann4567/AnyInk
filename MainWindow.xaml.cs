@@ -190,7 +190,6 @@ public partial class MainWindow : Window
         LibraryRemoveText ??= FindName("LibraryRemoveText") as TextBlock;
         LibrarySelectedText ??= FindName("LibrarySelectedText") as TextBlock;
         PageColourPop ??= FindName("PageColourPop") as Border;
-        PageColourPanel ??= FindName("PageColourPanel") as WrapPanel;
         PageColourWheel ??= FindName("PageColourWheel") as Controls.ColorWheel;
         PageBrightnessSlider ??= FindName("PageBrightnessSlider") as Slider;
         PageColourHint ??= FindName("PageColourHint") as TextBlock;
@@ -215,6 +214,10 @@ public partial class MainWindow : Window
         _initialFile = initialFile;
         InitializeComponent();
         EnsureNamedElements();
+        InitFullscreenGuard(); // before touch-reset: logs contacts
+        // Window deactivated mid-contact (Alt-Tab, OS gesture):
+        // clear touch/palm state so no phantom contact survives.
+        Deactivated += (_, _) => Canvas?.ResetTouchInput();
 
         _renderTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(220) };
         _renderTimer.Tick += (_, _) => { _renderTimer.Stop(); _ = RenderCurrentPageAsync(); };
@@ -1007,6 +1010,13 @@ public partial class MainWindow : Window
     /// </summary>
     private void ToggleFullscreen()
     {
+        _fullscreenGuardSuppress = true;
+        try { ToggleFullscreenCore(); }
+        finally { _fullscreenGuardSuppress = false; }
+    }
+
+    private void ToggleFullscreenCore()
+    {
         if (!_fullscreen)
         {
             _prevState = WindowState;
@@ -1034,6 +1044,7 @@ public partial class MainWindow : Window
             _fullscreenShiftApplied = Canvas.ShiftOffset(0, _topBarHeight);
 
             var monitor = FullMonitorRectDip();
+            _fullscreenBounds = monitor; // guard restores exactly this
             WindowStyle = WindowStyle.None;
             ResizeMode = ResizeMode.NoResize;
             if (WindowState != WindowState.Normal)
@@ -1045,6 +1056,7 @@ public partial class MainWindow : Window
             // Cover the taskbar even if Explorer reasserts it; restored on exit.
             Topmost = true;
             _fullscreen = true;
+            Services.WindowsTouchGestures.Acquire("fullscreen");
             ReclampAfterResize();
 
             // Fullscreen: page moves up/down only, never left/right —
@@ -1080,6 +1092,7 @@ public partial class MainWindow : Window
             // bar while _fullscreen is true, so refreshing first left
             // the tab bar collapsed after exiting fullscreen.
             _fullscreen = false;
+            Services.WindowsTouchGestures.Release("exit-fullscreen");
             RefreshTabBar(); // tab bar back: switch tabs windowed
             Canvas.ShiftOffset(0, -_fullscreenShiftApplied);
             RestoreUpdateBanner();
@@ -1163,11 +1176,13 @@ public partial class MainWindow : Window
         if (dialog.ShowDialog(this) != true) return;
 
         SetBusy(true, "Exporting PDF...");
+        var exportPages = _pages.Select(p => p.Clone()).ToList();
+        var exportStrokes = _strokes.Select(s => s.Clone()).ToList();
         try
         {
             var doc = _doc;
-            var pages = _pages.ToList();
-            var strokes = _strokes.ToList();
+            var pages = exportPages;
+            var strokes = exportStrokes;
             await Task.Run(() => ExportService.ExportPdf(doc, pages, strokes, dialog.FileName));
             MessageBox.Show(this, "Annotated PDF saved:\n" + dialog.FileName,
                 "AnyInk", MessageBoxButton.OK, MessageBoxImage.Information);
@@ -1195,8 +1210,8 @@ public partial class MainWindow : Window
         try
         {
             var doc = _doc;
-            var entry = CurrentEntry!;
-            var strokes = _strokes.ToList();
+            var entry = CurrentEntry!.Clone();
+            var strokes = _strokes.Select(s => s.Clone()).ToList();
             await Task.Run(() => ExportService.ExportPagePng(doc, entry, strokes, dialog.FileName));
             MessageBox.Show(this, "Page image saved:\n" + dialog.FileName,
                 "AnyInk", MessageBoxButton.OK, MessageBoxImage.Information);
@@ -1318,15 +1333,37 @@ public partial class MainWindow : Window
         if (RedoBtn != null) RedoBtn.IsEnabled = _redo.Count > 0;
     }
 
+    private DateTime _autosaveFirstPendingUtc = DateTime.MinValue;
     private void ScheduleAutosave()
     {
-        _autosaveTimer.Stop();
-        _autosaveTimer.Start();
+        // Throttle with max delay: continuous writing must not
+        // starve autosave by restarting the debounce forever.
+        var now = DateTime.UtcNow;
+        if (!_autosaveTimer.IsEnabled)
+            _autosaveFirstPendingUtc = now;
+        else if ((now - _autosaveFirstPendingUtc).TotalMilliseconds >= 1000)
+            return; // pending tick fires within its interval
+        else
+        {
+            _autosaveTimer.Stop();
+            _autosaveTimer.Start();
+        }
     }
 
     protected override void OnClosing(CancelEventArgs e)
     {
+        // Whole-app close with annotated file(s) open: ask the
+        // .ink save popup first (v0.7.12), same as Close button.
+        // _closing already set means update-restart shutdown:
+        // never prompt there. No annotated tab: close at once.
+        if (!_allowAppClose && !_closing && AnyAnnotatedTabOpen())
+        {
+            e.Cancel = true;
+            _ = PromptSaveInkBeforeAppCloseAsync();
+            return;
+        }
         _closing = true;
+        Services.WindowsTouchGestures.ReleaseAll("app-close");
         FlushInkSettings();
         CloseScreenAnnotateWindows();
         _renderTimer.Stop();
@@ -1425,6 +1462,7 @@ public partial class MainWindow : Window
                     HighlighterPop?.Visibility == Visibility.Visible ||
                     EraserPop?.Visibility == Visibility.Visible ||
                     ShapesPop?.Visibility == Visibility.Visible ||
+                    SelectPop?.Visibility == Visibility.Visible ||
                     ThumbsPanel?.Visibility == Visibility.Visible ||
                     LibraryPanel?.Visibility == Visibility.Visible ||
                     GoToOverlay?.Visibility == Visibility.Visible ||

@@ -40,8 +40,13 @@ public static class InkDynamics
     /// </summary>
     public static double FingerPressure(double contactSizeDip)
     {
+        // Floor at the mouse/pen neutral 0.5 (v0.7.3): a small
+        // contact (passive stylus, light fingertip, board that
+        // under-reports size) must lay the same ink as the pen at
+        // the same thickness setting, never faint/thin. Pressing
+        // harder (bigger contact) still swells up to 0.9.
         if (contactSizeDip <= 0) return 0.5;
-        return Math.Clamp(0.30 + contactSizeDip / 110.0, 0.38, 0.88);
+        return Math.Clamp(0.42 + contactSizeDip / 120.0, 0.5, 0.9);
     }
 
     /// <summary>
@@ -90,7 +95,7 @@ public enum FingerAction
 /// finger does — pen/highlighter/eraser write, Pointer pans/swipes,
 /// Select/Lasso edit. A resting hand while the stylus is actively
 /// writing is always TrackOnly (no stray ink, no pan, no erase), and
-/// 2+ contacts belong to the palm-rub duster, never to finger ink.
+/// 2 contacts are inert; 3+ belong to the palm duster.
 /// </summary>
 public static class FingerLogic
 {

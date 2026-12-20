@@ -127,14 +127,21 @@ public static class InkGeometry
                                   arc, Math.Max(0, total - arc),
                                   pressureSensitive);
         }
-        // No half-width smoothing passes: they made committed width
-        // differ from live width. Pressure itself is already
-        // continuous (input filter + velocity curve).
+        // NO half-width smoothing (v0.7.15 regression fix): the
+        // v0.7.7 5-tap kernel ran over the WHOLE stroke here but
+        // over each emitted CHUNK in the live ribbon, so live
+        // width != committed width and the overlap read as a
+        // different-colour fringe beside the stroke. Pressure is
+        // already continuous (input filter + velocity curve);
+        // exact HalfWidthAt everywhere keeps live == committed.
 
         for (int i = 0; i < n; i++)
         {
-            // Direction from neighbours (central difference) so the
-            // normal turns gradually through curves.
+            // Direction from neighbours (central difference, the
+            // pre-v0.7.7 normal the live emitter also uses): the
+            // 1.2 pt arc window made committed edges sit beside
+            // live edges on curves (fringe), for no smoothness
+            // gain once samples are 0.3 pt apart.
             var prev = pts[Math.Max(0, i - 1)];
             var next = pts[Math.Min(n - 1, i + 1)];
             double dx = next.X - prev.X, dy = next.Y - prev.Y;
@@ -181,8 +188,13 @@ public static class InkGeometry
             leftChain.Add(section.Left);
             rightChain.Add(section.Right);
         }
-        var left = SimplifyChain(leftChain);
-        var right = SimplifyChain(rightChain);
+        // NO Chaikin corner-cutting (v0.7.15 regression fix):
+        // Chaikin + the Bezier-through-midpoints fill smoothed
+        // the edge TWICE, shrinking the ribbon inward on every
+        // bend (wobbly, narrower, fringe against the live tip).
+        // One smoothing only: simplify, then the Bezier fill.
+        var left = SimplifyChain(leftChain, 0.03);
+        var right = SimplifyChain(rightChain, 0.03);
         outline.AddRange(left);
         AddEndCap(outline, pts[^1], pts[^2], sections[^1], sections[^1].Left, profile);
         for (int i = right.Count - 1; i >= 0; i--) outline.Add(right[i]);

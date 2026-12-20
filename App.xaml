@@ -24,28 +24,52 @@
         <SolidColorBrush x:Key="AccentSoftBrush" Color="{StaticResource AccentSoftColor}"/>
         <SolidColorBrush x:Key="HoverBrush" Color="#1E293B"/>
 
-        <!-- Toolbar icon button (40px: smartboard finger target) -->
+        <!-- Toolbar icon button (40px: smartboard finger target).
+             Colourful 3D chip (v0.7.7): gradient body (hue set per
+             tool in code/XAML), gloss highlight on top, shade at
+             the bottom, bright rim. Selected state is set in code:
+             saturated gradient + thick white ring + slight scale,
+             unmistakable from across the classroom. No effects /
+             bitmaps: gradients only, toolbar stays bitmap-cached. -->
         <Style x:Key="ToolButton" TargetType="Button">
             <Setter Property="Width" Value="40"/>
             <Setter Property="Height" Value="40"/>
             <Setter Property="Margin" Value="1"/>
-            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="Background">
+                <Setter.Value>
+                    <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+                        <GradientStop Color="#3D64748B" Offset="0"/>
+                        <GradientStop Color="#1F334155" Offset="1"/>
+                    </LinearGradientBrush>
+                </Setter.Value>
+            </Setter>
             <Setter Property="Foreground" Value="{StaticResource TextBrush}"/>
-            <Setter Property="BorderThickness" Value="0"/>
+            <Setter Property="BorderBrush" Value="#59FFFFFF"/>
+            <Setter Property="BorderThickness" Value="1"/>
             <Setter Property="Cursor" Value="Hand"/>
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="Button">
                         <Border x:Name="Bd" Background="{TemplateBinding Background}"
-                                BorderBrush="#26FFFFFF" BorderThickness="1"
-                                CornerRadius="11">
+                                BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="{TemplateBinding BorderThickness}"
+                                CornerRadius="12">
                             <Grid>
-                                <Border CornerRadius="11" IsHitTestVisible="False">
+                                <Border CornerRadius="12" IsHitTestVisible="False">
                                     <Border.Background>
                                         <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
-                                            <GradientStop Color="#40FFFFFF" Offset="0"/>
-                                            <GradientStop Color="#08FFFFFF" Offset="0.42"/>
-                                            <GradientStop Color="#2E000000" Offset="1"/>
+                                            <GradientStop Color="#59FFFFFF" Offset="0"/>
+                                            <GradientStop Color="#14FFFFFF" Offset="0.38"/>
+                                            <GradientStop Color="#40000000" Offset="1"/>
+                                        </LinearGradientBrush>
+                                    </Border.Background>
+                                </Border>
+                                <Border Height="13" Margin="4,2,4,0" CornerRadius="8"
+                                        VerticalAlignment="Top" IsHitTestVisible="False">
+                                    <Border.Background>
+                                        <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+                                            <GradientStop Color="#4DFFFFFF" Offset="0"/>
+                                            <GradientStop Color="#00FFFFFF" Offset="1"/>
                                         </LinearGradientBrush>
                                     </Border.Background>
                                 </Border>
@@ -53,8 +77,10 @@
                             </Grid>
                         </Border>
                         <ControlTemplate.Triggers>
+                            <!-- Hover must not wash out the hue chip /
+                                 selected gradient: just lift opacity. -->
                             <Trigger Property="IsMouseOver" Value="True">
-                                <Setter TargetName="Bd" Property="Background" Value="{StaticResource HoverBrush}"/>
+                                <Setter TargetName="Bd" Property="Opacity" Value="0.88"/>
                             </Trigger>
                             <Trigger Property="IsPressed" Value="True">
                                 <Setter TargetName="Cp" Property="Margin" Value="0,1,0,-1"/>

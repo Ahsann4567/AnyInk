@@ -45,38 +45,10 @@ public partial class MainWindow
     private bool _compassSelectionActive;
     private bool _syncingPageColour;
 
-    private static readonly string[] PagePaletteColors =
-        { "#FFFFFFFF", "#FFF8FAFC", "#FFFEF9C3", "#FFDCFCE7", "#FFDBEAFE",
-          "#FFFCE7F3", "#FFE2E8F0", "#FF334155", "#FF0F172A", "#FF000000",
-          "#FF7F1D1D", "#FF14532D", "#FF1E3A8A", "#FF581C87" };
-
     private void InitMultiSelect()
     {
-        if (PageColourPanel != null)
-        {
-            foreach (string color in PagePaletteColors)
-            {
-                var (a, r, g, b) = ColorMath.SplitHex(color);
-                var button = new Button
-                {
-                    Style = (Style)Resources["ToolButton"],
-                    Width = 46,
-                    Height = 46,
-                    Content = new Ellipse
-                    {
-                        Width = 34,
-                        Height = 34,
-                        Fill = new SolidColorBrush(Color.FromArgb(a, r, g, b)),
-                        Stroke = new SolidColorBrush(Color.FromArgb(140, 255, 255, 255)),
-                        StrokeThickness = 1.5
-                    },
-                    ToolTip = "Page colour " + color
-                };
-                string captured = color;
-                button.Click += (_, _) => ApplyPageColour(captured);
-                PageColourPanel.Children.Add(button);
-            }
-        }
+        // Page colour: segmented round wheel only (v0.7.13) — the old
+        // square swatch grid is gone; tap a segment to apply at once.
         if (PageColourWheel != null)
             PageColourWheel.ColorPicked += hex =>
             {
@@ -560,7 +532,7 @@ public partial class MainWindow
         var (x, y) = ChromeLogic.SelectionActionsPosition(
             b.Left, b.Top, b.Right, w, h,
             Stage.ActualWidth, Stage.ActualHeight, gap: 2);
-        SelectionBar.Margin = new Thickness(x / scale, y / scale, 0, 0);
+        SelectionBar.Margin = new Thickness(x, y, 0, 0); // margin is parent-space DIP
     }
 
     private void CopySelection()

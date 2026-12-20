@@ -338,7 +338,7 @@ public partial class MainWindow
         if (string.IsNullOrEmpty(dir)) return false;
         try
         {
-            string probe = Path.Combine(dir, ".ahsannotate-write-test.tmp");
+            string probe = Path.Combine(dir, ".anyink-write-test-" + Guid.NewGuid().ToString("N") + ".tmp");
             File.WriteAllText(probe, "");
             File.Delete(probe);
             return true;

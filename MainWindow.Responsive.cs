@@ -129,7 +129,7 @@ public partial class MainWindow
             LibraryPanel.Width = ChromeLogic.ClampPanelWidth(320, stageW);
             LibraryPanel.MaxHeight = Math.Max(240, stageH - 88);
         }
-        ClampPop(PenPop, 470, 110, stageW, stageH, bottom: true);
+        ClampPop(PenPop, 580, 110, stageW, stageH, bottom: true);
         ClampPop(HighlighterPop, 470, 150, stageW, stageH, bottom: true);
         ClampPop(EraserPop, 340, 230, stageW, stageH, bottom: true);
         ClampPop(SelectPop, 320, 330, stageW, stageH, bottom: true);

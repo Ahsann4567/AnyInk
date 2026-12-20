@@ -298,7 +298,7 @@ public partial class MainWindow
     private void SaveCurrentBackground()
     {
         if (_doc == null || string.IsNullOrEmpty(_doc.SourcePath)) return;
-        var snapshot = (_doc.SourcePath,
+        var snapshot = (_activeTab?.ProjectPath ?? _doc.SourcePath,
             (_strokes ?? new List<Models.Stroke>()).Select(s => s.Clone()).ToList(),
             _pages.Select(p => p.Clone()).ToList(), _doc.PageCount);
         if (_activeEntry != null)
@@ -337,7 +337,7 @@ public partial class MainWindow
         lock (_autosaveLock) { pending = _autosaveTask; _autosavePending = null; }
         try { pending?.Wait(5000); } catch { }
         if (_doc == null || string.IsNullOrEmpty(_doc.SourcePath)) return;
-        AnnotationStore.Save(_doc.SourcePath,
+        AnnotationStore.Save(_activeTab?.ProjectPath ?? _doc.SourcePath,
             (_strokes ?? new List<Models.Stroke>()).Select(s => s.Clone()).ToList(),
             _pages.Select(p => p.Clone()).ToList(), _doc.PageCount);
         if (_activeEntry != null)

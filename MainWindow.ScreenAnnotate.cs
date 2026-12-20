@@ -20,6 +20,7 @@ public partial class MainWindow
     private BubbleWindow? _bubble;
     private ScreenAnnotateWindow? _overlay;
     private bool _screenAnnotateMode;
+    private bool _overlayGestureHold;
     /// <summary>Fullscreen state to restore on return from Screen.</summary>
     private bool _screenReturnFullscreen;
     private IntPtr _prevForeground;
@@ -150,6 +151,11 @@ public partial class MainWindow
         _overlay.Width = rect.Width;
         _overlay.Height = rect.Height;
         _bubble.Hide();
+        if (!_overlayGestureHold)
+        {
+            _overlayGestureHold = true;
+            Services.WindowsTouchGestures.Acquire("screen-overlay");
+        }
         _overlay.Show();
         _overlay.Activate();
         _overlay.Focus();
@@ -198,6 +204,7 @@ public partial class MainWindow
     private void MinimizeOverlayToBubble()
     {
         if (!_screenAnnotateMode || _overlay == null || _bubble == null) return;
+        ReleaseOverlayGestureHold();
         _overlay.Hide(); // ink preserved inside the overlay window
         _bubble.Show();
         // Give focus back to the app the teacher was using, best effort.
@@ -209,6 +216,7 @@ public partial class MainWindow
     {
         if (!_screenAnnotateMode) return;
         _screenAnnotateMode = false;
+        ReleaseOverlayGestureHold();
         _overlay?.Hide();
         _bubble?.Hide();
         // Return exactly where the teacher was: the window was only
@@ -223,10 +231,19 @@ public partial class MainWindow
         AnchorToolbar(); // flush bottom-centre, as always
     }
 
+    private void ReleaseOverlayGestureHold()
+    {
+        if (!_overlayGestureHold) return;
+        _overlayGestureHold = false;
+        Services.WindowsTouchGestures.Release("screen-overlay-end");
+    }
+
     /// <summary>Called from OnClosing so bubble/overlay never keep the
     /// process alive after the main window closes.</summary>
     private void CloseScreenAnnotateWindows()
     {
+        if (_overlay != null) _overlay.AllowClose = true;
+        if (_bubble != null) _bubble.AllowClose = true;
         try { _overlay?.Close(); } catch { /* shutting down anyway */ }
         try { _bubble?.Close(); } catch { /* shutting down anyway */ }
         _overlay = null;

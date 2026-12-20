@@ -337,20 +337,22 @@ public static class UpdateService
         targetExe ??= "";
         downloadedExe ??= "";
         static string Q(string s) => "'" + (s ?? "").Replace("'", "''") + "'";
-        string arg = string.IsNullOrEmpty(relaunchArgument) ? "" : $" -ArgumentList {Q(relaunchArgument)}";
+        string arg = string.IsNullOrEmpty(relaunchArgument) ? "" : $" -ArgumentList {Q("\"" + relaunchArgument + "\"")}";
         return $$"""
-            $ErrorActionPreference = 'SilentlyContinue'
+            $ErrorActionPreference = 'Stop'
             $target = {{Q(targetExe)}}
             $source = {{Q(downloadedExe)}}
             $backup = $target + '.old'
             $log = Join-Path (Split-Path $source) 'update.log'
-            try { Wait-Process -Id {{processId}} -Timeout 120 } catch {}
+            try { Wait-Process -Id {{processId}} -Timeout 120 -ErrorAction SilentlyContinue } catch {}
             $done = $false
             for ($i = 0; $i -lt 30 -and -not $done; $i++) {
                 try {
-                    if (Test-Path $backup) { Remove-Item $backup -Force }
+                    if ((Test-Path $backup) -and (Test-Path $target)) { Remove-Item $backup -Force }
                     if (Test-Path $target) { Move-Item $target $backup -Force }
                     Copy-Item $source $target -Force
+                    if (-not (Test-Path $target)) { throw 'copy missing' }
+                    if ((Get-Item $target).Length -ne (Get-Item $source).Length) { throw 'copy size mismatch' }
                     $done = $true
                 } catch {
                     if (-not (Test-Path $target) -and (Test-Path $backup)) {

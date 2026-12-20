@@ -39,6 +39,10 @@ public partial class MainWindow
     private List<string> _recentColors = new();
     private bool _syncingColor;
     private double _thickness = InkPalette.PenThicknessDefault;
+    // Per-pen-type thickness memory (v0.7.3): each pen keeps its
+    // own last thickness; _thickness is the current type's value
+    // and the front circles + slider both mirror this one state.
+    private readonly Dictionary<PenType, double> _thicknessByType = new();
     private double _highlighterThickness = InkPalette.HighlighterThicknessDefault;
     private PenType _penType = PenType.Fountain;
     private double _shapeThickness = InkPalette.ShapeThicknessDefault;
@@ -107,7 +111,10 @@ public partial class MainWindow
         _customHighlighterColor = settings.CustomHighlighterColor;
         _penCustom = _color != _palette[_penSlot];
         _highlighterCustom = _highlighterColor != _palette[_highlighterSlot];
-        _thickness = settings.PenThickness;
+        _penType = settings.PenType;
+        foreach (var type in Enum.GetValues<PenType>())
+            _thicknessByType[type] = settings.ThicknessFor(type);
+        _thickness = _thicknessByType[_penType];
         _highlighterThickness = settings.HighlighterThickness;
         _intelligentShapes = settings.IntelligentIdentification;
         _shapeThickness = settings.ShapeThickness;
@@ -234,15 +241,7 @@ public partial class MainWindow
             };
 
         if (StampSizeSlider != null)
-        {
-            StampSizeSlider.Value = _stampSize;
-            StampSizeSlider.ValueChanged += (_, e) =>
-            {
-                _stampSize = InkPalette.ClampStampSize(e.NewValue);
-                if (Canvas != null) Canvas.StampHalfSize = _stampSize;
-                ScheduleInkSave();
-            };
-        }
+            StampSizeSlider.Value = _stampSize; // handler wired once at build
 
         if (Canvas != null)
         {
@@ -297,7 +296,11 @@ public partial class MainWindow
         CustomPenColor = _customColor,
         CustomHighlighterColor = _customHighlighterColor,
         PenThickness = _thickness,
+        PenThicknessByType = _thicknessByType.ToDictionary(
+            kv => kv.Key.ToString(), kv => kv.Value),
+        PenType = _penType,
         PenThicknessDefaultRestored = true,
+        FixedThicknessPresets = true,
         HighlighterThickness = _highlighterThickness,
         IntelligentIdentification = _intelligentShapes,
         ShapeThickness = _shapeThickness,
@@ -516,11 +519,18 @@ public partial class MainWindow
         {
             dot.Fill = BrushOf(_palette[slot]);
             bool active = slot == SelectedSlot && !ActiveCustom;
+            // Selected colour: white ring + white button rim +
+            // scale-up, same language as the selected tool.
             button.Background = active
-                ? (Brush)Application.Current.Resources["HoverBrush"]
+                ? FrozenBrush(new SolidColorBrush(
+                    Color.FromArgb(90, 255, 255, 255)))
                 : Brushes.Transparent;
-            // Selection = clean white outer ring around the circle;
-            // the circle itself keeps its thin dark rim always.
+            button.BorderBrush = active
+                ? Brushes.White : Brushes.Transparent;
+            button.BorderThickness = new Thickness(active ? 2.5 : 1);
+            button.RenderTransformOrigin = new Point(0.5, 0.5);
+            double scale = active ? 1.12 : 1.0;
+            button.RenderTransform = new ScaleTransform(scale, scale);
             ring.Stroke = active
                 ? Brushes.White
                 : Brushes.Transparent;
@@ -652,6 +662,7 @@ public partial class MainWindow
         var button = new Button
         {
             Style = (Style)Application.Current.Resources["ToolButton"],
+            Name = $"ThicknessBtn{index}", Tag = "Thickness",
             Width = 44, Height = 44,
             Content = circle,
             ToolTip = $"{names[index]} thickness " +
@@ -681,6 +692,8 @@ public partial class MainWindow
     private void SetPenThickness(double thickness)
     {
         _thickness = InkPalette.ClampPenThickness(thickness);
+        foreach (var t in Enum.GetValues<PenType>())
+            _thicknessByType[t] = _thickness; // same for every pen
         if (Canvas != null)
         {
             Canvas.CurrentThickness = _thickness;
@@ -771,16 +784,27 @@ public partial class MainWindow
     private void UpdateThicknessButtons()
     {
         bool hl = _tool == ToolKind.Highlighter;
-        int active = InkPalette.MatchingPresetIndex(
+        // Nearest circle lights for ANY slider value: front
+        // circles and slider are one synced state, never blank.
+        int active = InkPalette.NearestPresetIndex(
             hl ? InkPalette.HighlighterThicknessPresets
                : InkPalette.PenThicknessPresets,
             hl ? _highlighterThickness : _thickness);
         foreach (var (button, dot, index) in _thicknessButtons)
         {
             SetToolButtonActive(button, index == active);
+            // Selected thickness: white dot with a dark rim on the
+            // saturated chip + white ring/scale from the button
+            // itself; unselected dots stay quiet cyan.
             dot.Fill = index == active
                 ? Brushes.White
-                : (Brush)Application.Current.Resources["AccentSoftBrush"];
+                : FrozenBrush(new SolidColorBrush(
+                    Color.FromRgb(165, 243, 252)));
+            dot.Stroke = index == active
+                ? FrozenBrush(new SolidColorBrush(
+                    Color.FromRgb(8, 47, 73)))
+                : Brushes.Transparent;
+            dot.StrokeThickness = index == active ? 2 : 0;
         }
     }
 
@@ -829,11 +853,17 @@ public partial class MainWindow
         };
         button.Click += (_, _) =>
         {
+            // Same thickness for every brush/pen (v0.7.4 fixed).
             _penType = type;
-            if (Canvas != null) Canvas.CurrentPenType = type;
+            if (Canvas != null)
+            {
+                Canvas.CurrentPenType = type;
+                Canvas.CurrentThickness = _thickness;
+            }
             SelectTool(ToolKind.Pen, keepPopover: true);
             UpdatePenTypeButtons();
-            SyncThicknessUi(); // preview dot = effective width
+            SyncThicknessUi(); // slider + circles + preview, one state
+            ScheduleInkSave();
         };
         _penTypeButtons.Add((button, type));
         return button;
@@ -1117,41 +1147,16 @@ public partial class MainWindow
     private void UpdatePenTypeButtons()
     {
         foreach (var (button, type) in _penTypeButtons)
-        {
-            bool active = type == _penType && _tool == ToolKind.Pen;
-            button.Background = active
-                ? (Brush)Application.Current.Resources["AccentBrush"]
-                : (Brush)Application.Current.Resources["PanelAltBrush"];
-            button.Foreground = Brushes.White;
-        }
-        if (_stampTrayButton != null)
-        {
-            _stampTrayButton.Background = _tool == ToolKind.Stamp
-                ? (Brush)Application.Current.Resources["AccentBrush"]
-                : (Brush)Application.Current.Resources["PanelAltBrush"];
-            _stampTrayButton.Foreground = Brushes.White;
-        }
+            SetPickerButtonActive(button,
+                type == _penType && _tool == ToolKind.Pen);
+        SetPickerButtonActive(_stampTrayButton,
+                              _tool == ToolKind.Stamp);
         foreach (var (button, kind) in _stampButtons)
-        {
-            button.Background = kind == _stamp
-                ? (Brush)Application.Current.Resources["AccentBrush"]
-                : (Brush)Application.Current.Resources["PanelAltBrush"];
-            button.Foreground = Brushes.White;
-        }
-        if (_highlighterTrayButton != null)
-        {
-            _highlighterTrayButton.Background = _tool == ToolKind.Laser
-                ? (Brush)Application.Current.Resources["PanelAltBrush"]
-                : (Brush)Application.Current.Resources["AccentBrush"];
-            _highlighterTrayButton.Foreground = Brushes.White;
-        }
-        if (_laserTrayButton != null)
-        {
-            _laserTrayButton.Background = _tool == ToolKind.Laser
-                ? (Brush)Application.Current.Resources["AccentBrush"]
-                : (Brush)Application.Current.Resources["PanelAltBrush"];
-            _laserTrayButton.Foreground = Brushes.White;
-        }
+            SetPickerButtonActive(button, kind == _stamp);
+        SetPickerButtonActive(_highlighterTrayButton,
+                              _tool != ToolKind.Laser);
+        SetPickerButtonActive(_laserTrayButton,
+                              _tool == ToolKind.Laser);
     }
 
     // ----- Tools -----
@@ -1236,15 +1241,123 @@ public partial class MainWindow
         UpdatePenTypeButtons(); // tray highlight (highlighter vs laser)
     }
 
+    // ----- Colourful 3D toolbar + unmistakable selection (v0.7.7) -----
+    // Each tool owns a hue. Unselected: translucent hue chip with a
+    // bright hue icon (readable on the adaptive glass over light
+    // and dark slides). Selected: saturated hue gradient, white
+    // icon, thick white ring and a 14% scale-up — visible from
+    // the back of the classroom, never a subtle tint change.
+    private static readonly Dictionary<string, Color> ToolHues = new()
+    {
+        ["Pointer"] = Color.FromRgb(56, 189, 248),     // sky
+        ["Pen"] = Color.FromRgb(167, 139, 250),        // violet
+        ["Highlighter"] = Color.FromRgb(250, 204, 21), // yellow
+        ["Eraser"] = Color.FromRgb(244, 114, 182),     // pink
+        ["Shapes"] = Color.FromRgb(45, 212, 191),      // teal
+        ["Lasso"] = Color.FromRgb(251, 146, 60),       // orange
+        ["Select"] = Color.FromRgb(251, 146, 60),
+        ["Thickness"] = Color.FromRgb(34, 211, 238),   // cyan
+        ["Lock"] = Color.FromRgb(251, 191, 36),        // amber
+        ["Fullscreen"] = Color.FromRgb(129, 140, 248), // indigo
+        ["Fit"] = Color.FromRgb(96, 165, 250),         // blue
+    };
+
+    private static Color HueFor(Button button)
+    {
+        string key = button.Tag as string ?? "";
+        if (ToolHues.TryGetValue(key, out var hue)) return hue;
+        string name = button.Name ?? "";
+        foreach (var (k, v) in ToolHues)
+            if (name.Contains(k, StringComparison.OrdinalIgnoreCase))
+                return v;
+        if (name.Contains("Ruler") || name.Contains("Compass")
+            || name.Contains("Divider") || name.Contains("Square")
+            || name.Contains("Drafter") || name.Contains("Protractor"))
+            return Color.FromRgb(74, 222, 128); // geometry green
+        return Color.FromRgb(129, 140, 248);
+    }
+
+    private static Color Mix(Color c, Color other, double t) =>
+        Color.FromRgb(
+            (byte)(c.R + (other.R - c.R) * t),
+            (byte)(c.G + (other.G - c.G) * t),
+            (byte)(c.B + (other.B - c.B) * t));
+
+    private static Brush FrozenBrush(Brush brush)
+    {
+        brush.Freeze();
+        return brush;
+    }
+
+    private static Brush ChipBrush(Color hue, bool active)
+    {
+        var gradient = new LinearGradientBrush
+        {
+            StartPoint = new Point(0, 0),
+            EndPoint = new Point(0, 1),
+        };
+        if (active)
+        {
+            gradient.GradientStops.Add(new GradientStop(
+                Mix(hue, Colors.White, 0.28), 0));
+            gradient.GradientStops.Add(new GradientStop(hue, 0.5));
+            gradient.GradientStops.Add(new GradientStop(
+                Mix(hue, Colors.Black, 0.30), 1));
+        }
+        else
+        {
+            gradient.GradientStops.Add(new GradientStop(
+                Color.FromArgb(64, hue.R, hue.G, hue.B), 0));
+            gradient.GradientStops.Add(new GradientStop(
+                Color.FromArgb(30, hue.R, hue.G, hue.B), 1));
+        }
+        return FrozenBrush(gradient);
+    }
+
     internal static void SetToolButtonActive(Button? button, bool active)
     {
         if (button == null) return;
-        button.Background = active
-            ? (Brush)Application.Current.Resources["AccentBrush"]
-            : Brushes.Transparent;
+        var hue = HueFor(button);
+        button.Background = ChipBrush(hue, active);
         button.Foreground = active
             ? Brushes.White
-            : (Brush)Application.Current.Resources["TextBrush"];
+            : FrozenBrush(new SolidColorBrush(
+                Mix(hue, Colors.White, 0.30)));
+        button.BorderBrush = active
+            ? Brushes.White
+            : FrozenBrush(new SolidColorBrush(
+                Color.FromArgb(140, hue.R, hue.G, hue.B)));
+        button.BorderThickness = new Thickness(active ? 2.5 : 1);
+        button.FontWeight = active ? FontWeights.Bold
+                                   : FontWeights.SemiBold;
+        button.RenderTransformOrigin = new Point(0.5, 0.5);
+        double scale = active ? 1.14 : 1.0;
+        button.RenderTransform = new ScaleTransform(scale, scale);
+    }
+
+    /// <summary>Picker cells (pen tray, stamps, eraser/select/
+    /// shape modes): selected = saturated gradient + thick white
+    /// ring + scale + bold label; unselected = quiet panel.</summary>
+    internal static void SetPickerButtonActive(Button? button,
+                                               bool active)
+    {
+        if (button == null) return;
+        var hue = Color.FromRgb(99, 102, 241); // indigo accent
+        button.Background = active
+            ? ChipBrush(hue, true)
+            : (Brush)Application.Current.Resources["PanelAltBrush"];
+        button.Foreground = Brushes.White;
+        button.BorderBrush = active
+            ? Brushes.White
+            : (Brush)Application.Current.Resources["BorderBrush2"];
+        button.BorderThickness = new Thickness(active ? 3 : 1);
+        button.RenderTransformOrigin = new Point(0.5, 0.5);
+        double scale = active ? 1.05 : 1.0;
+        button.RenderTransform = new ScaleTransform(scale, scale);
+        if (button.Content is StackPanel panel)
+            foreach (var label in panel.Children.OfType<TextBlock>())
+                label.FontWeight = active ? FontWeights.Bold
+                                          : FontWeights.Normal;
     }
 
     // ----- Eraser modes (labelled picker) -----
@@ -1278,11 +1391,7 @@ public partial class MainWindow
             (EraserClearBtn, EraserMode.ClearAll)
         })
         {
-            if (button == null) continue;
-            button.Background = mode == _eraserMode
-                ? (Brush)Application.Current.Resources["AccentBrush"]
-                : (Brush)Application.Current.Resources["PanelAltBrush"];
-            button.Foreground = Brushes.White;
+            SetPickerButtonActive(button, mode == _eraserMode);
         }
     }
 
@@ -1316,20 +1425,8 @@ public partial class MainWindow
     }
     private void UpdateSelectModeButtons()
     {
-        if (SelectLassoBtn != null)
-        {
-            SelectLassoBtn.Background = _selectionLasso
-                ? (Brush)Application.Current.Resources["AccentBrush"]
-                : (Brush)Application.Current.Resources["PanelAltBrush"];
-            SelectLassoBtn.Foreground = Brushes.White;
-        }
-        if (SelectRectBtn != null)
-        {
-            SelectRectBtn.Background = !_selectionLasso
-                ? (Brush)Application.Current.Resources["AccentBrush"]
-                : (Brush)Application.Current.Resources["PanelAltBrush"];
-            SelectRectBtn.Foreground = Brushes.White;
-        }
+        SetPickerButtonActive(SelectLassoBtn, _selectionLasso);
+        SetPickerButtonActive(SelectRectBtn, !_selectionLasso);
     }
 
     private void ClosePopovers_Click(object sender, RoutedEventArgs e) =>
@@ -1352,31 +1449,16 @@ public partial class MainWindow
     private void UpdateShapeButtons()
     {
         foreach (var (button, kind) in _shapeButtons)
-        {
-            bool active = !_intelligentShapes && kind == _shape;
-            button.Background = active
-                ? (Brush)Application.Current.Resources["AccentBrush"]
-                : (Brush)Application.Current.Resources["PanelAltBrush"];
-            button.Foreground = Brushes.White;
-        }
-        if (_intelligentCellButton != null)
-        {
-            _intelligentCellButton.Background = _intelligentShapes
-                ? (Brush)Application.Current.Resources["AccentBrush"]
-                : (Brush)Application.Current.Resources["PanelAltBrush"];
-            _intelligentCellButton.Foreground = Brushes.White;
-        }
+            SetPickerButtonActive(button,
+                !_intelligentShapes && kind == _shape);
+        SetPickerButtonActive(_intelligentCellButton,
+                              _intelligentShapes);
         if (IntelligentToggleText != null)
             IntelligentToggleText.Text = _intelligentShapes
                 ? "Intelligent identification: On"
                 : "Intelligent identification: Off";
-        if (IntelligentToggleBtn != null)
-        {
-            IntelligentToggleBtn.Background = _intelligentShapes
-                ? (Brush)Application.Current.Resources["AccentBrush"]
-                : (Brush)Application.Current.Resources["PanelAltBrush"];
-            IntelligentToggleBtn.Foreground = Brushes.White;
-        }
+        SetPickerButtonActive(IntelligentToggleBtn,
+                              _intelligentShapes);
         if (ShapeHintText != null)
             ShapeHintText.Text = _intelligentShapes
                 ? "Draw a rough shape freehand — it snaps perfect. Click an existing shape to select and modify it here."

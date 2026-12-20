@@ -3,6 +3,7 @@ using System.Windows;
 using System.Windows.Input;
 using System.Windows.Media;
 using AhsAnnotate.Models;
+using AhsAnnotate.Services;
 
 namespace AhsAnnotate.Controls;
 
@@ -31,12 +32,55 @@ public sealed class ScreenInkCanvas : FrameworkElement
     private readonly Dictionary<Stroke, DrawingVisual> _strokeVisuals = new();
     private Point? _eraseLast;
 
+    // Supersampled ink bitmaps (v0.7.16), same policy as page ink:
+    // exact geometry rasterised 2-3x, Fant downscale, Tier 0 vector.
+    private long _inkBitmapPixels;
+    private DrawingVisual? _liveRaster;
+    private (Stroke? Stroke, int Points, double LastX, double LastY,
+             double Dpi) _liveRasterKey;
+
     private DrawingVisual RecordStrokeVisual(Stroke stroke)
     {
+        if (_inkBitmapPixels < InkSupersample.MaxCanvasPixels)
+        {
+            var raster = SupersampledInk.TryRender(
+                dc => DrawStroke(dc, stroke),
+                SupersampledInk.DpiScale(this), out long pixels);
+            if (raster != null)
+            {
+                _inkBitmapPixels += pixels;
+                return raster;
+            }
+        }
         var visual = new DrawingVisual();
         using var dc = visual.RenderOpen();
         DrawStroke(dc, stroke);
         return visual;
+    }
+
+    /// <summary>Live overlay stroke, supersampled like committed
+    /// ink and cached by (stroke, point count, tip, DPI): laser and
+    /// duster repaints reuse the bitmap, only new ink re-rasterises.
+    /// Null on Tier 0 / degenerate bounds: caller draws vector.</summary>
+    private DrawingVisual? LiveRaster()
+    {
+        var current = Current;
+        if (current == null || current.Points.Count == 0)
+        {
+            _liveRaster = null;
+            _liveRasterKey = default;
+            return null;
+        }
+        var last = current.Points[^1];
+        double dpi = SupersampledInk.DpiScale(this);
+        var key = (current, current.Points.Count, last.X, last.Y, dpi);
+        if (_liveRaster != null && _liveRasterKey == key)
+            return _liveRaster;
+        var points = InkSmoothing.SmoothLive(current.Points);
+        _liveRaster = SupersampledInk.TryRender(
+            dc => DrawStroke(dc, current, points), dpi, out _);
+        _liveRasterKey = key;
+        return _liveRaster;
     }
 
     private void SyncCommittedKey()
@@ -563,15 +607,7 @@ public sealed class ScreenInkCanvas : FrameworkElement
 
     private (int Count, int Points, int Hash, double W, double H) _committedKey;
     private static readonly Brush HitBrush = FrozenBrush(Color.FromArgb(1, 0, 0, 0));
-    private static readonly Brush DusterFill = FrozenBrush(Color.FromArgb(38, 0x94, 0xA3, 0xB8));
-    private static readonly Pen DusterRing = FrozenPen();
     private static Brush FrozenBrush(Color c) { var b = new SolidColorBrush(c); b.Freeze(); return b; }
-    private static Pen FrozenPen()
-    {
-        var pen = new Pen(FrozenBrush(Color.FromArgb(170, 0xE2, 0xE8, 0xF0)), 1.6)
-            { DashStyle = DashStyles.Dash };
-        pen.Freeze(); return pen;
-    }
     protected override int VisualChildrenCount => 1;
     protected override Visual GetVisualChild(int index) => _committedVisual;
 
@@ -583,6 +619,12 @@ public sealed class ScreenInkCanvas : FrameworkElement
         Stylus.SetIsFlicksEnabled(this, false);
         Stylus.SetIsTapFeedbackEnabled(this, false);
         Stylus.SetIsTouchFeedbackEnabled(this, false);
+        RenderOptions.SetEdgeMode(this, EdgeMode.Unspecified); // AA on
+        // Supersampled ink bitmaps downscale with Fant only.
+        RenderOptions.SetBitmapScalingMode(
+            _committedVisual, BitmapScalingMode.HighQuality);
+        RenderOptions.SetBitmapScalingMode(
+            this, BitmapScalingMode.HighQuality);
     }
 
     private static Brush BrushFor(Stroke stroke)
@@ -613,8 +655,13 @@ public sealed class ScreenInkCanvas : FrameworkElement
         // samples interpolated, corners preserved), not a polygon
         // that only smooths after lift.
         if (Current != null)
-            DrawStroke(dc, Current,
-                InkSmoothing.SmoothLive(Current.Points));
+        {
+            if (LiveRaster() is { } live)
+                dc.DrawDrawing(live.Drawing);
+            else
+                DrawStroke(dc, Current,
+                    InkSmoothing.SmoothLive(Current.Points));
+        }
 
         // Laser: fading red glow dots, newest brightest.
         long now = Environment.TickCount64;
@@ -632,13 +679,7 @@ public sealed class ScreenInkCanvas : FrameworkElement
         }
 
         if (DusterCentre is { } c && DusterRadius > 0)
-        {
-            // Note-style eraser box, not a circle.
-            double w = Math.Max(38, DusterRadius * 2);
-            double h = Math.Max(28, DusterRadius * 1.45);
-            dc.DrawRoundedRectangle(DusterFill, DusterRing,
-                new Rect(c.X - w / 2, c.Y - h / 2, w, h), 7, 7);
-        }
+            DusterGlyph.Draw(dc, c, DusterRadius);
     }
 
     private void RefreshCommitted()
@@ -650,6 +691,7 @@ public sealed class ScreenInkCanvas : FrameworkElement
         var key = (Strokes.Count, 0, hash, ActualWidth, ActualHeight);
         if (key == _committedKey) return;
         _committedKey = key;
+        _inkBitmapPixels = 0;
         _committedVisual.Children.Clear();
         // Near-invisible full-canvas rect: committed bounds are
         // exactly the canvas, so the erase-preview mask aligns.
@@ -696,18 +738,9 @@ public sealed class ScreenInkCanvas : FrameworkElement
         var outline = InkGeometry.RibbonOutline(pts, stroke.Width,
             stroke.Profile, stroke.PressureSensitive);
         if (outline.Count < 3) return;
-        // Nonzero fill: EvenOdd holes at self-overlap showed dark
-        // blotches where ink crossed itself.
-        var geometry = new StreamGeometry { FillRule = FillRule.Nonzero };
-        using (var ctx = geometry.Open())
-        {
-            ctx.BeginFigure(new Point(outline[0].X, outline[0].Y), true, true);
-            var rest = new Point[outline.Count - 1];
-            for (int i = 1; i < outline.Count; i++)
-                rest[i - 1] = new Point(outline[i].X, outline[i].Y);
-            ctx.PolyLineTo(rest, true, false);
-        }
-        geometry.Freeze();
-        dc.DrawGeometry(brush, null, geometry);
+        // Bézier ribbon, no edge pen (v0.7.3): same smooth
+        // vector edge as page ink, live and committed.
+        dc.DrawGeometry(brush, null,
+            ExportService.SmoothRibbonGeometry(outline));
     }
 }

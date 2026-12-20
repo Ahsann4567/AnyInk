@@ -28,6 +28,7 @@ public sealed record ScreenshotInsert(
 
 public partial class ScreenAnnotateWindow : Window
 {
+    public bool AllowClose { get; set; }
     public event Action? MinimizeToBubbleRequested;
     public event Action? CloseToAppRequested;
     /// <summary>Annotated screenshot -> insert as page after the
@@ -42,6 +43,17 @@ public partial class ScreenAnnotateWindow : Window
         OverlayToolbar.VerticalAlignment = VerticalAlignment.Bottom;
         OverlayToolbar.Margin = new Thickness(0);
         SetActive(OvScreenBtn, true); // Screen toggle visibly on
+    }
+
+    protected override void OnClosing(System.ComponentModel.CancelEventArgs e)
+    {
+        if (!AllowClose)
+        {
+            e.Cancel = true;
+            CloseToAppRequested?.Invoke();
+            return;
+        }
+        base.OnClosing(e);
     }
 
     private enum OvTool { Pointer, Pen, Highlighter, Eraser, Laser }
@@ -62,15 +74,307 @@ public partial class ScreenAnnotateWindow : Window
 
     private bool _drawing;
     private bool _touchDrawing;
+    private int? _touchDrawingId;
+    private bool _touchResumeGap;
     private bool _erasing;
     // Erase drag = mask preview only; path cut once on lift.
     private List<Stroke>? _eraseSnapshot;
     private bool _commitEraseWhenDrained;
     private bool _stylusDown;
+    // Active contacts only; _contacts classifies (established-
+    // writer + blob-split rejection, stale pruning, v0.7.6) and
+    // _touches is its synced active cache, same as PageCanvas.
     private readonly Dictionary<int, (Point Pos, double Size)> _touches = new();
+    private readonly TouchContactTracker _contacts = new();
     private readonly PalmGestureMachine _palm = new();
+
+    private void SyncActiveTouches()
+    {
+        _touches.Clear();
+        foreach (var c in _contacts.ActiveContacts)
+            _touches[c.Id] = (new Point(c.X, c.Y), c.Size);
+    }
+
+    private bool TrackTouchDown(int id, Point pos, double size,
+                                int? writerId)
+    {
+        bool rejected = _contacts.Down(id, pos.X, pos.Y, size,
+                                       DateTime.UtcNow, writerId);
+        SyncActiveTouches();
+        return rejected;
+    }
+
+    private void TrackTouchMove(int id, Point pos, double size)
+    {
+        if (!_contacts.Move(id, pos.X, pos.Y, size, DateTime.UtcNow))
+        {
+            _contacts.Down(id, pos.X, pos.Y, size, DateTime.UtcNow);
+            if (_touchDrawing && id == _touchDrawingId)
+                _contacts.MarkEstablished(id);
+        }
+        SyncActiveTouches();
+    }
+
+    private void TrackTouchRemove(int id)
+    {
+        _contacts.Remove(id);
+        SyncActiveTouches();
+    }
+
+    private void TrackTouchClear()
+    {
+        _contacts.Clear();
+        _touches.Clear();
+    }
     private bool _palmActive => _palm.IsErasing;
+    // ALL simultaneous ink pointers across flavours/ids (v0.7.9,
+    // same as PageCanvas): each board finger arrives as its own
+    // stylus/mouse pointer, not simultaneous touch contacts, so
+    // 2/3 fingers drew 2/3 lines. Pen/highlighter: 2 ink
+    // pointers inert, 3+ = palm erase, end below 3 (v0.7.12),
+    // one undo; remaining finger inert until lift.
+    private readonly InkPointerTracker _inkPointers = new();
+    private bool _inkPalmActive;
+    // Exactly two ink pointers (v0.7.12): inert pair, same rule
+    // as PageCanvas — mistouch never erases, no double line,
+    // third finger upgrades to hand erase, drop to one resets.
+    private bool _inkTwoFingerInert;
+    private bool _inkPalmSuppressed;
+    private DateTime _inkPalmSuppressedSinceUtc = DateTime.MinValue;
+    private DateTime _strokeStartedUtc = DateTime.MinValue;
+    // Decisive palm reset (v0.7.10, same as PageCanvas): palm
+    // erase must never stick as eraser after the hand lifts.
+    // Aliased flavour lifts may never all arrive, so palm state
+    // resets on all-lift, on a fresh single-finger down, and on
+    // a short timeout — never only on tool tap.
+    private readonly DispatcherTimer _palmResetTimer =
+        new() { Interval = TimeSpan.FromMilliseconds(40) };
+
+    private void ArmPalmResetTimer()
+    {
+        if (!_palmResetTimer.IsEnabled) _palmResetTimer.Start();
+    }
+
+    private void ForceResetPalmState(string reason,
+                                     int? keepTouchId = null)
+    {
+        if (!_inkPalmActive && !_inkPalmSuppressed && !_palmActive
+            && !_inkTwoFingerInert
+            && _inkPointers.Count == 0) return;
+        LogInkPointer($"palm force reset ({reason})");
+        _palmResetTimer.Stop();
+        if (_palmActive) EndPalm(force: true);
+        _inkPalmActive = false;
+        _inkPalmSuppressed = false;
+        _inkTwoFingerInert = false;
+        _inkPalmSuppressedSinceUtc = DateTime.MinValue;
+        _inkPointers.Clear();
+        _palm.Reset();
+        if (keepTouchId is int keep)
+        {
+            foreach (var c in _contacts.AllContacts.ToList())
+                if (c.Id != keep) _contacts.Remove(c.Id);
+            SyncActiveTouches();
+        }
+        else TrackTouchClear();
+        Ink.DusterCentre = null;
+        Ink.InvalidateVisual();
+    }
+
+    private void PalmResetTimerTick()
+    {
+        var now = DateTime.UtcNow;
+        if (_inkPalmSuppressed
+            && (now - _inkPalmSuppressedSinceUtc).TotalMilliseconds
+                >= InkPointerTracker.SuppressedResetMs)
+        {
+            ForceResetPalmState("suppressed remainder timeout");
+            return;
+        }
+        // Active palm with 2+ pointers still down is NOT timer-
+        // killed for holding still; missed lifts are caught by
+        // the fresh-down stale reset (<=80 ms silence). Timer
+        // only backstops a below-2/suppressed remainder.
+        if ((_inkPalmActive || _palmActive)
+            && _inkPointers.Count < 2
+            && _lastPalmActivityUtc != DateTime.MinValue
+            && (now - _lastPalmActivityUtc).TotalMilliseconds
+                >= InkPointerTracker.PalmStaleResetMs)
+        {
+            ForceResetPalmState("palm activity timeout");
+            return;
+        }
+        if (!_inkPalmActive && !_inkPalmSuppressed && !_palmActive
+            && !_inkTwoFingerInert)
+            _palmResetTimer.Stop();
+    }
+    private bool InkToolActive =>
+        _tool is OvTool.Pen or OvTool.Highlighter;
+    private static double NowMs => Environment.TickCount64;
+
+    private void LogInkPointer(string what) =>
+        ErrorLog.AppendInfo(
+            $"overlay {what}: pointers={_inkPointers.Count}" +
+            $"[{string.Join(",", _inkPointers.Keys)}] " +
+            $"inkPalm={_inkPalmActive} suppressed={_inkPalmSuppressed} " +
+            $"tool={_tool} contacts={_contacts.Count}", "Input");
+
+    /// <summary>True = handled (palm/suppressed), do not write.</summary>
+    private bool InkPointerDown(string source, int id, Point pos)
+    {
+        if (!InkToolActive) return false;
+        // Fresh genuinely-new finger after the rub ended below
+        // 2 pointers: reset and let it write (v0.7.10).
+        // v0.7.11: ANY fresh down after the rub resets at once
+        // (same key/spot included); a down after >80 ms of palm
+        // silence is a new write after missed lifts.
+        if ((_inkPalmSuppressed && !_inkPalmActive)
+            || ((_inkPalmActive || _palmActive)
+                && _lastPalmActivityUtc != DateTime.MinValue
+                && (DateTime.UtcNow - _lastPalmActivityUtc)
+                    .TotalMilliseconds
+                    >= InkPointerTracker.PalmStaleResetMs))
+            ForceResetPalmState("fresh down after palm erase",
+                keepTouchId: source == "touch" ? id : null);
+        if (!_inkPalmActive && !_inkPalmSuppressed && !_drawing
+            && !_touchDrawing && !_palmActive && !_inkTwoFingerInert)
+            _inkPointers.Clear(); // missed-lift self-heal
+        var ev = _inkPointers.Down(source, id, pos.X, pos.Y, NowMs);
+        LogInkPointer($"inkPointerDown {source}:{id} ev={ev} pos={pos}");
+        if (_inkPointers.IsPalm)
+        {
+            BeginInkPalm(alwaysDiscard: false);
+            return true;
+        }
+        if (_inkPointers.IsTwoFinger)
+        {
+            EnterTwoFingerInert(discardZigzag: false);
+            return true;
+        }
+        return _inkPalmSuppressed || _inkTwoFingerInert;
+    }
+
+    /// <summary>Second finger (v0.7.12): commit the live stroke,
+    /// then both fingers inert — no erase, no second line.
+    /// Shared-id zigzag is discarded. Third finger = hand erase.</summary>
+    private void EnterTwoFingerInert(bool discardZigzag)
+    {
+        if (_inkTwoFingerInert && !discardZigzag) return;
+        LogInkPointer(
+            $"twoFinger inert discardZigzag={discardZigzag}");
+        if (_touchDrawing || Ink.Current != null)
+        {
+            if (discardZigzag) CancelTouchStroke();
+            else { _touchDrawing = false; _touchDrawingId = null; EndInput(); }
+        }
+        if (_erasing) { CommitErase(); _erasing = false; }
+        _inkTwoFingerInert = true;
+    }
+
+    private bool InkPointerMove(string source, int id, Point pos)
+    {
+        if (!InkToolActive) return false;
+        if (_inkPalmSuppressed && !_inkPalmActive)
+        {
+            ForceResetPalmState("suppressed remainder move");
+            return true;
+        }
+        if (_inkPointers.Count == 0) return false;
+        var ev = _inkPointers.Move(source, id, pos.X, pos.Y, NowMs);
+        if (ev == InkPointerEvent.Split)
+        {
+            LogInkPointer($"inkPointerSplit {source}:{id}");
+            if (_inkPointers.IsPalm) BeginInkPalm(alwaysDiscard: true);
+            else EnterTwoFingerInert(discardZigzag: true);
+            return true;
+        }
+        if (_inkPointers.IsPalm)
+        {
+            if (_inkPalmActive) MovePalm();
+            else BeginInkPalm(alwaysDiscard: false);
+            return true;
+        }
+        if (_inkPointers.IsTwoFinger)
+        {
+            // 2-finger rub (v0.7.15, same as PageCanvas): both
+            // travelled together = duster; mistouch stays inert.
+            if (_inkPointers.TwoFingerRubQualified())
+                BeginInkPalm(alwaysDiscard: false);
+            else
+                EnterTwoFingerInert(discardZigzag: false);
+            return true;
+        }
+        return _inkPalmSuppressed || _inkTwoFingerInert;
+    }
+
+    private bool InkPointerUp(string source, int id)
+    {
+        if (!_inkPointers.Contains($"{source}:{id}")
+            && !_inkPalmActive && !_inkPalmSuppressed
+            && !_inkTwoFingerInert)
+            return false;
+        int remaining = _inkPointers.Up(source, id);
+        LogInkPointer(
+            $"inkPointerUp {source}:{id} remaining={remaining}");
+        if (_inkPalmActive)
+        {
+            if (remaining < InkPointerTracker.PalmPointerCount)
+            {
+                // Instant reset (v0.7.11, same as PageCanvas): no
+                // suppressed window after a rub.
+                _inkPalmSuppressed = true;
+                _inkPalmSuppressedSinceUtc = DateTime.UtcNow;
+                EndPalm(force: true); // one undo for the rub
+                ForceResetPalmState("pointers below 3");
+            }
+            return true;
+        }
+        if (_inkTwoFingerInert)
+        {
+            if (remaining < 2)
+                ForceResetPalmState("two-finger pair ended");
+            return true;
+        }
+        if (_inkPalmSuppressed)
+        {
+            if (remaining == 0)
+                ForceResetPalmState("suppressed remainder lifted");
+            return true;
+        }
+        return false;
+    }
+
+    private void BeginInkPalm(bool alwaysDiscard)
+    {
+        if (_inkPalmActive) { MovePalm(); return; }
+        bool young = (DateTime.UtcNow - _strokeStartedUtc)
+                     .TotalMilliseconds < 1200;
+        LogInkPointer(
+            $"inkPalm begin discard={alwaysDiscard || young} young={young}");
+        // Young/zigzag stroke discarded, established committed.
+        if (_touchDrawing || Ink.Current != null)
+        {
+            if (alwaysDiscard || young) CancelTouchStroke();
+            else { _touchDrawing = false; _touchDrawingId = null; EndInput(); }
+        }
+        if (_erasing) { CommitErase(); _erasing = false; }
+        _inkPalmActive = true;
+        _inkPalmSuppressed = false;
+        _inkTwoFingerInert = false;
+        ArmPalmResetTimer();
+        var (cx, cy, _) = _inkPointers.Centroid();
+        _palm.Observe(PalmTool,
+                      Math.Max(InkPointerTracker.PalmPointerCount,
+                               _inkPointers.Count),
+                      40, false, cx, cy);
+        _eraseSnapshot ??= Ink.Strokes.ToList();
+        Ink.EndEraseSegment();
+        MovePalm(first: true);
+    }
+
     private Point _palmLast;
+    private DateTime _lastPalmActivityUtc = DateTime.MinValue;
+    private string _lastPalmLogSig = "";
     private ToolKind PalmTool => _tool switch
     {
         OvTool.Pen => ToolKind.Pen,
@@ -105,6 +409,11 @@ public partial class ScreenAnnotateWindow : Window
 
         Ink.MouseLeftButtonDown += (_, e) =>
         {
+            bool penMouse = e.StylusDevice?.TabletDevice?.Type
+                == System.Windows.Input.TabletDeviceType.Stylus;
+            if (!penMouse && InkPointerDown("mouse", 0,
+                    e.GetPosition(Ink)))
+            { e.Handled = true; return; }
             if (_stylusDown || _touches.Count > 0) return;
             BeginInput(e.GetPosition(Ink), 0.5);
             Ink.CaptureMouse();
@@ -112,11 +421,23 @@ public partial class ScreenAnnotateWindow : Window
         };
         Ink.MouseMove += (_, e) =>
         {
+            bool penMouse = e.StylusDevice?.TabletDevice?.Type
+                == System.Windows.Input.TabletDeviceType.Stylus;
+            if (!penMouse
+                && e.LeftButton == MouseButtonState.Pressed
+                && InkPointerMove("mouse", 0, e.GetPosition(Ink)))
+            { e.Handled = true; return; }
+            if (_touchDrawing) return; // touch owns the stroke
             if (_drawing || _erasing || _tool == OvTool.Laser)
                 MoveInput(e.GetPosition(Ink), 0.5);
         };
         Ink.MouseLeftButtonUp += (_, e) =>
         {
+            bool penMouse = e.StylusDevice?.TabletDevice?.Type
+                == System.Windows.Input.TabletDeviceType.Stylus;
+            if (!penMouse && InkPointerUp("mouse", 0))
+            { e.Handled = true; return; }
+            if (_touchDrawing) { e.Handled = true; return; }
             EndInput();
             Ink.ReleaseMouseCapture();
             e.Handled = true;
@@ -124,21 +445,42 @@ public partial class ScreenAnnotateWindow : Window
 
         Ink.StylusDown += (_, e) =>
         {
+            bool isPen = e.StylusDevice?.TabletDevice?.Type
+                == System.Windows.Input.TabletDeviceType.Stylus;
+            // Second finger-as-stylus = palm erase (v0.7.9).
+            if (!isPen && InkPointerDown("stylus",
+                    e.StylusDevice?.Id ?? 0, e.GetPosition(Ink)))
+            { e.Handled = true; return; }
+            // Finger reported as stylus must not end its own stroke.
+            if (_touchDrawing && !isPen)
+            { e.Handled = true; return; }
             _stylusDown = true;
             if (_touchDrawing) { _touchDrawing = false; EndInput(); } // commit finger ink
-            if (_palmActive) EndPalm();
+            if (_palmActive) EndPalm(force: isPen);
+            if (isPen)
+            { _inkPointers.Clear(); _inkPalmSuppressed = false; _inkTwoFingerInert = false; }
             BeginInput(e.GetPosition(Ink), PressureOf(e));
             Ink.CaptureStylus();
             e.Handled = true;
         };
         Ink.StylusMove += (_, e) =>
         {
+            bool isPen = e.StylusDevice?.TabletDevice?.Type
+                == System.Windows.Input.TabletDeviceType.Stylus;
+            if (!isPen && InkPointerMove("stylus",
+                    e.StylusDevice?.Id ?? 0, e.GetPosition(Ink)))
+            { e.Handled = true; return; }
             if (_stylusDown) MoveInput(e.GetPosition(Ink), PressureOf(e));
             e.Handled = true;
         };
         Ink.StylusUp += (_, e) =>
         {
+            bool isPen = e.StylusDevice?.TabletDevice?.Type
+                == System.Windows.Input.TabletDeviceType.Stylus;
             _stylusDown = false;
+            if (!isPen && InkPointerUp("stylus",
+                    e.StylusDevice?.Id ?? 0))
+            { e.Handled = true; return; }
             EndInput();
             Ink.ReleaseStylusCapture();
             if (_touches.Count > 0) TryBeginPalm();
@@ -148,6 +490,12 @@ public partial class ScreenAnnotateWindow : Window
         Ink.TouchDown += OnTouchDown;
         Ink.TouchMove += OnTouchMove;
         Ink.TouchUp += OnTouchUp;
+        Ink.TouchLeave += OnTouchUp; // cancelled contact: same cleanup
+        Ink.LostTouchCapture += (_, e) =>
+        { if (_contacts.Contains(e.TouchDevice.Id)) OnTouchUp(Ink, e); };
+        Ink.StylusLeave += (_, _) => { _stylusDown = false; };
+        InitOverlayGuard(); // before touch-reset: logs contacts
+        Deactivated += (_, _) => ResetTouchInput();
 
         OverlayGrip.MouseLeftButtonDown += (_, e) =>
         {
@@ -209,6 +557,7 @@ public partial class ScreenAnnotateWindow : Window
             if (Ink.LaserTrail.Count == 0) _laserTimer.Stop();
         };
 
+        _palmResetTimer.Tick += (_, _) => PalmResetTimerTick();
         _statusTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(3.2) };
         _statusTimer.Tick += (_, _) =>
         {
@@ -283,6 +632,7 @@ public partial class ScreenAnnotateWindow : Window
             var button = new Button
             {
                 Style = (Style)Application.Current.Resources["ToolButton"],
+                Tag = "Thickness",
                 Content = dot,
                 ToolTip = "Thickness",
             };
@@ -319,19 +669,14 @@ public partial class ScreenAnnotateWindow : Window
             SetActive(button, Math.Abs(thickness - _thickness) < 0.01);
     }
 
-    private static void SetActive(Button? button, bool active)
-    {
-        if (button == null) return;
-        button.Background = active
-            ? (Brush)Application.Current.Resources["AccentBrush"]
-            : Brushes.Transparent;
-        button.Foreground = active
-            ? Brushes.White
-            : (Brush)Application.Current.Resources["TextBrush"];
-    }
+    private static void SetActive(Button? button, bool active) =>
+        // Same colourful 3D chip + white-ring/scale selection as
+        // the main bottom toolbar (v0.7.7).
+        MainWindow.SetToolButtonActive(button, active);
 
     private void SelectTool(OvTool tool)
     {
+        if (_tool != tool) ResetTouchInput();
         _tool = tool;
         Ink.Cursor = Cursors.Arrow; // visible unless actively writing
         SetActive(OvPointerBtn, tool == OvTool.Pointer);
@@ -405,6 +750,7 @@ public partial class ScreenAnnotateWindow : Window
         {
             case OvTool.Pen:
             case OvTool.Highlighter:
+                _strokeStartedUtc = DateTime.UtcNow;
                 _drawing = true;
                 Ink.Current = new Stroke
                 {
@@ -466,8 +812,10 @@ public partial class ScreenAnnotateWindow : Window
             Ink.InvalidateVisual();
         }
         if (_erasing) CommitErase();
+        Ink.DusterCentre = null; // gone on lift
         _drawing = false;
         _erasing = false;
+        Ink.InvalidateVisual();
     }
 
     /// <summary>Partial erase: ink is cut for real under the hand,
@@ -475,7 +823,10 @@ public partial class ScreenAnnotateWindow : Window
     private void EraseAt(Point centre, double radius)
     {
         _eraseSnapshot ??= Ink.Strokes.ToList();
+        Ink.DusterCentre = centre; // duster only while actively erasing
+        Ink.DusterRadius = radius;
         Ink.PartialEraseSegment(centre, radius);
+        Ink.InvalidateVisual();
     }
 
     /// <summary>Lift: one undo unit for the whole drag/rub.</summary>
@@ -512,21 +863,152 @@ public partial class ScreenAnnotateWindow : Window
 
     // ----- Touch + palm erase -----
 
+    // ----- Overlay fullscreen guard (v0.7.8) -----
+    // Same OS-gesture problem as the main window: multi-finger
+    // gestures can minimize/show-desktop over the overlay.
+    // Window-level manipulation/stylus suppression + revert a
+    // minimize + reassert topmost after palm deactivation.
+    private Rect _overlayBounds;
+    private bool _overlayGuardSuppress;
+
+    private void InitOverlayGuard()
+    {
+        IsManipulationEnabled = false;
+        Stylus.SetIsPressAndHoldEnabled(this, false);
+        Stylus.SetIsFlicksEnabled(this, false);
+        Stylus.SetIsTapFeedbackEnabled(this, false);
+        Stylus.SetIsTouchFeedbackEnabled(this, false);
+        ManipulationStarting += (_, e) =>
+        {
+            e.Cancel();
+            e.Handled = true;
+        };
+        ManipulationDelta += (_, e) =>
+        {
+            e.Cancel();
+            e.Handled = true;
+        };
+        ManipulationCompleted += (_, e) => e.Handled = true;
+        Deactivated += (_, _) =>
+        {
+            ErrorLog.AppendInfo(
+                $"overlay deactivated: state={WindowState} " +
+                $"contacts={_contacts.Count} palmErasing={_palmActive} " +
+                $"visible={IsVisible}", "Input");
+            if (IsVisible && (_contacts.Count >= 2 || _palmActive))
+                Dispatcher.BeginInvoke(() =>
+                {
+                    if (!IsVisible || _overlayGuardSuppress) return;
+                    Topmost = true;
+                    Activate();
+                }, System.Windows.Threading.DispatcherPriority.Background);
+        };
+        StateChanged += (_, _) =>
+        {
+            ErrorLog.AppendInfo(
+                $"overlay stateChanged: state={WindowState} " +
+                $"contacts={_contacts.Count} visible={IsVisible}",
+                "Input");
+            if (IsVisible && WindowState == WindowState.Minimized
+                && !_overlayBounds.IsEmpty)
+            {
+                Dispatcher.BeginInvoke(() =>
+                {
+                    if (!IsVisible) return;
+                    _overlayGuardSuppress = true;
+                    try
+                    {
+                        WindowState = WindowState.Normal;
+                        Left = _overlayBounds.Left;
+                        Top = _overlayBounds.Top;
+                        Width = _overlayBounds.Width;
+                        Height = _overlayBounds.Height;
+                        Topmost = true;
+                    }
+                    finally { _overlayGuardSuppress = false; }
+                    Activate();
+                }, System.Windows.Threading.DispatcherPriority.Background);
+            }
+        };
+        SizeChanged += (_, _) =>
+        {
+            if (IsVisible && WindowState == WindowState.Normal
+                && Width > 0 && Height > 0 && !_overlayGuardSuppress)
+                _overlayBounds = new Rect(Left, Top, Width, Height);
+        };
+    }
+
+    /// <summary>Clear touch/palm/stylus state (deactivated, tool
+    /// change): no phantom contact may block the next finger.</summary>
+    private void ResetTouchInput()
+    {
+        if (_palmActive) EndPalm(force: true); else _palm.Reset();
+        _palmResetTimer.Stop();
+        _inkPointers.Clear();
+        _inkPalmActive = false;
+        _inkPalmSuppressed = false;
+        _inkTwoFingerInert = false;
+        _inkPalmSuppressedSinceUtc = DateTime.MinValue;
+        if (_touchDrawing) EndInput();
+        _touchDrawing = false;
+        _touchDrawingId = null;
+        _touchResumeGap = false;
+        TrackTouchClear();
+        _stylusDown = false;
+        Ink.DusterCentre = null;
+    }
+
     private void OnTouchDown(object? sender, TouchEventArgs e)
     {
         if (_tool == OvTool.Pointer) return;
+        // Fresh touch after a rub resets before tracking (v0.7.11).
+        if ((_inkPalmSuppressed && !_inkPalmActive)
+            || ((_inkPalmActive || _palmActive)
+                && _lastPalmActivityUtc != DateTime.MinValue
+                && (DateTime.UtcNow - _lastPalmActivityUtc)
+                    .TotalMilliseconds
+                    >= InkPointerTracker.PalmStaleResetMs))
+            ForceResetPalmState("fresh touch after palm erase");
+        if (_palmActive && PalmLogic.IsStale(_lastPalmActivityUtc,
+                                             DateTime.UtcNow))
+        { EndPalm(); TrackTouchClear(); }
         var tp = e.GetTouchPoint(Ink);
         double size = Math.Max(tp.Size.Width, tp.Size.Height);
-        _touches[e.TouchDevice.Id] = (tp.Position, size);
+        // Mirror-ghost rejection NOT for ink tools (v0.7.8
+        // v0.7.12: 2 contacts inert, 3+ = erase).
+        if (_touchDrawing && _touches.Count == 1
+            && !PalmLogic.IsInkTool(PalmTool))
+        {
+            var first = _touches.Values.First().Pos;
+            if (PalmLogic.IsMirrorGhost(first.X, first.Y,
+                    tp.Position.X, tp.Position.Y,
+                    Ink.ActualWidth, Ink.ActualHeight))
+            { e.Handled = true; return; } // ghost: first finger wins
+        }
+        bool rejected = TrackTouchDown(
+            e.TouchDevice.Id, tp.Position, size,
+            _touchDrawing ? _touchDrawingId : null);
         e.Handled = true; // no mouse promotion: we handle touch ourselves
+        if (InkPointerDown("touch", e.TouchDevice.Id, tp.Position))
+            return;
+        if (rejected)
+        {
+            // Inert for drawing, but the palm machine must see it:
+            // a deliberate rub / hand erases, a resting palm does
+            // not (v0.7.7, same fix as the page canvas).
+            TryBeginPalm();
+            return;
+        }
 
-        if (_touchDrawing && _touches.Count > 1)
-        { _touchDrawing = false; EndInput(); } // commit, never discard
+        // First finger wins: second contact ignored for writing.
         if (TryBeginPalm()) return;
-        if (_palm.IsCandidate || _touches.Count > 1) return; // rub forming
+        if ((_palm.IsCandidate || _contacts.Count > 1)
+            && (_touchDrawing || _touches.Count != 1))
+            return; // rub forming (single active + resting palm writes)
         if (_touches.Count == 1 && !_stylusDown)
         {
             _touchDrawing = true;
+            _touchDrawingId = e.TouchDevice.Id;
             BeginInput(tp.Position,
                        InkDynamics.FingerPressure(size));
         }
@@ -536,45 +1018,140 @@ public partial class ScreenAnnotateWindow : Window
     {
         var tp = e.GetTouchPoint(Ink);
         double size = Math.Max(tp.Size.Width, tp.Size.Height);
-        if (_touches.ContainsKey(e.TouchDevice.Id))
-            _touches[e.TouchDevice.Id] = (tp.Position, size);
-        e.Handled = true;
-
-        if (_palmActive) { MovePalm(); return; }
-        if (_touchDrawing && _touches.Count == 1)
+        if (_contacts.IsRejected(e.TouchDevice.Id))
         {
+            TrackTouchMove(e.TouchDevice.Id, tp.Position, size);
+            if (InkPointerMove("touch", e.TouchDevice.Id, tp.Position)) { }
+            else if (_palmActive) MovePalm();
+            else TryBeginPalm(); // rub proof; resting palm: no erase
+            e.Handled = true;
+            return; // inert contact: never draws
+        }
+        if (_contacts.Contains(e.TouchDevice.Id))
+            TrackTouchMove(e.TouchDevice.Id, tp.Position, size);
+        e.Handled = true;
+        if (InkPointerMove("touch", e.TouchDevice.Id, tp.Position))
+            return;
+
+        if (_palmActive)
+        {
+            if (PalmLogic.IsStale(_lastPalmActivityUtc, DateTime.UtcNow))
+            { EndPalm(force: true); _inkPointers.Clear(); _inkPalmSuppressed = false; _inkTwoFingerInert = false; TrackTouchClear(); TrackTouchMove(e.TouchDevice.Id, tp.Position, size); }
+            else { MovePalm(); return; }
+        }
+        if (_touchDrawing && _contacts.Count > 1 && TryBeginPalm()) return;
+        if (_touchDrawing && e.TouchDevice.Id == _touchDrawingId)
+        {
+            if (_touchResumeGap && Ink.Current != null &&
+                Ink.Current.Points.Count > 0)
+            {
+                _touchResumeGap = false;
+                var last = Ink.Current.Points[^1];
+                double dx = tp.Position.X - last.X;
+                double dy = tp.Position.Y - last.Y;
+                if (dx * dx + dy * dy > 24 * 24)
+                {
+                    EndInput(); // commit, fresh stroke: no chord
+                    _touchDrawing = true;
+                    BeginInput(tp.Position,
+                               InkDynamics.FingerPressure(size));
+                    return;
+                }
+            }
             MoveInput(tp.Position, InkDynamics.FingerPressure(size));
             return;
         }
         if (TryBeginPalm()) return;
-        if (_palm.IsCandidate || _touches.Count > 1) return;
+        if ((_palm.IsCandidate || _contacts.Count > 1)
+            && _touches.Count != 1) return;
         if (_touches.Count == 1 && !_stylusDown)
             MoveInput(tp.Position, InkDynamics.FingerPressure(size));
     }
 
     private void OnTouchUp(object? sender, TouchEventArgs e)
     {
-        _touches.Remove(e.TouchDevice.Id);
+        if (InkPointerUp("touch", e.TouchDevice.Id))
+        {
+            TrackTouchRemove(e.TouchDevice.Id);
+            e.Handled = true;
+            return;
+        }
+        if (_contacts.IsRejected(e.TouchDevice.Id))
+        {
+            TrackTouchRemove(e.TouchDevice.Id);
+            if (_palmActive)
+            {
+                if (_contacts.Count < PalmLogic.RubContactCount)
+                    EndPalm();
+                else MovePalm();
+            }
+            e.Handled = true;
+            return; // inert contact lifted: drawing untouched
+        }
+        bool wasDrawingFinger = _touchDrawing &&
+                                e.TouchDevice.Id == _touchDrawingId;
+        TrackTouchRemove(e.TouchDevice.Id);
         e.Handled = true;
         if (_palmActive)
         {
-            if (_touches.Count == 0) EndPalm(); // pen live again, tool unchanged
+            // Below 3 contacts hand erase ends; pen live again.
+            if (_contacts.Count < PalmLogic.RubContactCount)
+                EndPalm();
             else MovePalm();
             return;
         }
-        if (_touches.Count == 0) { _palm.Lift(); _touchDrawing = false; EndInput(); }
+        if (_touches.Count == 0)
+        {
+            _palm.Lift(); _touchDrawing = false; _touchDrawingId = null;
+            _touchResumeGap = false;
+            EndInput();
+            return;
+        }
+        if (_touches.Count == 1 && _tool != OvTool.Pointer && !_stylusDown)
+        {
+            var (id, contact) = _touches.First();
+            _palm.Reset();
+            if (_touchDrawing && !wasDrawingFinger)
+            {
+                // Ghost/extra lifted: original finger resumes.
+                _touchResumeGap = true;
+            }
+            else if (!_touchDrawing || wasDrawingFinger)
+            {
+                // Remaining finger takes over without a fresh down.
+                if (_touchDrawing) EndInput();
+                _touchDrawing = true;
+                _touchDrawingId = id;
+                BeginInput(contact.Pos,
+                           InkDynamics.FingerPressure(contact.Size));
+            }
+        }
     }
 
     /// <summary>Pen selected + 2-finger/hand rub = eraser; lift = pen.</summary>
     private bool TryBeginPalm()
     {
         if (_palmActive) return true;
-        if (_touches.Count == 0) return false;
-        var pts = _touches.Values.Select(t => (t.Pos.X, t.Pos.Y)).ToList();
-        var (cx, cy, _) = PalmLogic.Centroid(pts);
-        bool stylusWriting = _stylusDown && (_drawing || _erasing);
-        var phase = _palm.Observe(PalmTool, _touches.Count,
-            _touches.Values.Max(t => t.Size), stylusWriting, cx, cy);
+        if (_contacts.Count == 0) return false;
+        // ALL contacts incl. rejected-for-drawing (v0.7.7).
+        var all = _contacts.AllContacts;
+        bool stylusWriting = _stylusDown && !_touchDrawing
+                             && (_drawing || _erasing);
+        // v0.7.12: 3+ contacts erase immediately; 2 never erase.
+        // BeginPalm commits/discards the current stroke first.
+        var phase = _palm.ObserveContacts(PalmTool,
+            all.Select(t => (t.Id, t.X, t.Y, t.Size)).ToList(),
+            stylusWriting);
+        string sig = $"{PalmTool}|{_contacts.Count}|{phase}|{stylusWriting}";
+        if (sig != _lastPalmLogSig)
+        {
+            _lastPalmLogSig = sig;
+            ErrorLog.AppendInfo(
+                $"overlay palm check contacts={_contacts.Count} " +
+                $"active={_contacts.ActiveCount} phase={phase} " +
+                $"tool={PalmTool} stylusWriting={stylusWriting} " +
+                $"touchDrawing={_touchDrawing}", "Input");
+        }
         if (phase != PalmPhase.Erasing) return false;
         BeginPalm();
         return true;
@@ -585,6 +1162,7 @@ public partial class ScreenAnnotateWindow : Window
     private void CancelTouchStroke()
     {
         _touchDrawing = false;
+        _touchDrawingId = null;
         if (Ink.Current != null)
         {
             Ink.Current = null;
@@ -596,20 +1174,44 @@ public partial class ScreenAnnotateWindow : Window
 
     private void BeginPalm()
     {
-        // A rub that started as a finger stroke/erase becomes a duster:
-        // drop the in-progress stroke, keep already-erased ink undoable.
-        if (Ink.Current != null) { Ink.Current = null; _drawing = false; }
+        // Fingers landing together to rub: young stroke is stray
+        // ink, discard it; established stroke committed (v0.7.9).
+        bool young = (DateTime.UtcNow - _strokeStartedUtc)
+                     .TotalMilliseconds < 1200;
+        if ((_touchDrawing || Ink.Current != null) && young)
+            CancelTouchStroke();
+        else if (_touchDrawing || Ink.Current != null)
+        {
+            // Established stroke (touch or mouse) is committed,
+            // never silently discarded (audit fix).
+            _touchDrawing = false; _touchDrawingId = null; EndInput();
+        }
+        _inkTwoFingerInert = false;
         if (_erasing) { CommitErase(); _erasing = false; }
         _eraseSnapshot ??= Ink.Strokes.ToList(); Ink.EndEraseSegment();
+        ArmPalmResetTimer(); // missed lifts reset by timeout
         MovePalm(first: true);
     }
 
     private void MovePalm(bool first = false)
     {
-        if (_touches.Count == 0) return;
-        var pts = _touches.Values.Select(t => (t.Pos.X, t.Pos.Y)).ToList();
+        List<(double X, double Y)> pts;
+        double maxSize;
+        if (_inkPalmActive && _inkPointers.Count > 0)
+        {
+            pts = _inkPointers.Positions.ToList();
+            maxSize = 40;
+        }
+        else
+        {
+            if (_contacts.Count == 0) return;
+            var all = _contacts.AllContacts;
+            pts = all.Select(t => (t.X, t.Y)).ToList();
+            maxSize = all.Max(t => t.Size);
+        }
+        _lastPalmActivityUtc = DateTime.UtcNow;
         var (cx, cy, spread) = PalmLogic.Centroid(pts);
-        double radius = PalmLogic.EraseRadius(spread, _touches.Values.Max(t => t.Size));
+        double radius = PalmLogic.EraseRadius(spread, maxSize);
         var centre = new Point(cx, cy);
 
         // Interpolate along the rub path so fast rubs leave no gaps.
@@ -636,8 +1238,13 @@ public partial class ScreenAnnotateWindow : Window
         Ink.InvalidateVisual();
     }
 
-    private void EndPalm()
+    private void EndPalm(bool force = false)
     {
+        if (_inkPalmActive
+            && _inkPointers.Count >= InkPointerTracker.PalmPointerCount
+            && !force)
+            return;
+        _inkPalmActive = false;
         _palm.Lift(); // selected tool never changed: pen again at once
         Ink.DusterCentre = null;
         CommitErase();

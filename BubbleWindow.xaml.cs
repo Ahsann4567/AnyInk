@@ -13,6 +13,7 @@ namespace AhsAnnotate;
 /// </summary>
 public partial class BubbleWindow : Window
 {
+    public bool AllowClose { get; set; }
     public event Action? Tapped;
     public event Action? BackToAppRequested;
     public event Action? ExitModeRequested;
@@ -40,6 +41,19 @@ public partial class BubbleWindow : Window
         ContextMenu = menu;
     }
 
+    protected override void OnClosing(System.ComponentModel.CancelEventArgs e)
+    {
+        // Alt+F4 must not strand the app with every window hidden:
+        // route to exit-mode unless the app itself is shutting down.
+        if (!AllowClose)
+        {
+            e.Cancel = true;
+            ExitModeRequested?.Invoke();
+            return;
+        }
+        base.OnClosing(e);
+    }
+
     protected override void OnMouseLeftButtonDown(MouseButtonEventArgs e)
     {
         base.OnMouseLeftButtonDown(e);
@@ -62,8 +76,13 @@ public partial class BubbleWindow : Window
         if (!ChromeLogic.IsTap(dx, dy)) _moved = true;
         if (!_moved) return;
         var dpi = System.Windows.Media.VisualTreeHelper.GetDpi(this);
-        Left = _windowStart.X + dx / dpi.DpiScaleX;
-        Top = _windowStart.Y + dy / dpi.DpiScaleY;
+        // Never drag the bubble off-screen and lose it.
+        Left = Math.Clamp(_windowStart.X + dx / dpi.DpiScaleX,
+            SystemParameters.VirtualScreenLeft,
+            SystemParameters.VirtualScreenLeft + SystemParameters.VirtualScreenWidth - ActualWidth);
+        Top = Math.Clamp(_windowStart.Y + dy / dpi.DpiScaleY,
+            SystemParameters.VirtualScreenTop,
+            SystemParameters.VirtualScreenTop + SystemParameters.VirtualScreenHeight - ActualHeight);
     }
 
     protected override void OnMouseLeftButtonUp(MouseButtonEventArgs e)
