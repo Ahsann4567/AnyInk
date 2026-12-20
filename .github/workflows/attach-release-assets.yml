@@ -20,12 +20,12 @@ jobs:
           run-id: 50636699689
           github-token: ${{ github.token }}
 
-      - name: Download Android artifact from run 50638535067
+      - name: Download Android artifact from run 50642042212
         uses: actions/download-artifact@v4
         with:
           name: AnyInk-android
           path: android
-          run-id: 50638535067
+          run-id: 50642042212
           github-token: ${{ github.token }}
 
       - name: Attach assets to existing v0.7.17 release
