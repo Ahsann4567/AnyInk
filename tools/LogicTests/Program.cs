@@ -98,17 +98,35 @@ Eq(InkPalette.ClampHighlighterThickness(99),
    InkPalette.HighlighterThicknessMax, "highlighter max");
 Check(InkPalette.HighlighterThicknessDefault == 20,
       "highlighter default = shifted small preset");
-// v0.6.0 presets shifted one step up (thinnest dropped).
+// v0.7.1 pen presets/default restored to pre-v0.6.0 options
+// (shifted-up values too thick on the smartboard); highlighter
+// keeps its shifted-up presets, pen slider range unchanged.
 Check(InkPalette.PenThicknessPresets.SequenceEqual(
-        new[] { 4.5, 9.0, 14.0 }), "pen presets shifted up");
+        new[] { 2.0, 4.5, 9.0 }), "pen presets restored");
+Check(InkPalette.PenThicknessDefault == 3.0,
+      "pen default restored to previous 3.0");
 Check(InkPalette.HighlighterThicknessPresets.SequenceEqual(
-        new[] { 20.0, 36.0, 54.0 }), "highlighter presets shifted up");
-Check(InkPalette.MatchingPresetIndex(InkPalette.PenThicknessPresets, 4.5) == 0,
-      "old medium is now small circle");
-Check(InkPalette.MatchingPresetIndex(InkPalette.PenThicknessPresets, 9.0) == 1,
-      "old large is now medium circle");
+        new[] { 20.0, 36.0, 54.0 }), "highlighter presets unchanged");
+Check(InkPalette.MatchingPresetIndex(InkPalette.PenThicknessPresets, 2.0) == 0,
+      "restored small circle");
+Check(InkPalette.MatchingPresetIndex(InkPalette.PenThicknessPresets, 4.5) == 1,
+      "restored medium circle");
+Check(InkPalette.MatchingPresetIndex(InkPalette.PenThicknessPresets, 9.0) == 2,
+      "restored large circle");
 Check(InkPalette.MatchingPresetIndex(InkPalette.PenThicknessPresets, 3.0) == -1,
-      "in-between slider value lights no circle");
+      "default slider value lights no circle");
+// One-time migration: saved shifted-up default 4.5 resets once,
+// deliberate values and already-migrated 4.5 stay.
+Check(new InkSettings { PenThickness = 4.5 }
+        .ApplyPenDefaultRestore().PenThickness == 3.0,
+      "saved 4.5 default migrated to restored default");
+Check(new InkSettings { PenThickness = 9.0 }
+        .ApplyPenDefaultRestore().PenThickness == 9.0,
+      "deliberate saved thickness kept by migration");
+Check(new InkSettings { PenThickness = 4.5,
+        PenThicknessDefaultRestored = true }
+        .ApplyPenDefaultRestore().PenThickness == 4.5,
+      "deliberate 4.5 after migration never reset");
 Check(InkPalette.MatchingPresetIndex(
         InkPalette.HighlighterThicknessPresets, 36.0) == 1,
       "highlighter preset match");

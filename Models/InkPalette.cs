@@ -72,17 +72,17 @@ public static class InkPalette
 
     public const double PenThicknessMin = 0.5;
     public const double PenThicknessMax = 24.0;
-    public const double PenThicknessDefault = 4.5;
+    public const double PenThicknessDefault = 3.0;
 
     public const double HighlighterThicknessMin = 2.0;
     public const double HighlighterThicknessMax = 64.0;
     public const double HighlighterThicknessDefault = 20.0;
 
     /// <summary>Toolbar three circles, pen values (small/medium/large).
-    /// Shifted one step up in v0.6.0 at the teacher's request: the old
-    /// thinnest (2) is gone, old medium is small, old large is medium,
-    /// and large is new and bolder.</summary>
-    public static readonly double[] PenThicknessPresets = { 4.5, 9.0, 14.0 };
+    /// Restored in v0.7.1 to the pre-v0.6.0 options: the shifted-up
+    /// values looked too thick on the smartboard. The slider range is
+    /// unchanged, so bolder than the large circle stays selectable.</summary>
+    public static readonly double[] PenThicknessPresets = { 2.0, 4.5, 9.0 };
 
     /// <summary>Same three toolbar circles while the highlighter is the
     /// active tool, shifted up the same way (10 dropped).</summary>

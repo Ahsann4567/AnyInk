@@ -22,6 +22,12 @@ public sealed class InkSettings
     public string CustomPenColor { get; set; } = InkPalette.DefaultCustomColor;
     public string CustomHighlighterColor { get; set; } = InkPalette.DefaultCustomColor;
     public double PenThickness { get; set; } = InkPalette.PenThicknessDefault;
+    /// <summary>One-time v0.7.1 migration marker: settings saved while
+    /// the shifted-up 4.5 was the pen default get the restored 3.0
+    /// default once, instead of keeping the too-thick smartboard ink
+    /// forever. Set on every save from v0.7.1 on, so a deliberate
+    /// later choice of 4.5 is never reset again.</summary>
+    public bool PenThicknessDefaultRestored { get; set; }
     public double HighlighterThickness { get; set; } =
         InkPalette.HighlighterThicknessDefault;
 
@@ -45,6 +51,22 @@ public sealed class InkSettings
 
     /// <summary>Last selection flavour: Lasso (priority) or Rectangle.</summary>
     public bool SelectionLasso { get; set; } = true;
+
+    /// <summary>Apply the one-time pen-default restore (see
+    /// <see cref="PenThicknessDefaultRestored"/>). Only the exact
+    /// shifted-up default 4.5 is reset; any other saved thickness
+    /// was a deliberate choice and stays. Called on load only,
+    /// never from Normalized, so saving a deliberate 4.5 is safe.</summary>
+    public InkSettings ApplyPenDefaultRestore()
+    {
+        if (!PenThicknessDefaultRestored)
+        {
+            if (Math.Abs(PenThickness - 4.5) < 0.01)
+                PenThickness = InkPalette.PenThicknessDefault;
+            PenThicknessDefaultRestored = true;
+        }
+        return this;
+    }
 
     /// <summary>Canonicalise everything after load (or before save).</summary>
     public InkSettings Normalized()
@@ -78,7 +100,8 @@ public static class InkSettingsStore
             if (!File.Exists(FilePath)) return new InkSettings().Normalized();
             var settings = JsonSerializer.Deserialize<InkSettings>(
                 File.ReadAllText(FilePath));
-            return (settings ?? new InkSettings()).Normalized();
+            return (settings ?? new InkSettings())
+                .ApplyPenDefaultRestore().Normalized();
         }
         catch { return new InkSettings().Normalized(); }
     }

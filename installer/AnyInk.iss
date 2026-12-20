@@ -13,7 +13,7 @@
   #define SourceExe "..\publish\AnyInk.exe"
 #endif
 #ifndef AppVersion
-  #define AppVersion "0.7.0"
+  #define AppVersion "0.7.1"
 #endif
 
 #define AppName "AnyInk"

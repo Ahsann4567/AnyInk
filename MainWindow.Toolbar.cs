@@ -297,6 +297,7 @@ public partial class MainWindow
         CustomPenColor = _customColor,
         CustomHighlighterColor = _customHighlighterColor,
         PenThickness = _thickness,
+        PenThicknessDefaultRestored = true,
         HighlighterThickness = _highlighterThickness,
         IntelligentIdentification = _intelligentShapes,
         ShapeThickness = _shapeThickness,

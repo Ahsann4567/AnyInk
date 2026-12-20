@@ -49,7 +49,7 @@ public partial class ScreenAnnotateWindow : Window
     private OvTool _tool = OvTool.Pen;
     private string _color = "#FFDC2626";
     private string _highlighterColor = "#FFFACC15";
-    private double _thickness = 4.5;
+    private double _thickness = InkPalette.PenThicknessDefault;
 
     private readonly List<(Button Button, string Color)> _colorDots = new();
     private readonly List<(Button Button, double Thickness)> _thicknessButtons = new();
