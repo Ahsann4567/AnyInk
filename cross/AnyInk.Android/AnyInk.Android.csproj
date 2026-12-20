@@ -8,18 +8,27 @@
     <ApplicationVersion>717</ApplicationVersion>
     <ApplicationDisplayVersion>0.7.17</ApplicationDisplayVersion>
     <AndroidPackageFormat>apk</AndroidPackageFormat>
-    <!-- Must match the net8.0-android34.0 TFM above. Declaring a lower
-         supported version (31, or the android21 default) makes NuGet
-         evaluate transitive packages against that lower platform and
-         fail with NU1202: PDFtoImage 4.1.1 (referenced via
-         AnyInk.Cross) only ships a lib/net8.0-android34.0 asset for
-         Android. AnyInk.Cross itself stays plain net8.0 (single
-         target, platform-agnostic) so the Linux head/CI restore does
-         not need the Android workload. -->
-    <SupportedOSPlatformVersion>34</SupportedOSPlatformVersion>
+    <!-- Compile against API 34 (the only TargetPlatformVersion .NET 8
+         Android supports, and the asset Avalonia.Android 11.3.6 and
+         PDFtoImage 4.1.1 ship: lib/net8.0-android34.0), but run on
+         API 23+ like the Avalonia template. SupportedOSPlatformVersion
+         is the deployment minimum (minSdk), not the compile API.
+         Raising it to 34 did not fix NU1202 and would have raised
+         minSdk to Android 14 for no reason. -->
+    <SupportedOSPlatformVersion>23.0</SupportedOSPlatformVersion>
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="Avalonia.Android" Version="11.3.6" />
+    <!-- Direct reference is required, not redundant: PDFtoImage only
+         reaches this head transitively through AnyInk.Cross (plain
+         net8.0). NuGet then evaluates it against the Android head's
+         default android21 platform version and fails NU1202, because
+         its only Android asset is lib/net8.0-android34.0. Referencing
+         it directly here makes NuGet select that android34 asset and
+         its Android dependency group (SkiaSharp.NativeAssets.Android +
+         bblanchon.PDFium.Android native libraries) for the APK, the
+         same way Avalonia.Android's android34 asset is selected. -->
+    <PackageReference Include="PDFtoImage" Version="4.1.1" />
     <ProjectReference Include="..\AnyInk.Cross\AnyInk.Cross.csproj" />
   </ItemGroup>
 </Project>
