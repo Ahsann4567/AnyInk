@@ -8,14 +8,15 @@
     <ApplicationVersion>717</ApplicationVersion>
     <ApplicationDisplayVersion>0.7.17</ApplicationDisplayVersion>
     <AndroidPackageFormat>apk</AndroidPackageFormat>
-    <!-- Compile against API 34 (the only TargetPlatformVersion .NET 8
-         Android supports, and the asset Avalonia.Android 11.3.6 and
-         PDFtoImage 4.1.1 ship: lib/net8.0-android34.0), but run on
-         API 23+ like the Avalonia template. SupportedOSPlatformVersion
-         is the deployment minimum (minSdk), not the compile API.
-         Raising it to 34 did not fix NU1202 and would have raised
-         minSdk to Android 14 for no reason. -->
-    <SupportedOSPlatformVersion>23.0</SupportedOSPlatformVersion>
+    <!-- Avalonia.Android 11.3.6 and PDFtoImage 4.1.1 ship only
+         lib/net8.0-android34.0 Android assets. With a lower
+         SupportedOSPlatformVersion NuGet still evaluates the head as
+         net8.0-android21.0 and fails NU1202, so both platform
+         versions are pinned to 34. Tradeoff: minSdk is Android 14;
+         older devices cannot install this APK until a dependency
+         with a lower Android asset is available. -->
+    <TargetPlatformVersion>34</TargetPlatformVersion>
+    <SupportedOSPlatformVersion>34</SupportedOSPlatformVersion>
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="Avalonia.Android" Version="11.3.6" />
