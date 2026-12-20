@@ -1,6 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
-    <TargetFramework>net9.0-android34.0</TargetFramework>
+    <TargetFramework>net9.0-android</TargetFramework>
     <OutputType>Exe</OutputType>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
@@ -8,15 +8,21 @@
     <ApplicationVersion>717</ApplicationVersion>
     <ApplicationDisplayVersion>0.7.17</ApplicationDisplayVersion>
     <AndroidPackageFormat>apk</AndroidPackageFormat>
-    <!-- .NET 9 Android head, platform version pinned to 34:
-         Avalonia.Android 11.3.x ships ONLY lib/net8.0-android34.0
-         (verified in the .nupkg; no net9 asset in any 11.3.x, and
-         12.x is net10.0-android36.0 only). A plain net9.0-android
-         TFM defaults to platform version 21, so NuGet rejected the
-         android34 asset (NU1202). net9.0-android34.0 matches the
-         asset's platform version and net9 consumes net8 libraries.
-         Shared AnyInk.Cross stays net8.0; a net9 head can reference it.
-         SupportedOSPlatformVersion 23 = minSdk Android 6. -->
+    <!-- Verified combo (Avalonia template + Microsoft TFM docs):
+         .NET 9 SDK + plain net9.0-android. The default
+         TargetPlatformVersion for net9.0-android is 35.0 (net8: 34.0);
+         it is NOT 21. Avalonia.Android 11.3.x ships only a
+         lib/net8.0-android34.0 asset, and NuGet lists it compatible
+         with net9.0-android (higher .NET + higher platform version
+         consumes the lower asset). Pinning net9.0-android34.0 is
+         invalid: 34.0 is not a valid TargetPlatformVersion for
+         .NET 9 Android (only 35.0), which made restore fall back to
+         android21 and fail NU1202. Likewise the original net8 head
+         failed only because a newer SDK's EOL stub evaluated it as
+         android21 (NETSDK1202). SupportedOSPlatformVersion is the
+         separate minSdk axis: 23 = Android 6, as in the Avalonia
+         template; it does not set NuGet platform version.
+         Shared AnyInk.Cross stays net8.0; a net9 head can reference it. -->
     <SupportedOSPlatformVersion>23.0</SupportedOSPlatformVersion>
   </PropertyGroup>
   <ItemGroup>
