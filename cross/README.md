@@ -47,7 +47,7 @@ cross/
     the shared app. Published self-contained for linux-x64.
 
   AnyInk.Android/                  Android head
-    net8.0-android + Avalonia.Android. Thin entry point: an Android
+    net8.0-android34.0 + Avalonia.Android. Thin entry point: an Android
     activity hosting the shared app. Published as an installable APK.
 
   packaging/linux/                 Linux packaging (see below)
@@ -177,11 +177,11 @@ cross/AnyInk.Linux` works on a Linux desktop.
 dotnet workload install android
 
 dotnet publish cross/AnyInk.Android/AnyInk.Android.csproj \
-  -c Release -f net8.0-android \
+  -c Release -f net8.0-android34.0 \
   -p:AndroidPackageFormat=apk -p:EmbedAssembliesIntoApk=true
 
 # the installable, debug-signed APK lands under:
-#   cross/AnyInk.Android/bin/Release/net8.0-android/**/ *-Signed.apk
+#   cross/AnyInk.Android/bin/Release/net8.0-android34.0/**/ *-Signed.apk
 ```
 
 Install it on a connected device with `adb install <file>.apk`, or copy
