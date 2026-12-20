@@ -5,7 +5,7 @@
 # the Avalonia projects under cross/ :
 #   cross/AnyInk.Cross    shared Avalonia UI/logic (library)
 #   cross/AnyInk.Linux    net8.0 desktop head (Avalonia.Desktop)
-#   cross/AnyInk.Android  net9.0-android34.0 head (Avalonia.Android)
+#   cross/AnyInk.Android  net9.0-android head (Avalonia.Android)
 #
 # Everything here runs on free GitHub-hosted runners (free for public
 # repos). No store account, signing certificate purchase, or paid service
@@ -54,9 +54,16 @@ jobs:
           distribution: temurin
           java-version: "17"
 
+      # Run dotnet from cross/ so cross/global.json pins the .NET 9 SDK.
+      # Without it the runner's preinstalled newer SDK (11.x) wins despite
+      # setup-dotnet 9, and its EOL android workload stub evaluates the
+      # project as android21 (NETSDK1202 / NU1202).
       - name: Install Android workload
         shell: bash
-        run: dotnet workload install android
+        working-directory: cross
+        run: |
+          dotnet --version
+          dotnet workload install android
 
       - name: Resolve version
         id: version
@@ -87,6 +94,7 @@ jobs:
 
       - name: Publish APK (debug-signed, for sideloading)
         shell: bash
+        working-directory: cross
         run: |
           set -euo pipefail
           # No signing keystore is configured, so the APK is signed with the
@@ -97,7 +105,8 @@ jobs:
           # .aab app bundle (which only a store can install).
           # No -r flag: the project's own RuntimeIdentifiers decide which CPU
           # architectures are included (universal APK if several are listed).
-          dotnet publish "${{ steps.project.outputs.project }}" \
+          dotnet --version
+          dotnet publish AnyInk.Android/AnyInk.Android.csproj \
             -c Release \
             -f net9.0-android \
             -p:AndroidPackageFormat=apk \
