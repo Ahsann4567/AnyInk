@@ -1,6 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
-    <TargetFramework>net9.0-android</TargetFramework>
+    <TargetFramework>net9.0-android34.0</TargetFramework>
     <OutputType>Exe</OutputType>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
@@ -8,11 +8,15 @@
     <ApplicationVersion>717</ApplicationVersion>
     <ApplicationDisplayVersion>0.7.17</ApplicationDisplayVersion>
     <AndroidPackageFormat>apk</AndroidPackageFormat>
-    <!-- .NET 9 Android head: Avalonia.Android 11.3.6 ships a
-         net9.0-android asset (its net8 asset is android34-only and
-         NuGet evaluated the net8 head as android21 -> NU1202).
+    <!-- .NET 9 Android head, platform version pinned to 34:
+         Avalonia.Android 11.3.x ships ONLY lib/net8.0-android34.0
+         (verified in the .nupkg; no net9 asset in any 11.3.x, and
+         12.x is net10.0-android36.0 only). A plain net9.0-android
+         TFM defaults to platform version 21, so NuGet rejected the
+         android34 asset (NU1202). net9.0-android34.0 matches the
+         asset's platform version and net9 consumes net8 libraries.
          Shared AnyInk.Cross stays net8.0; a net9 head can reference it.
-         minSdk 23 = Android 6. -->
+         SupportedOSPlatformVersion 23 = minSdk Android 6. -->
     <SupportedOSPlatformVersion>23.0</SupportedOSPlatformVersion>
   </PropertyGroup>
   <ItemGroup>
