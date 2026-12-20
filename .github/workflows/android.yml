@@ -5,7 +5,7 @@
 # the Avalonia projects under cross/ :
 #   cross/AnyInk.Cross    shared Avalonia UI/logic (library)
 #   cross/AnyInk.Linux    net8.0 desktop head (Avalonia.Desktop)
-#   cross/AnyInk.Android  net9.0-android head (Avalonia.Android)
+#   cross/AnyInk.Android  net9.0-android34.0 head (Avalonia.Android)
 #
 # Everything here runs on free GitHub-hosted runners (free for public
 # repos). No store account, signing certificate purchase, or paid service
@@ -99,7 +99,7 @@ jobs:
           # architectures are included (universal APK if several are listed).
           dotnet publish "${{ steps.project.outputs.project }}" \
             -c Release \
-            -f net9.0-android \
+            -f net9.0-android34.0 \
             -p:AndroidPackageFormat=apk \
             -p:EmbedAssembliesIntoApk=true
 
