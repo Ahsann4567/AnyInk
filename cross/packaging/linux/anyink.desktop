@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Name=AnyInk
+GenericName=PDF Annotation
+Comment=Annotate PDFs, your way — your page, your zoom, your ink
+# package-linux.sh rewrites Exec= to the actual published executable name
+# when it assembles the AppImage / tarball.
+Exec=anyink %f
+Icon=anyink
+Terminal=false
+Categories=Office;Graphics;Education;
+Keywords=pdf;annotate;annotation;ink;pen;teaching;presentation;whiteboard;
+MimeType=application/pdf;
+StartupWMClass=AnyInk

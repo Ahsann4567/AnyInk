@@ -1,0 +1,20 @@
+#!/bin/sh
+# AppRun entry point for the AnyInk AppImage.
+# appimagetool places this file at the root of the AppDir; when the
+# AppImage is launched, this script runs the real executable in usr/bin.
+set -eu
+
+HERE="$(dirname "$(readlink -f "$0")")"
+
+# The published executable is named after the Linux head project /
+# AssemblyName. Accept the known names so renaming the head project does
+# not silently break the AppImage.
+for candidate in AnyInk AnyInk.Linux anyink; do
+    if [ -x "$HERE/usr/bin/$candidate" ]; then
+        exec "$HERE/usr/bin/$candidate" "$@"
+    fi
+done
+
+echo "AnyInk: could not find the application executable in $HERE/usr/bin" >&2
+ls -la "$HERE/usr/bin" >&2 || true
+exit 1

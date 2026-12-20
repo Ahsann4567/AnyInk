@@ -16,3 +16,6 @@ Thumbs.db
 Desktop.ini
 publish-local/
 .tmp/
+
+cross/publish-linux/
+cross/dist/

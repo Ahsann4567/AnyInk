@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net8.0-android</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <ApplicationId>com.ahsann4567.anyink</ApplicationId>
+    <ApplicationVersion>717</ApplicationVersion>
+    <ApplicationDisplayVersion>0.7.17</ApplicationDisplayVersion>
+    <AndroidPackageFormat>apk</AndroidPackageFormat>
+    <SupportedOSPlatformVersion>31</SupportedOSPlatformVersion>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Avalonia.Android" Version="11.3.6" />
+    <ProjectReference Include="..\AnyInk.Cross\AnyInk.Cross.csproj" />
+  </ItemGroup>
+</Project>

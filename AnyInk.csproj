@@ -27,6 +27,9 @@
   <!-- Headless logic tests live under tools/ and build separately. -->
   <ItemGroup>
     <Compile Remove="tools\**\*.cs" />
+    <Compile Remove="cross\**\*.cs" />
+    <Content Remove="cross\**\*" />
+    <None Remove="cross\**\*" />
     <Content Remove="tools\**\*" />
     <None Remove="tools\**\*" />
   </ItemGroup>
