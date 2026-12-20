@@ -8,7 +8,15 @@
     <ApplicationVersion>717</ApplicationVersion>
     <ApplicationDisplayVersion>0.7.17</ApplicationDisplayVersion>
     <AndroidPackageFormat>apk</AndroidPackageFormat>
-    <SupportedOSPlatformVersion>31</SupportedOSPlatformVersion>
+    <!-- Must match the net8.0-android34.0 TFM above. Declaring a lower
+         supported version (31, or the android21 default) makes NuGet
+         evaluate transitive packages against that lower platform and
+         fail with NU1202: PDFtoImage 4.1.1 (referenced via
+         AnyInk.Cross) only ships a lib/net8.0-android34.0 asset for
+         Android. AnyInk.Cross itself stays plain net8.0 (single
+         target, platform-agnostic) so the Linux head/CI restore does
+         not need the Android workload. -->
+    <SupportedOSPlatformVersion>34</SupportedOSPlatformVersion>
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="Avalonia.Android" Version="11.3.6" />
