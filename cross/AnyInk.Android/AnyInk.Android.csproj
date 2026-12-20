@@ -31,7 +31,7 @@
          net9-android asset, so NuGet picks its net8.0 asset whose
          dependency group lacks Android natives. Reference the Android
          native libraries directly so PDF rendering works in the APK. -->
-    <PackageReference Include="SkiaSharp.NativeAssets.Android" Version="2.88.8" />
+    <PackageReference Include="SkiaSharp.NativeAssets.Android" Version="2.88.9" />
     <PackageReference Include="bblanchon.PDFium.Android" Version="130.0.6721" />
     <ProjectReference Include="..\AnyInk.Cross\AnyInk.Cross.csproj" />
   </ItemGroup>
