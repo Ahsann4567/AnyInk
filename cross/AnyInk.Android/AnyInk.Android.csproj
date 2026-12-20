@@ -1,6 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
-    <TargetFramework>net8.0-android34.0</TargetFramework>
+    <TargetFramework>net9.0-android</TargetFramework>
     <OutputType>Exe</OutputType>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
@@ -8,28 +8,21 @@
     <ApplicationVersion>717</ApplicationVersion>
     <ApplicationDisplayVersion>0.7.17</ApplicationDisplayVersion>
     <AndroidPackageFormat>apk</AndroidPackageFormat>
-    <!-- Avalonia.Android 11.3.6 and PDFtoImage 4.1.1 ship only
-         lib/net8.0-android34.0 Android assets. With a lower
-         SupportedOSPlatformVersion NuGet still evaluates the head as
-         net8.0-android21.0 and fails NU1202, so both platform
-         versions are pinned to 34. Tradeoff: minSdk is Android 14;
-         older devices cannot install this APK until a dependency
-         with a lower Android asset is available. -->
-    <TargetPlatformVersion>34</TargetPlatformVersion>
-    <SupportedOSPlatformVersion>34</SupportedOSPlatformVersion>
+    <!-- .NET 9 Android head: Avalonia.Android 11.3.6 ships a
+         net9.0-android asset (its net8 asset is android34-only and
+         NuGet evaluated the net8 head as android21 -> NU1202).
+         Shared AnyInk.Cross stays net8.0; a net9 head can reference it.
+         minSdk 23 = Android 6. -->
+    <SupportedOSPlatformVersion>23.0</SupportedOSPlatformVersion>
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="Avalonia.Android" Version="11.3.6" />
-    <!-- Direct reference is required, not redundant: PDFtoImage only
-         reaches this head transitively through AnyInk.Cross (plain
-         net8.0). NuGet then evaluates it against the Android head's
-         default android21 platform version and fails NU1202, because
-         its only Android asset is lib/net8.0-android34.0. Referencing
-         it directly here makes NuGet select that android34 asset and
-         its Android dependency group (SkiaSharp.NativeAssets.Android +
-         bblanchon.PDFium.Android native libraries) for the APK, the
-         same way Avalonia.Android's android34 asset is selected. -->
-    <PackageReference Include="PDFtoImage" Version="4.1.1" />
+    <!-- PDFtoImage 4.1.1 (via AnyInk.Cross, plain net8.0) has no
+         net9-android asset, so NuGet picks its net8.0 asset whose
+         dependency group lacks Android natives. Reference the Android
+         native libraries directly so PDF rendering works in the APK. -->
+    <PackageReference Include="SkiaSharp.NativeAssets.Android" Version="2.88.8" />
+    <PackageReference Include="bblanchon.PDFium.Android" Version="130.0.6721" />
     <ProjectReference Include="..\AnyInk.Cross\AnyInk.Cross.csproj" />
   </ItemGroup>
 </Project>
