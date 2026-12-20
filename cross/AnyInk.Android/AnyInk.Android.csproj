@@ -24,6 +24,15 @@
          template; it does not set NuGet platform version.
          Shared AnyInk.Cross stays net8.0; a net9 head can reference it. -->
     <SupportedOSPlatformVersion>23.0</SupportedOSPlatformVersion>
+    <!-- Universal APK: real phones/tablets are arm64, but emulators
+         (LDPlayer, BlueStacks, Android Studio AVD on PC) are x86_64.
+         Without RuntimeIdentifiers the publish defaulted to a single
+         ABI (arm64), so the APK installed but would not run on
+         LDPlayer. Native deps verified to ship both ABIs:
+         SkiaSharp.NativeAssets.Android (libSkiaSharp.so) and
+         bblanchon.PDFium.Android (libpdfium.so) each contain
+         android-arm64 and android-x64 native libraries. -->
+    <RuntimeIdentifiers>android-arm64;android-x64</RuntimeIdentifiers>
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="Avalonia.Android" Version="11.3.6" />
