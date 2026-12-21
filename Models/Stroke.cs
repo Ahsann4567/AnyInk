@@ -78,7 +78,10 @@ public enum ShapeKind
     Curve,
     /// <summary>Stamp icon; Points are its four box corners
     /// (TL, TR, BR, BL) so move/resize/rotate transform it exactly.</summary>
-    Stamp
+    Stamp,
+    /// <summary>Table grid; Points are its four box corners
+    /// (TL, TR, BR, BL), TableRows/TableCols on the stroke.</summary>
+    Table
 }
 
 /// <summary>Note-style pen types. FIXED decision (v0.7.4): every
@@ -169,6 +172,18 @@ public sealed class Stroke
     /// <summary>Which stamp icon (only when Kind == Stamp).</summary>
     public StampKind Stamp { get; set; } = StampKind.Star;
 
+    /// <summary>Table grid size (only when Kind == Table).</summary>
+    public int TableRows { get; set; } = 3;
+    public int TableCols { get; set; } = 3;
+
+    /// <summary>Custom table line positions as fractions (0..1)
+    /// across the box, one per line incl. both borders
+    /// (count = rows/cols + 1). Empty = evenly spaced (all tables
+    /// made before line-dragging, and fresh tables). Persisted in
+    /// autosave/.ink; export draws from the same fractions.</summary>
+    public List<double> TableRowPositions { get; set; } = new();
+    public List<double> TableColPositions { get; set; } = new();
+
     [JsonIgnore]
     public InkProfile Profile =>
         Pen == PenType.Brush ? InkProfile.Brush : InkProfile.Standard;
@@ -207,6 +222,10 @@ public sealed class Stroke
         PressureSensitive = PressureSensitive,
         Pen = Pen,
         Stamp = Stamp,
+        TableRows = TableRows,
+        TableCols = TableCols,
+        TableRowPositions = new List<double>(TableRowPositions),
+        TableColPositions = new List<double>(TableColPositions),
         Points = Points.Select(pt => new InkPoint(pt.X + dx, pt.Y + dy, pt.P)).ToList()
     };
 
@@ -227,6 +246,10 @@ public sealed class Stroke
         PressureSensitive = PressureSensitive,
         Pen = Pen,
         Stamp = Stamp,
+        TableRows = TableRows,
+        TableCols = TableCols,
+        TableRowPositions = new List<double>(TableRowPositions),
+        TableColPositions = new List<double>(TableColPositions),
         Points = new List<InkPoint>()
     };
 }

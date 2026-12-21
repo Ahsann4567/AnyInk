@@ -186,6 +186,7 @@ public partial class MainWindow
             (ShapeKind.Arrow, "IconShapeArrow", "Arrow", "drag; Shift = 45°"),
             (ShapeKind.Line, "IconShapeLine", "Line", "drag; Shift = 45°"),
             (ShapeKind.Axes, "IconShapeAxes", "Axes (x, y)", "drag the box"),
+            (ShapeKind.Table, "IconShapeTable", "Table", "choose rows and columns"),
         };
         foreach (var (kind, icon, name, hint) in shapeIcons)
         {
@@ -220,6 +221,7 @@ public partial class MainWindow
             Canvas.IntelligentShapes = _intelligentShapes;
         }
         UpdateShapeButtons();
+        InitTablePanel();
 
         // Thickness sliders: direct ValueChanged handlers, no binding
         // round-trip, so dragging is lag-free.
@@ -312,6 +314,7 @@ public partial class MainWindow
         PenType = _penType,
         PenThicknessDefaultRestored = true,
         FixedThicknessPresets = true,
+        ThicknessPresets123 = true,
         HighlighterThickness = _highlighterThickness,
         IntelligentIdentification = _intelligentShapes,
         ShapeThickness = _shapeThickness,
@@ -412,6 +415,8 @@ public partial class MainWindow
         var button = new Button
         {
             Style = (Style)Resources["ToolButton"],
+            // Colour buttons show NO dock name label (DockLogic).
+            Name = $"ColourBtn{slot}", Tag = "Colour",
             Content = face,
             ToolTip = "Front colour — tap to use; edit it in the pen popover"
         };
@@ -524,8 +529,16 @@ public partial class MainWindow
         ScheduleInkSave();
     }
 
+    private bool? _selectIconLasso;
+    private string? _colorDotsSig;
     private void UpdateColorDots()
     {
+        string sig = string.Join(",", _palette) + "|" + SelectedSlot
+            + "|" + ActiveCustom + "|" + _editingSlot + "|" + _tool
+            + "|" + _color + "|" + _highlighterColor
+            + "|" + _customColor + "|" + _customHighlighterColor;
+        if (sig == _colorDotsSig) return;
+        _colorDotsSig = sig;
         foreach (var (button, dot, ring, slot) in _frontDots)
         {
             dot.Fill = BrushOf(_palette[slot]);
@@ -538,9 +551,7 @@ public partial class MainWindow
             button.BorderBrush = active
                 ? Brushes.White : Brushes.Transparent;
             button.BorderThickness = new Thickness(active ? 2.5 : 1);
-            button.RenderTransformOrigin = new Point(0.5, 0.5);
-            double scale = active ? 1.12 : 1.0;
-            button.RenderTransform = new ScaleTransform(scale, scale);
+            SetDockBaseScale(button, active ? 1.12 : 1.0);
             ring.Stroke = active
                 ? Brushes.White
                 : Brushes.Transparent;
@@ -787,9 +798,13 @@ public partial class MainWindow
         UpdateThicknessButtons();
     }
 
+    private string? _thicknessSig;
     private void UpdateThicknessButtons()
     {
         bool hl = _tool == ToolKind.Highlighter;
+        string sig = hl + "|" + _thickness + "|" + _highlighterThickness;
+        if (sig == _thicknessSig) return;
+        _thicknessSig = sig;
         // Nearest circle lights for ANY slider value: front
         // circles and slider are one synced state, never blank.
         int active = InkPalette.NearestPresetIndex(
@@ -1167,7 +1182,7 @@ public partial class MainWindow
         : _glossCache[hex] = FrozenBrush(new SolidColorBrush(
             (Color)ColorConverter.ConvertFromString(hex)));
 
-    private System.Windows.Controls.Canvas IconCanvas()
+    private static System.Windows.Controls.Canvas IconCanvas()
     {
         var c = new System.Windows.Controls.Canvas { Width = 26, Height = 26 };
         var shadow = new Ellipse
@@ -1183,6 +1198,21 @@ public partial class MainWindow
     {
         var s = new Ellipse { Width = w, Height = 4, Fill = Solid("#88FFFFFF") };
         Place(c, s, x, y);
+    }
+
+    /// <summary>The Screen button icon, shared verbatim by the main
+    /// toolbar and the screen-annotate overlay toolbar: clicking
+    /// Screen must show the SAME icon in the SAME place, never a
+    /// different glyph/label the teacher has to hunt for.</summary>
+    internal static System.Windows.Controls.Canvas MakeScreenIcon()
+    {
+        var c = IconCanvas();
+        Place(c, Rect(22, 15, Gloss("scr", Color.FromRgb(187,247,208),
+            Color.FromRgb(22,163,74)), 3), 2, 3);
+        Place(c, Rect(18, 11, Solid("#052E16"), 2), 4, 5);
+        Place(c, Poly("7,13 12,7 15,11 18,8 18,14 7,14", Solid("#4ADE80")), 0, 0);
+        Place(c, Rect(8, 3, Solid("#166534"), 1), 9, 19);
+        return c;
     }
 
     private void InstallGlossyToolIcons()
@@ -1242,15 +1272,7 @@ public partial class MainWindow
             ShapesBtn.Content = c;
         }
         if (ScreenToolbarBtn != null)
-        {
-            var c = IconCanvas();
-            Place(c, Rect(22, 15, Gloss("scr", Color.FromRgb(187,247,208),
-                Color.FromRgb(22,163,74)), 3), 2, 3);
-            Place(c, Rect(18, 11, Solid("#052E16"), 2), 4, 5);
-            Place(c, Poly("7,13 12,7 15,11 18,8 18,14 7,14", Solid("#4ADE80")), 0, 0);
-            Place(c, Rect(8, 3, Solid("#166534"), 1), 9, 19);
-            ScreenToolbarBtn.Content = c;
-        }
+            ScreenToolbarBtn.Content = MakeScreenIcon();
         if (SelectBtn != null)
         {
             var c = IconCanvas();
@@ -1372,13 +1394,16 @@ public partial class MainWindow
         // One Select button for Lasso (priority) + Rectangle.
         SetToolButtonActive(SelectBtn,
             tool is ToolKind.Select or ToolKind.Lasso);
-        if (SelectBtnIcon != null)
+        if (SelectBtnIcon != null && _selectIconLasso != _selectionLasso)
+        {
+            _selectIconLasso = _selectionLasso;
             SelectBtnIcon.Data = (Geometry)Application.Current.Resources[
                 _selectionLasso ? "IconLasso" : "IconSelect"];
-        if (SelectBtn != null)
-            SelectBtn.ToolTip = _selectionLasso
-                ? "Select: Lasso loop (Q) — click again for Lasso / Rectangle options"
-                : "Select: Rectangle box (S) — click again for Lasso / Rectangle options";
+            if (SelectBtn != null)
+                SelectBtn.ToolTip = _selectionLasso
+                    ? "Select: Lasso loop (Q) — click again for Lasso / Rectangle options"
+                    : "Select: Rectangle box (S) — click again for Lasso / Rectangle options";
+        }
         SetToolButtonActive(ShapesBtn, tool == ToolKind.Shapes);
         if (!keepPopover) ClosePopovers();
         UpdateColorDots();      // selected slot is per tool
@@ -1388,6 +1413,7 @@ public partial class MainWindow
         if (PenPop?.Visibility == Visibility.Visible
             || HighlighterPop?.Visibility == Visibility.Visible)
             UpdatePenTypeButtons();
+        OnDockToolSelected(tool); // label pill + active dot
     }
 
     // ----- Colourful 3D toolbar + unmistakable selection (v0.7.7) -----
@@ -1500,9 +1526,7 @@ public partial class MainWindow
         button.BorderThickness = new Thickness(active ? 2.5 : 1);
         button.FontWeight = active ? FontWeights.Bold
                                    : FontWeights.SemiBold;
-        button.RenderTransformOrigin = new Point(0.5, 0.5);
-        double scale = active ? 1.14 : 1.0;
-        button.RenderTransform = new ScaleTransform(scale, scale);
+        SetDockBaseScale(button, active ? 1.14 : 1.0);
     }
 
     /// <summary>Picker cells (pen tray, stamps, eraser/select/
@@ -1528,9 +1552,7 @@ public partial class MainWindow
             ? Brushes.White
             : (Brush)Application.Current.Resources["BorderBrush2"];
         button.BorderThickness = new Thickness(active ? 3 : 1);
-        button.RenderTransformOrigin = new Point(0.5, 0.5);
-        double scale = active ? 1.05 : 1.0;
-        button.RenderTransform = new ScaleTransform(scale, scale);
+        SetDockBaseScale(button, active ? 1.05 : 1.0);
         if (button.Content is StackPanel panel)
             foreach (var label in panel.Children.OfType<TextBlock>())
                 label.FontWeight = active ? FontWeights.Bold
@@ -1614,13 +1636,53 @@ public partial class MainWindow
         // Null-conditional throughout: a missing popover element (stale
         // BAML / namescope mismatch) must never crash startup or tool
         // switching. This exact dereference crashed v0.2.4 on launch.
-        if (PenPop != null) PenPop.Visibility = Visibility.Collapsed;
-        if (HighlighterPop != null) HighlighterPop.Visibility = Visibility.Collapsed;
-        if (EraserPop != null) EraserPop.Visibility = Visibility.Collapsed;
-        if (SelectPop != null) SelectPop.Visibility = Visibility.Collapsed;
-        if (ShapesPop != null) ShapesPop.Visibility = Visibility.Collapsed;
-        if (RadialCanvas != null) RadialCanvas.Visibility = Visibility.Collapsed;
-        if (PageColourPop != null) PageColourPop.Visibility = Visibility.Collapsed;
+        if (PenPop is { Visibility: Visibility.Visible }) PenPop.Visibility = Visibility.Collapsed;
+        if (HighlighterPop is { Visibility: Visibility.Visible }) HighlighterPop.Visibility = Visibility.Collapsed;
+        if (EraserPop is { Visibility: Visibility.Visible }) EraserPop.Visibility = Visibility.Collapsed;
+        if (SelectPop is { Visibility: Visibility.Visible }) SelectPop.Visibility = Visibility.Collapsed;
+        if (ShapesPop is { Visibility: Visibility.Visible }) ShapesPop.Visibility = Visibility.Collapsed;
+        if (RadialCanvas is { Visibility: Visibility.Visible }) RadialCanvas.Visibility = Visibility.Collapsed;
+        if (PageColourPop is { Visibility: Visibility.Visible }) PageColourPop.Visibility = Visibility.Collapsed;
+    }
+
+    private int _tableRows = 3;
+    private int _tableCols = 3;
+
+    /// <summary>Table rows/columns steppers (touch targets) +
+    /// Create. Values clamp 1..50 and feed drag-draw too.</summary>
+    private void InitTablePanel()
+    {
+        void Sync()
+        {
+            _tableRows = Math.Clamp(_tableRows, 1, 50);
+            _tableCols = Math.Clamp(_tableCols, 1, 50);
+            if (TableRowsValue != null)
+                TableRowsValue.Text = _tableRows.ToString();
+            if (TableColsValue != null)
+                TableColsValue.Text = _tableCols.ToString();
+            if (Canvas != null)
+            {
+                Canvas.TableRows = _tableRows;
+                Canvas.TableCols = _tableCols;
+            }
+        }
+        if (TableRowsMinus != null)
+            TableRowsMinus.Click += (_, _) => { _tableRows--; Sync(); };
+        if (TableRowsPlus != null)
+            TableRowsPlus.Click += (_, _) => { _tableRows++; Sync(); };
+        if (TableColsMinus != null)
+            TableColsMinus.Click += (_, _) => { _tableCols--; Sync(); };
+        if (TableColsPlus != null)
+            TableColsPlus.Click += (_, _) => { _tableCols++; Sync(); };
+        if (TableCreateBtn != null)
+            TableCreateBtn.Click += (_, _) =>
+            {
+                if (_doc == null || Canvas == null) return;
+                ClosePopovers();
+                Canvas.CreateTable(_tableRows, _tableCols);
+                SelectTool(ToolKind.Pointer);
+            };
+        Sync();
     }
 
     private void UpdateShapeButtons()
@@ -1636,8 +1698,15 @@ public partial class MainWindow
                 : "Intelligent identification: Off";
         SetPickerButtonActive(IntelligentToggleBtn,
                               _intelligentShapes);
+        if (TablePanel != null)
+            TablePanel.Visibility = !_intelligentShapes &&
+                _shape == ShapeKind.Table
+                ? Visibility.Visible : Visibility.Collapsed;
         if (ShapeHintText != null)
-            ShapeHintText.Text = _intelligentShapes
+            ShapeHintText.Text = !_intelligentShapes &&
+                    _shape == ShapeKind.Table
+                ? "Choose rows and columns, Create table, then drag it with Pointer. Or drag on the page to size it."
+                : _intelligentShapes
                 ? "Draw a rough shape freehand — it snaps perfect. Click an existing shape to select and modify it here."
                 : "Drag empty area to draw. Click an existing shape to select it, then change colour/thickness here.";
     }
@@ -1891,7 +1960,7 @@ public partial class MainWindow
 
     private void AboutClose_Click(object sender, RoutedEventArgs e)
     {
-        if (AboutOverlay != null) AboutOverlay.Visibility = Visibility.Collapsed;
+        if (AboutOverlay is { Visibility: Visibility.Visible }) AboutOverlay.Visibility = Visibility.Collapsed;
     }
 
     private void AboutGitHub_Click(object sender, RoutedEventArgs e) =>

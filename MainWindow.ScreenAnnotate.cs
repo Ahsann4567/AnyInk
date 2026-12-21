@@ -25,6 +25,12 @@ public partial class MainWindow
     private bool _screenReturnFullscreen;
     private IntPtr _prevForeground;
     private Point? _bubblePos; // remembered during the session
+    /// <summary>Centre (screen DIP) the main toolbar's Screen button
+    /// occupied when clicked: the overlay toolbar is aligned so its
+    /// identical Screen button sits exactly there — same place,
+    /// same icon, click again in the same spot to return. Null when
+    /// entered without the toolbar button visible (radial/pill).</summary>
+    private Point? _screenButtonCentreDip;
 
     private void ScreenAnnotate_Click(object sender, RoutedEventArgs e) =>
         EnterScreenAnnotateMode();
@@ -39,6 +45,7 @@ public partial class MainWindow
             // bounds/topmost while hidden, so returning restores the
             // identical fullscreen view (page, zoom, toolbar).
             _screenReturnFullscreen = _fullscreen;
+            _screenButtonCentreDip = CaptureScreenButtonCentreDip();
             ClosePopovers();
             SaveCurrentSync();
 
@@ -60,8 +67,8 @@ public partial class MainWindow
             _bubble!.Left = x;
             _bubble.Top = y;
 
-            // Straight to the overlay (toolbar flush bottom-centre,
-            // Screen toggle visible) instead of only the bubble:
+            // Straight to the overlay (Screen button in the same
+            // place with the same icon) instead of only the bubble:
             // the teacher clicked Screen to write on the screen.
             Hide();
             ShowOverlay();
@@ -75,6 +82,32 @@ public partial class MainWindow
             MessageBox.Show(this,
                 "Screen annotate could not start.\n\n" + ex.Message,
                 "AnyInk", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+    }
+
+    /// <summary>Main Screen button centre in screen DIP, or null
+    /// when the button is not visible/laid out (collapsed pill,
+    /// radial entry): the overlay then uses its bottom-centre home.
+    /// PointToScreen returns physical pixels; divide by the DPI
+    /// scale to get the DIP the overlay window is positioned in.</summary>
+    private Point? CaptureScreenButtonCentreDip()
+    {
+        try
+        {
+            if (ScreenToolbarBtn == null || !ScreenToolbarBtn.IsVisible ||
+                ScreenToolbarBtn.ActualWidth <= 0 ||
+                PresentationSource.FromVisual(ScreenToolbarBtn) == null)
+                return null;
+            Point physical = ScreenToolbarBtn.PointToScreen(new Point(
+                ScreenToolbarBtn.ActualWidth / 2,
+                ScreenToolbarBtn.ActualHeight / 2));
+            var dpi = VisualTreeHelper.GetDpi(ScreenToolbarBtn);
+            return new Point(physical.X / dpi.DpiScaleX,
+                             physical.Y / dpi.DpiScaleY);
+        }
+        catch (InvalidOperationException)
+        {
+            return null; // visual disconnected: bottom-centre fallback
         }
     }
 
@@ -144,12 +177,18 @@ public partial class MainWindow
     {
         if (!_screenAnnotateMode || _overlay == null || _bubble == null) return;
         _prevForeground = GetForegroundWindow();
-        _overlay.ResetToolbarPosition(); // flush bottom-centre, its own place
         var rect = BubbleMonitorRectDip();
         _overlay.Left = rect.Left;
         _overlay.Top = rect.Top;
         _overlay.Width = rect.Width;
         _overlay.Height = rect.Height;
+        // Same place, same icon: align the overlay Screen button to
+        // the centre the main Screen button was clicked at (kept
+        // across bubble minimize/reopen), at the main UI scale.
+        Point? centre = _screenButtonCentreDip is { } c
+            ? new Point(c.X - rect.Left, c.Y - rect.Top)
+            : null;
+        _overlay.ResetToolbarPosition(centre, _uiScale);
         _bubble.Hide();
         if (!_overlayGestureHold)
         {

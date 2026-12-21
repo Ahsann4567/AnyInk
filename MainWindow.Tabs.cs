@@ -2,6 +2,7 @@ using System.IO;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
+using System.Windows.Threading;
 using Microsoft.Win32;
 using AhsAnnotate.Models;
 using AhsAnnotate.Services;
@@ -104,7 +105,7 @@ public partial class MainWindow
         if (_closing) return;
         if (ReferenceEquals(tab, _activeTab) && _doc != null)
         {
-            RefreshTabBar();
+            RefreshTabBar(revealOpen: true);
             return;
         }
         SaveCurrentSync(); // outgoing ink is safe before the switch
@@ -126,7 +127,7 @@ public partial class MainWindow
         UpdateUndoButtons();
         UpdateSegButtons();
         SyncLibrarySelection();
-        RefreshTabBar();
+        RefreshTabBar(revealOpen: true);
 
         // Restore this tab's exact view at bitmap-swap time; a tab
         // never viewed yet gets Fit Width once (first-open rule).
@@ -374,7 +375,7 @@ public partial class MainWindow
     /// <summary>Rebuilds the tab strip. Visible in windowed mode
     /// whenever at least one document is open; fullscreen hides it
     /// (only the active tab shows there).</summary>
-    private void RefreshTabBar()
+    private void RefreshTabBar(bool revealOpen = false)
     {
         UpdateFullscreenTabButtons();
         if (TabBar == null || TabStrip == null) return;
@@ -426,6 +427,25 @@ public partial class MainWindow
             };
             TabStrip.Children.Add(panel);
         }
+        if (revealOpen) RevealTabPlus();
+    }
+
+    /// <summary>After a tab is added or activated, scroll the
+    /// strip so ＋ Open is in view (it sits after the last tab and
+    /// overflowed off-screen with many tabs, unreachable with the
+    /// scrollbar hidden for height stability). Deferred to
+    /// Background priority so the rebuilt strip has laid out and
+    /// the scroll extent is final; a no-op in fullscreen / with
+    /// no tabs, where the bar is collapsed.</summary>
+    private void RevealTabPlus()
+    {
+        if (TabPlusBtn == null || _tabs.Count == 0 || _fullscreen)
+            return;
+        Dispatcher.BeginInvoke(DispatcherPriority.Background, () =>
+        {
+            if (!_fullscreen && _tabs.Count > 0)
+                TabPlusBtn?.BringIntoView();
+        });
     }
 
     private void TabPlus_Click(object sender, RoutedEventArgs e) =>

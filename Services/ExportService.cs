@@ -60,6 +60,38 @@ public static class ExportService
         return geo;
     }
 
+    /// <summary>Live chunk/tip ribbon: Bezier-smooth each edge
+    /// chain, close butt ends straight across. Never the closed
+    /// midpoint-wrap of SmoothRibbonGeometry, which pinched every
+    /// live chunk joint to zero width (scatter edge while writing,
+    /// smooth on lift).</summary>
+    internal static StreamGeometry SmoothOpenRibbonGeometry(
+        IReadOnlyList<(double X, double Y)> lefts,
+        IReadOnlyList<(double X, double Y)> rights)
+    {
+        var (left, right) = Models.InkGeometry.OpenChains(lefts, rights);
+        var geo = new StreamGeometry { FillRule = FillRule.Nonzero };
+        using var ctx = geo.Open();
+        if (left.Count < 2 || right.Count < 2) return geo;
+        static Point P((double X, double Y) q) => new(q.X, q.Y);
+        static Point Mid((double X, double Y) a, (double X, double Y) b) =>
+            new((a.X + b.X) / 2, (a.Y + b.Y) / 2);
+        ctx.BeginFigure(P(left[0]), true, true);
+        var curves = new List<Point>();
+        for (int i = 1; i < left.Count - 1; i++)
+        { curves.Add(P(left[i])); curves.Add(Mid(left[i], left[i + 1])); }
+        curves.Add(P(left[^1])); curves.Add(P(left[^1]));
+        ctx.PolyQuadraticBezierTo(curves, true, false);
+        ctx.LineTo(P(right[^1]), true, false); // butt end, full width
+        curves.Clear();
+        for (int i = right.Count - 2; i >= 1; i--)
+        { curves.Add(P(right[i])); curves.Add(Mid(right[i], right[i - 1])); }
+        curves.Add(P(right[0])); curves.Add(P(right[0]));
+        ctx.PolyQuadraticBezierTo(curves, true, false);
+        geo.Freeze();
+        return geo;
+    }
+
     /// <summary>
     /// Exports exactly the live page sequence: original pages imported
     /// untouched, added blank pages created at the same size with their

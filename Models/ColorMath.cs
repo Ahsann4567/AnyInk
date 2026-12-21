@@ -292,3 +292,33 @@ public static class ColorMath
         return list.Take(cap).ToList();
     }
 }
+
+/// <summary>
+/// Eyedropper duplicate-flavour guard (pure, headless-testable).
+/// One finger tap on the board arrives as several events (touch +
+/// finger-as-stylus + promoted mouse) in board-dependent order.
+/// Whichever flavour picks first disarms the eyedropper; the same
+/// finger's other flavours land milliseconds later at the same
+/// spot and must not then draw ink / start a drag with the colour
+/// just picked. A genuinely new tap — later, or far from the pick
+/// — is never blocked.
+/// </summary>
+public static class EyedropperLogic
+{
+    /// <summary>Duplicate flavours of one tap land well inside
+    /// this window; a deliberate next tap does not.</summary>
+    public const double DuplicateWindowMs = 400;
+
+    /// <summary>Same fingertip, another flavour: this close (DIP)
+    /// to the pick counts as the same tap.</summary>
+    public const double DuplicateRadiusDip = 40;
+
+    public static bool IsDuplicatePick(
+        double nowMs, double pickedMs, double dxDip, double dyDip)
+    {
+        double age = nowMs - pickedMs;
+        if (age < 0 || age > DuplicateWindowMs) return false;
+        return dxDip * dxDip + dyDip * dyDip
+               <= DuplicateRadiusDip * DuplicateRadiusDip;
+    }
+}

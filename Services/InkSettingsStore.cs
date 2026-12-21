@@ -54,6 +54,12 @@ public sealed class InkSettings
     /// with the same 2.0 default for every pen. Saved pre-v0.7.4
     /// thickness resets once to 2.0; slider choices after kept.</summary>
     public bool FixedThicknessPresets { get; set; }
+    /// <summary>One-time marker for the 1/2/3 front-three presets
+    /// (default middle 2, same for every pen/brush): settings saved
+    /// under the old 1.5/2.0/2.5 presets reset once to the middle
+    /// default 2.0, so nobody starts on a stale 1.5/2.5 circle;
+    /// slider choices made after this migration are kept.</summary>
+    public bool ThicknessPresets123 { get; set; }
     public double HighlighterThickness { get; set; } =
         InkPalette.HighlighterThicknessDefault;
 
@@ -96,6 +102,14 @@ public sealed class InkSettings
             PenThickness = InkPalette.PenThicknessDefault; // 2.0
             PenThicknessByType.Clear();
             FixedThicknessPresets = true;
+        }
+        if (!ThicknessPresets123)
+        {
+            // 1/2/3 presets: reset once to the middle default 2.0,
+            // shared by every pen/brush; later slider choices kept.
+            PenThickness = InkPalette.PenThicknessDefault; // 2.0
+            PenThicknessByType.Clear();
+            ThicknessPresets123 = true;
         }
         return this;
     }

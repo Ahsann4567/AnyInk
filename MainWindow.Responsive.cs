@@ -119,15 +119,22 @@ public partial class MainWindow
 
     private void ClampPanels(double stageW, double stageH)
     {
+        // Margins are parent-space DIP (LayoutTransform does not
+        // scale them): scale them with the UI or panels/popovers
+        // drift away from the dock whenever the scale changes
+        // (fullscreen/resize) — same shifting family as Screen.
+        double m = _uiScale > 0 ? _uiScale : 1;
         if (ThumbsPanel != null)
         {
             ThumbsPanel.Width = ChromeLogic.ClampPanelWidth(232, stageW, 24, 204);
             ThumbsPanel.MaxHeight = Math.Max(240, stageH - 88);
+            ThumbsPanel.Margin = new Thickness(12 * m, 12 * m, 0, 62 * m);
         }
         if (LibraryPanel != null)
         {
             LibraryPanel.Width = ChromeLogic.ClampPanelWidth(320, stageW);
             LibraryPanel.MaxHeight = Math.Max(240, stageH - 88);
+            LibraryPanel.Margin = new Thickness(12 * m, 12 * m, 0, 62 * m);
         }
         ClampPop(PenPop, 580, 110, stageW, stageH, bottom: true);
         ClampPop(HighlighterPop, 470, 150, stageW, stageH, bottom: true);
@@ -153,15 +160,16 @@ public partial class MainWindow
         }
     }
 
-    private static void ClampPop(Border? pop, double designW, double desiredLeft,
+    private void ClampPop(Border? pop, double designW, double desiredLeft,
                                  double stageW, double stageH, bool bottom)
     {
         if (pop == null) return;
         pop.Width = ChromeLogic.ClampPanelWidth(designW, stageW);
         double left = ChromeLogic.ClampPopoverLeft(desiredLeft, pop.Width, stageW);
+        double m = _uiScale > 0 ? _uiScale : 1;
         pop.Margin = bottom
-            ? new Thickness(left, 0, 0, 64)
-            : new Thickness(left, 12, 0, 0);
+            ? new Thickness(left * m, 0, 0, 76 * m)
+            : new Thickness(left * m, 12 * m, 0, 0);
         pop.MaxHeight = Math.Max(220, stageH - 96);
     }
 }

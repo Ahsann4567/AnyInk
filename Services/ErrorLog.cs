@@ -48,13 +48,28 @@ public static class ErrorLog
         return sb.ToString();
     }
 
+    private static readonly object Gate = new();
+    private static Task _chain = Task.CompletedTask;
+
+    /// <summary>Info logging off the UI/input thread (pen-down
+    /// diagnostics must never do file I/O before first ink).
+    /// Serialised chain keeps order; bounded by drop-if-backlogged.</summary>
     public static void AppendInfo(string message, string? context = null)
+    {
+        string entry = FormatInfo(message, context, DateTimeOffset.Now,
+                                  UpdateService.CurrentVersion.ToString());
+        lock (Gate)
+        {
+            if (!_chain.IsCompleted) return; // drop, never block input
+            _chain = Task.Run(() => WriteEntry(entry));
+        }
+    }
+
+    private static void WriteEntry(string entry)
     {
         try
         {
             Directory.CreateDirectory(AnnotationStore.AppDataDir);
-            string entry = FormatInfo(message, context, DateTimeOffset.Now,
-                                      UpdateService.CurrentVersion.ToString());
             if (File.Exists(LogPath) && new FileInfo(LogPath).Length > MaxBytes)
             {
                 string kept = TrimToTail(File.ReadAllText(LogPath), (int)(MaxBytes / 2));

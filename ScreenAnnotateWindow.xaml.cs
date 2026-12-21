@@ -35,14 +35,74 @@ public partial class ScreenAnnotateWindow : Window
     /// current slide. False when no document is open.</summary>
     public event Func<ScreenshotInsert, bool>? AddToSlidesRequested;
 
-    /// <summary>Toolbar back to its own position: flush bottom-centre,
-    /// exactly like the main window toolbar (grip drag is session-only).</summary>
-    public void ResetToolbarPosition()
+    /// <summary>
+    /// Toolbar home for this showing. When the main window passes
+    /// the centre its Screen button occupied when clicked (in this
+    /// window's DIP coordinates) plus its responsive UI scale, the
+    /// overlay toolbar is placed so THIS Screen button — same slot,
+    /// same size, same glossy icon — sits exactly there: clicking
+    /// Screen never makes the button jump or change, and clicking
+    /// it again in the same spot returns. Without a captured centre
+    /// (radial menu / collapsed pill entry) it falls back to flush
+    /// bottom-centre like the main toolbar. Grip drag remains
+    /// session-only and is reset on every showing.
+    /// State indication is subtle only: a green edge + tint at the
+    /// same 1px thickness — no scale-up, no label, no icon swap.
+    /// </summary>
+    public void ResetToolbarPosition(Point? screenButtonCentre = null,
+                                     double uiScale = 1)
     {
-        OverlayToolbar.HorizontalAlignment = HorizontalAlignment.Center;
-        OverlayToolbar.VerticalAlignment = VerticalAlignment.Bottom;
+        if (uiScale <= 0) uiScale = 1;
+        OverlayToolbar.LayoutTransform = Math.Abs(uiScale - 1) < 0.001
+            ? Transform.Identity
+            : new ScaleTransform(uiScale, uiScale);
+        OvScreenBtn.BorderBrush = new SolidColorBrush(
+            Color.FromRgb(74, 222, 128)); // green edge: Screen is on
+        OvScreenBtn.BorderThickness = new Thickness(1);
+        OvScreenBtn.Background = new SolidColorBrush(
+            Color.FromArgb(56, 34, 197, 94)); // subtle green tint
+
+        // Reset EVERY placement input before measuring. The old
+        // code measured with the previous showing's Margin still
+        // set: DesiredSize includes margin, so each Screen toggle
+        // measured a taller toolbar, clamped it higher, and the
+        // dock rose a little more every time (board report).
         OverlayToolbar.Margin = new Thickness(0);
-        SetActive(OvScreenBtn, true); // Screen toggle visibly on
+        OverlayToolbar.HorizontalAlignment = HorizontalAlignment.Left;
+        OverlayToolbar.VerticalAlignment = VerticalAlignment.Top;
+        if (screenButtonCentre is not { } centre)
+        {
+            OverlayToolbar.HorizontalAlignment = HorizontalAlignment.Center;
+            OverlayToolbar.VerticalAlignment = VerticalAlignment.Bottom;
+            return;
+        }
+        // Measure in DESIGN units (no LayoutTransform), then scale
+        // the numbers once. Measuring under the transform and
+        // multiplying again double-scaled the button centre, so
+        // the dock landed with a gap under it instead of flush
+        // like the main toolbar.
+        OverlayToolbar.LayoutTransform = Transform.Identity;
+        OverlayToolbar.Measure(new Size(double.PositiveInfinity,
+                                        double.PositiveInfinity));
+        Size designSize = OverlayToolbar.DesiredSize;
+        OverlayToolbar.Arrange(new Rect(0, 0,
+                                        designSize.Width,
+                                        designSize.Height));
+        Point btnTopLeft = OvScreenBtn
+            .TransformToAncestor(OverlayToolbar)
+            .Transform(new Point(0, 0));
+        double btnCx = (btnTopLeft.X + OvScreenBtn.ActualWidth / 2) * uiScale;
+        double btnCy = (btnTopLeft.Y + OvScreenBtn.ActualHeight / 2) * uiScale;
+        OverlayToolbar.LayoutTransform = Math.Abs(uiScale - 1) < 0.001
+            ? Transform.Identity
+            : new ScaleTransform(uiScale, uiScale);
+        double stageW = ActualWidth > 0 ? ActualWidth : Width;
+        double stageH = ActualHeight > 0 ? ActualHeight : Height;
+        var (x, y) = ChromeLogic.ToolbarMarginForButtonCentre(
+            centre.X, centre.Y, btnCx, btnCy,
+            designSize.Width * uiScale, designSize.Height * uiScale,
+            stageW, stageH);
+        OverlayToolbar.Margin = new Thickness(x, y, 0, 0);
     }
 
     protected override void OnClosing(System.ComponentModel.CancelEventArgs e)
@@ -396,6 +456,8 @@ public partial class ScreenAnnotateWindow : Window
     public ScreenAnnotateWindow()
     {
         InitializeComponent();
+        // Same glossy Screen icon as the main toolbar, verbatim.
+        OvScreenBtn.Content = MainWindow.MakeScreenIcon();
         BuildColorAndThickness();
         SelectTool(OvTool.Pen);
         Ink.EraseQueueDrained += () =>
@@ -514,11 +576,19 @@ public partial class ScreenAnnotateWindow : Window
         {
             if (!_toolbarDragging) return;
             var pos = e.GetPosition(this);
+            // Scaled on-screen size via transform bounds (never
+            // ActualWidth, whose relation to LayoutTransform made
+            // the clamp — and so the dock — drift between showings).
+            double tw = OverlayToolbar.DesiredSize.Width -
+                        OverlayToolbar.Margin.Left -
+                        OverlayToolbar.Margin.Right;
+            double th = OverlayToolbar.DesiredSize.Height -
+                        OverlayToolbar.Margin.Top -
+                        OverlayToolbar.Margin.Bottom;
             var (x, y) = ChromeLogic.ClampPosition(
                 _toolbarStartPos.X + pos.X - _toolbarDragStart.X,
                 _toolbarStartPos.Y + pos.Y - _toolbarDragStart.Y,
-                OverlayToolbar.ActualWidth, OverlayToolbar.ActualHeight,
-                ActualWidth, ActualHeight);
+                tw, th, ActualWidth, ActualHeight);
             OverlayToolbar.Margin = new Thickness(x, y, 0, 0);
         };
         OverlayGrip.MouseLeftButtonUp += (_, e) =>
@@ -603,7 +673,7 @@ public partial class ScreenAnnotateWindow : Window
             {
                 Style = (Style)Application.Current.Resources["ToolButton"],
                 Content = ellipse,
-                ToolTip = "Colour",
+                // Colour buttons: no name label/tooltip.
             };
             button.Click += (_, _) =>
             {
@@ -619,13 +689,16 @@ public partial class ScreenAnnotateWindow : Window
             OvColorPanel.Children.Add(button);
         }
 
-        foreach (var thickness in Thicknesses)
+        for (int i = 0; i < Thicknesses.Length; i++)
         {
+            double thickness = Thicknesses[i];
             double captured = thickness;
+            // Same readable dot sizes as the main front three.
+            double dotSize = i switch { 0 => 11, 1 => 17, _ => 24 };
             var dot = new Ellipse
             {
-                Width = Math.Min(22, thickness * 2.4),
-                Height = Math.Min(22, thickness * 2.4),
+                Width = dotSize,
+                Height = dotSize,
                 Fill = Brushes.White,
                 HorizontalAlignment = HorizontalAlignment.Center,
                 VerticalAlignment = VerticalAlignment.Center,
@@ -635,7 +708,7 @@ public partial class ScreenAnnotateWindow : Window
                 Style = (Style)Application.Current.Resources["ToolButton"],
                 Tag = "Thickness",
                 Content = dot,
-                ToolTip = "Thickness",
+                ToolTip = DockLogic.ThicknessLabel(thickness),
             };
             void Apply() { _thickness = captured; UpdateThicknessButtons(); }
             button.PreviewMouseLeftButtonDown += (_, e) => { Apply(); e.Handled = true; };

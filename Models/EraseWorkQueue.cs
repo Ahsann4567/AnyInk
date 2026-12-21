@@ -11,9 +11,14 @@ namespace AhsAnnotate.Models;
 /// chunks (resumable mid-chunk, candidate by candidate), while
 /// the queued remainder is previewed instantly along the full
 /// path. Pure logic, no WPF, so chunking/budget behaviour is
-/// unit-testable headlessly. Coordinates are whatever space the
-/// caller erases in (screen DIP on the page canvas, overlay DIP
-/// on the screen canvas).
+/// unit-testable headlessly. Coordinates are the space the ink
+/// lives in, captured AT ENQUEUE: page points on the page canvas
+/// (converted from screen DIP by the caller when the sample
+/// arrives, so a pan/zoom while the queue drains can never move
+/// the cut to a different part of the page), overlay DIP on the
+/// screen canvas. Chunk length / merge caps are in that same
+/// space; the page canvas passes its 56-DIP chunk as page points
+/// at the enqueue-time scale so chunking feel is unchanged.
 ///
 /// v0.6.7 audit fixes on top:
 ///  - chunks carry a sequence number, so the mask preview can
@@ -37,7 +42,9 @@ public sealed class EraseWorkQueue
     /// by <see cref="ChunkSegment"/>).</summary>
     public readonly record struct Chunk(
         double Ax, double Ay, double Bx, double By,
-        double Radius, bool Partial, long Seq = 0)
+        double Radius, bool Partial, long Seq = 0,
+        double MaxMerged = MaxMergedLength,
+        double MergeTolerance = MergeDeviationTolerance)
     {
         public double Length
         {
@@ -61,11 +68,11 @@ public sealed class EraseWorkQueue
     /// <summary>Queue depth above which merging kicks in: below
     /// this the cutter is keeping up and fine chunks keep every
     /// frame slice small.</summary>
-    public const int MergeBacklogThreshold = 10;
+    public const int MergeBacklogThreshold = 4;
 
     /// <summary>Longest merged capsule: ~4 chunks. One cut per
     /// crossed stroke instead of four, still bounded work.</summary>
-    public const double MaxMergedLength = MaxChunkLength * 4;
+    public const double MaxMergedLength = MaxChunkLength * 6;
 
     /// <summary>How far a merged joint may sit off the straight
     /// capsule axis. Sub-DIP: invisible against a 20-DIP eraser,
@@ -95,18 +102,25 @@ public sealed class EraseWorkQueue
     /// tap still erases its disc. Allocates nothing.</summary>
     public void EnqueueSegment(
         double ax, double ay, double bx, double by,
-        double radius, bool partial)
+        double radius, bool partial,
+        double maxChunkLength = MaxChunkLength,
+        double mergeTolerance = MergeDeviationTolerance)
     {
         double dx = bx - ax, dy = by - ay;
         double dist = Math.Sqrt(dx * dx + dy * dy);
-        int steps = Math.Max(1, (int)Math.Ceiling(dist / MaxChunkLength));
+        double cap = maxChunkLength > 0 ? maxChunkLength : MaxChunkLength;
+        int steps = Math.Max(1, (int)Math.Ceiling(dist / cap));
+        // Merged-capsule cap scales with the chunk cap (6 chunks),
+        // in the caller's coordinate space.
+        double maxMerged = cap * (MaxMergedLength / MaxChunkLength);
         for (int i = 0; i < steps; i++)
         {
             double t0 = (double)i / steps, t1 = (double)(i + 1) / steps;
             _queue.Enqueue(new Chunk(
                 ax + dx * t0, ay + dy * t0,
                 ax + dx * t1, ay + dy * t1,
-                radius, partial, _nextSeq++));
+                radius, partial, _nextSeq++,
+                maxMerged, mergeTolerance));
         }
     }
 
@@ -119,7 +133,7 @@ public sealed class EraseWorkQueue
     /// capsule while they continue it near-straightly (same mode,
     /// same radius, joint within
     /// <see cref="MergeDeviationTolerance"/> of the merged axis,
-    /// total length within <see cref="MaxMergedLength"/>). The
+    /// total length within the chunks' merged cap). The
     /// caller enables this only under backlog, where re-cutting
     /// the same long strokes chunk after chunk costs far more
     /// than one longer capsule; the mask preview already hid the
@@ -142,11 +156,13 @@ public sealed class EraseWorkQueue
             double mergedLen = Math.Sqrt(
                 (next.Bx - chunk.Ax) * (next.Bx - chunk.Ax) +
                 (next.By - chunk.Ay) * (next.By - chunk.Ay));
-            if (mergedLen > MaxMergedLength) break;
+            if (mergedLen > Math.Min(chunk.MaxMerged, next.MaxMerged))
+                break;
             // Joint deviation from the straight merged axis.
             if (EraserGeometry.DistToSegment(
                     chunk.Bx, chunk.By, chunk.Ax, chunk.Ay,
-                    next.Bx, next.By) > MergeDeviationTolerance)
+                    next.Bx, next.By)
+                > Math.Min(chunk.MergeTolerance, next.MergeTolerance))
                 break;
             _queue.Dequeue();
             chunk = chunk with { Bx = next.Bx, By = next.By, Seq = next.Seq };
@@ -158,11 +174,15 @@ public sealed class EraseWorkQueue
     /// <see cref="MaxChunkLength"/>, end to end, no gaps.</summary>
     public static List<Chunk> ChunkSegment(
         double ax, double ay, double bx, double by,
-        double radius, bool partial)
+        double radius, bool partial,
+        double maxChunkLength = MaxChunkLength,
+        double mergeTolerance = MergeDeviationTolerance)
     {
         double dx = bx - ax, dy = by - ay;
         double dist = Math.Sqrt(dx * dx + dy * dy);
-        int steps = Math.Max(1, (int)Math.Ceiling(dist / MaxChunkLength));
+        double cap = maxChunkLength > 0 ? maxChunkLength : MaxChunkLength;
+        int steps = Math.Max(1, (int)Math.Ceiling(dist / cap));
+        double maxMerged = cap * (MaxMergedLength / MaxChunkLength);
         var chunks = new List<Chunk>(steps);
         for (int i = 0; i < steps; i++)
         {
@@ -170,7 +190,7 @@ public sealed class EraseWorkQueue
             chunks.Add(new Chunk(
                 ax + dx * t0, ay + dy * t0,
                 ax + dx * t1, ay + dy * t1,
-                radius, partial));
+                radius, partial, 0, maxMerged, mergeTolerance));
         }
         return chunks;
     }
@@ -198,10 +218,10 @@ public static class EraseBudgetPolicy
         else if (queueDepth > 16) budget = 6.5;
         else if (queueDepth > 6) budget = 5.5;
         if (drainingAfterLift) budget += 2.0;
-        // Never spend more than ~40% of the actual frame: render
-        // + input keep the rest. Unknown interval (<=0) = 60 Hz.
+        // Erasing is top priority (teacher): up to ~55% of frame
+        // cutting, mask preview covers the rest instantly.
         double interval = frameIntervalMs > 0 ? frameIntervalMs : 16.7;
-        double cap = Math.Clamp(interval * 0.4, 2.5, 10.0);
+        double cap = Math.Clamp(interval * 0.55, 3.0, 12.0);
         return Math.Min(budget, cap);
     }
 }

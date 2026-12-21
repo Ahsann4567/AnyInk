@@ -504,7 +504,7 @@ public partial class MainWindow
             UpdateUndoButtons();
             UpdateDocButtons();
             SyncLibrarySelection();
-            RefreshTabBar();
+            RefreshTabBar(revealOpen: true);
 
             // Previous document stays displayed until this one's first
             // bitmap is ready, then swaps instantly — no white screen.

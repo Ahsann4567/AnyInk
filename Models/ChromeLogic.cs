@@ -37,6 +37,24 @@ public static class ChromeLogic
         return ClampPosition(x, shapeTop, actionsW, actionsH, stageW, stageH);
     }
 
+    /// <summary>
+    /// Top-left margin that puts a toolbar so one of its buttons'
+    /// centre lands exactly on a target centre (Screen annotate: the
+    /// overlay toolbar is placed so its Screen button sits where the
+    /// main toolbar's Screen button was just clicked — same place,
+    /// so clicking again in the same spot returns). The toolbar is
+    /// clamped inside the stage; only when the target is too close
+    /// to an edge for the whole toolbar to fit does the button land
+    /// as close as the clamp allows.
+    /// </summary>
+    public static (double X, double Y) ToolbarMarginForButtonCentre(
+        double targetCentreX, double targetCentreY,
+        double buttonCentreInToolbarX, double buttonCentreInToolbarY,
+        double toolbarW, double toolbarH, double stageW, double stageH) =>
+        ClampPosition(targetCentreX - buttonCentreInToolbarX,
+                      targetCentreY - buttonCentreInToolbarY,
+                      toolbarW, toolbarH, stageW, stageH);
+
     /// <summary>Default collapsed-pill spot: bottom-LEFT corner with a
     /// small margin, inside the stage (teacher's preference: the round
     /// bubble tucks into the left side by default).</summary>
@@ -179,8 +197,8 @@ public static class ChromeLogic
     /// mode never idle-hides.</summary>
     public const double CursorIdleHideMs = 3000;
     public static bool ShouldHideCursor(bool fullscreen, bool writing,
-                                        double idleMs) =>
-        writing || (fullscreen && idleMs >= CursorIdleHideMs);
+                                        double idleMs, bool sliding = false) =>
+        writing || sliding || (fullscreen && idleMs >= CursorIdleHideMs);
 }
 
 /// <summary>

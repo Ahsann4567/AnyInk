@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1500 512">
+<rect width="1500" height="512" fill="#142B4A"/>
+<rect x="58.0" y="148.0" width="314.0" height="216.0" rx="34.0" fill="none" stroke="#FFFFFF" stroke-width="27.0"/>
+<path d="M112.0 322.0 C150.0 238.0 178.0 196.0 208.0 196.0 C236.0 196.0 252.0 262.0 292.0 322.0" fill="none" stroke="#1D5FD6" stroke-width="25.0" stroke-linecap="round"/>
+<path d="M128.0 292.0 C190.0 262.0 252.0 292.0 318.0 306.0" fill="none" stroke="#0284C7" stroke-width="17.0" stroke-linecap="round"/>
+<polygon points="318.0,306.0 326.9,262.2 358.4,286.8" fill="#1D5FD6"/><polygon points="320.8,265.0 410.1,150.8 446.3,179.1 357.1,293.4" fill="#1D5FD6"/>
+<circle cx="428.2" cy="164.9" r="23.0" fill="#0284C7"/>
+<line x1="326.6" y1="295.0" x2="353.7" y2="260.3" stroke="#FFFFFF" stroke-width="7.0" stroke-linecap="round"/>
+<text x="545" y="330" font-family="Poppins,Inter,Montserrat,'DejaVu Sans',sans-serif" font-size="215" font-weight="700" letter-spacing="-4"><tspan fill="#FFFFFF">Any</tspan><tspan fill="#7FB3FF">Ink</tspan></text>
+</svg>

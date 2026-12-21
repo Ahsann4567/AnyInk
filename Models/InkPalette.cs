@@ -78,14 +78,17 @@ public static class InkPalette
     public const double HighlighterThicknessMax = 64.0;
     public const double HighlighterThicknessDefault = 20.0;
 
-    /// <summary>Toolbar three circles, pen values (small/medium/large).
-    /// FIXED decision (v0.7.4, teacher): 1.5 / 2.0 / 2.5, the same
-    /// for every brush and pen; the popover slider is for anyone
-    /// who wants more or less than the circles.</summary>
-    public static readonly double[] PenThicknessPresets = { 1.5, 2.0, 2.5 };
+    /// <summary>Toolbar front three circles, pen values
+    /// (small/medium/large). Teacher decision: 1 / 2 / 3, default
+    /// the middle 2, the SAME for every pen and brush (one shared
+    /// thickness, no per-pen multiplier); the popover slider inside
+    /// is for anyone who wants more or less than the circles.</summary>
+    public static readonly double[] PenThicknessPresets = { 1.0, 2.0, 3.0 };
 
-    /// <summary>Same three toolbar circles while the highlighter is the
-    /// active tool, shifted up the same way (10 dropped).</summary>
+    /// <summary>Same front three circles while the highlighter is the
+    /// active tool. A highlighter is a wide translucent band, so its
+    /// three levels stay wide (1/2/3 would be a pen line); its own
+    /// popover slider gives more/less the same way.</summary>
     public static readonly double[] HighlighterThicknessPresets = { 20.0, 36.0, 54.0 };
 
     /// <summary>Shape/geometry stroke thickness: its own slider in the

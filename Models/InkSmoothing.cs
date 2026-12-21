@@ -203,7 +203,13 @@ public static class InkSmoothing
     /// previous kept point, stronger for small jittery moves, weaker
     /// (near-raw) for fast deliberate moves, so live ink is smooth
     /// with no perceptible lag. Pure and unit-testable.</summary>
-    public static InkPoint FilterPoint(InkPoint last, InkPoint raw)
+    public static InkPoint FilterPoint(InkPoint last, InkPoint raw) =>
+        FilterPoint(last, raw, 16.0);
+
+    /// <summary>Dt-aware: dense coalesced packets must not compound
+    /// the blend into lag (alpha scaled by sample interval).</summary>
+    public static InkPoint FilterPoint(InkPoint last, InkPoint raw,
+                                       double sampleMs)
     {
         double dx = raw.X - last.X, dy = raw.Y - last.Y;
         double dist = Math.Sqrt(dx * dx + dy * dy);
@@ -212,11 +218,14 @@ public static class InkSmoothing
         // flicks missed). 0.82 tiny moves -> 0.99 fast; the curve
         // sampling, not input lag, shapes the line.
         double alpha = Math.Clamp(0.82 + dist * 0.04, 0.82, 0.99);
+        double k = Math.Clamp(sampleMs / 16.0, 0.15, 2.0);
+        alpha = 1.0 - Math.Pow(1.0 - alpha, k);
         // Pressure blends slower than position (0.45, restored
         // v0.7.15): 0.35 lagged width behind the hand, so the
         // live edge trailed the committed edge as a fringe.
+        double pAlpha = 1.0 - Math.Pow(1.0 - 0.45, k);
         return new InkPoint(last.X + dx * alpha, last.Y + dy * alpha,
-                            last.P + (raw.P - last.P) * 0.45);
+                            last.P + (raw.P - last.P) * pAlpha);
     }
 
     /// <summary>Predicted next point for live rendering only (never
@@ -231,7 +240,7 @@ public static class InkSmoothing
         double dx = b.X - a.X, dy = b.Y - a.Y;
         double len = Math.Sqrt(dx * dx + dy * dy);
         if (len < 2.0) return null;
-        double extend = Math.Min(len * 0.55, 14.0);
+        double extend = Math.Min(len * 0.35, 8.0);
         return new InkPoint(b.X + dx / len * extend,
                             b.Y + dy / len * extend, b.P);
     }

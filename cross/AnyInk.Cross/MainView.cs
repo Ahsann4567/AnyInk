@@ -31,7 +31,7 @@ public sealed class MainView : UserControl
     private string _docName = "Blank page";
     private int _pageIndex;
     private string _color = "#FF00C853";
-    private double _thickness = 2.5;
+    private double _thickness = 2.0; // middle of front three 1/2/3
     private ToolKind _tool = ToolKind.Pen;
     
 
@@ -163,10 +163,10 @@ public sealed class MainView : UserControl
             bar.Children.Add(btn);
         }
         Sep();
-        foreach (double t in new[] { 1.5, 2.0, 2.5 })
+        foreach (double t in new[] { 1.0, 2.0, 3.0 })
         {
             double captured = t;
-            double d = t == 1.5 ? 9 : t == 2.0 ? 15 : 25;
+            double d = t == 1.0 ? 9 : t == 2.0 ? 15 : 25;
             var dot = new Border { Width = d, Height = d,
                 CornerRadius = new CornerRadius(d / 2), Background = Solid("#FFBFEFFF"),
                 HorizontalAlignment = HorizontalAlignment.Center,
@@ -341,9 +341,9 @@ public sealed class MainView : UserControl
             colors.Children.Add(b);
         }
         panel.Children.Add(colors);
-        // Thickness 1.5 / 2.0 / 2.5
+        // Thickness front three 1 / 2 / 3 (default middle 2)
         var thick = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-        foreach (double t in new[] { 1.5, 2.0, 2.5 })
+        foreach (double t in new[] { 1.0, 2.0, 3.0 })
         {
             double captured = t;
             var b = new Button

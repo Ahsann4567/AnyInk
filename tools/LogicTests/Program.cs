@@ -98,9 +98,11 @@ Eq(InkPalette.ClampHighlighterThickness(99),
    InkPalette.HighlighterThicknessMax, "highlighter max");
 Check(InkPalette.HighlighterThicknessDefault == 20,
       "highlighter default = shifted small preset");
-// v0.7.4 FIXED presets 1.5/2.0/2.5, same default every pen.
+// Front three presets 1/2/3, default middle 2, same every pen.
 Check(InkPalette.PenThicknessPresets.SequenceEqual(
-        new[] { 1.5, 2.0, 2.5 }), "pen presets fixed 1.5/2.0/2.5");
+        new[] { 1.0, 2.0, 3.0 }), "pen presets front three 1/2/3");
+Check(InkPalette.PenThicknessPresets[1] == InkPalette.PenThicknessDefault,
+      "default is the middle preset 2");
 Check(InkPalette.PenThicknessDefault == 2.0,
       "pen default 2.0 for every brush/pen");
 Check(Enum.GetValues<PenType>().All(t =>
@@ -108,21 +110,37 @@ Check(Enum.GetValues<PenType>().All(t =>
       "no pen-type thickness multiplier");
 Check(InkPalette.HighlighterThicknessPresets.SequenceEqual(
         new[] { 20.0, 36.0, 54.0 }), "highlighter presets unchanged");
-Check(InkPalette.MatchingPresetIndex(InkPalette.PenThicknessPresets, 1.5) == 0,
-      "small circle 1.5");
+Check(InkPalette.MatchingPresetIndex(InkPalette.PenThicknessPresets, 1.0) == 0,
+      "small circle 1");
 Check(InkPalette.MatchingPresetIndex(InkPalette.PenThicknessPresets, 2.0) == 1,
       "medium circle 2.0 = default");
-Check(InkPalette.MatchingPresetIndex(InkPalette.PenThicknessPresets, 2.5) == 2,
-      "large circle 2.5");
+Check(InkPalette.MatchingPresetIndex(InkPalette.PenThicknessPresets, 3.0) == 2,
+      "large circle 3");
 // One-time migration: saved shifted-up default 4.5 resets once,
 // deliberate values and already-migrated 4.5 stay.
 Check(new InkSettings { PenThickness = 4.5 }
         .ApplyPenDefaultRestore().PenThickness == 2.0,
       "pre-v0.7.4 thickness resets once to fixed 2.0");
 Check(new InkSettings { PenThickness = 9.0,
-        FixedThicknessPresets = true }
+        FixedThicknessPresets = true, ThicknessPresets123 = true }
         .ApplyPenDefaultRestore().PenThickness == 9.0,
-      "slider choice after fixed-preset migration kept");
+      "slider choice after 1/2/3 migration kept");
+// 1/2/3 migration: old-preset saves reset once to middle 2,
+// shared by every pen/brush; slider inside still gives more/less.
+{
+    var old = new InkSettings { PenThickness = 2.5,
+        FixedThicknessPresets = true }.ApplyPenDefaultRestore();
+    Check(old.PenThickness == 2.0 && old.ThicknessPresets123,
+          "old 2.5 preset resets once to middle 2");
+    Check(Enum.GetValues<PenType>().All(t => old.ThicknessFor(t) == 2.0),
+          "migrated 2 same for every pen/brush");
+    old.SetThicknessFor(PenType.Brush, 3.0);
+    Check(Enum.GetValues<PenType>().All(t => old.ThicknessFor(t) == 3.0),
+          "front-three choice same for every pen/brush");
+    old.SetThicknessFor(PenType.Pencil, 0.7);
+    Check(Enum.GetValues<PenType>().All(t => old.ThicknessFor(t) == 0.7),
+          "slider more/less same for every pen/brush");
+}
 Check(InkPalette.MatchingPresetIndex(
         InkPalette.HighlighterThicknessPresets, 36.0) == 1,
       "highlighter preset match");
@@ -130,6 +148,86 @@ Check(InkPalette.PreviewDotDiameter(0.8) >= 3 &&
       InkPalette.PreviewDotDiameter(32) <= 38 &&
       InkPalette.PreviewDotDiameter(5) > InkPalette.PreviewDotDiameter(2),
       "preview dot grows, clamped");
+
+// ----- Toolbar zoom +/-: 1% click, press-hold accelerates -----
+Eq(ZoomStepLogic.ClickTargetPercent(100, +1), 101, "zoom click +1pt label");
+Eq(ZoomStepLogic.ClickTargetPercent(100, -1), 99, "zoom click -1pt label");
+Eq(ZoomStepLogic.ClickTargetPercent(250.4, +1), 251, "zoom click from fractional");
+Eq(ZoomStepLogic.ClickFactor(100, +1), 1.01, "zoom click factor 100->101");
+Eq(ZoomStepLogic.ClickFactor(200, -1), 199.0 / 200, "zoom click factor 200->199");
+Check(ZoomStepLogic.HoldDelayMs >= 250 && ZoomStepLogic.HoldDelayMs <= 500,
+      "zoom hold delay before repeat");
+Check(ZoomStepLogic.HoldIntervalMs(0) > ZoomStepLogic.HoldIntervalMs(5) &&
+      ZoomStepLogic.HoldIntervalMs(5) > ZoomStepLogic.HoldIntervalMs(20),
+      "zoom hold interval accelerates");
+Eq(ZoomStepLogic.HoldIntervalMs(1000), 16, "zoom hold interval floor");
+Check(ZoomStepLogic.HoldRelativeStep(0) < ZoomStepLogic.HoldRelativeStep(10),
+      "zoom hold step grows");
+Eq(ZoomStepLogic.HoldRelativeStep(1000), 0.05, "zoom hold step capped");
+Check(ZoomStepLogic.HoldFactor(+1, 0) > 1 &&
+      ZoomStepLogic.HoldFactor(-1, 0) < 1, "zoom hold direction");
+{
+    // Opposite-button suppression: press In (stepped), second
+    // finger presses Out (ignored). Either release order: both
+    // Clicks swallowed, neither consumes the other's suppression
+    // (the shared-flag bug double-stepped the first button).
+    var sup = new ZoomClickSuppression();
+    int genIn = sup.Press(+1);
+    int genOut = sup.Press(-1);
+    Check(sup.ConsumeClick(-1), "zoom opposite click suppressed");
+    Check(sup.ConsumeClick(+1),
+          "zoom held click still suppressed after opposite");
+    Check(!sup.ConsumeClick(+1) && !sup.ConsumeClick(-1),
+          "zoom keyboard clicks never suppressed");
+    // Deferred clear of an old press must not erase a newer one.
+    var sup2 = new ZoomClickSuppression();
+    int oldGen = sup2.Press(+1);
+    sup2.Press(+1);
+    sup2.Clear(+1, oldGen);
+    Check(sup2.ConsumeClick(+1),
+          "zoom stale clear keeps newer suppression");
+    var sup3 = new ZoomClickSuppression();
+    int g = sup3.Press(-1);
+    sup3.Clear(-1, g);
+    Check(!sup3.ConsumeClick(-1),
+          "zoom released-outside clear frees keyboard click");
+    _ = genIn; _ = genOut;
+}
+
+// ----- Screen button alignment: same centre, clamped -----
+{
+    var (mx, my) = ChromeLogic.ToolbarMarginForButtonCentre(
+        500, 1000, 272, 28, 850, 56, 1920, 1080);
+    Eq(mx + 272, 500, "screen button centre X preserved");
+    Eq(my + 28, 1000, "screen button centre Y preserved");
+    var (cx, cy) = ChromeLogic.ToolbarMarginForButtonCentre(
+        100, 1070, 272, 28, 850, 56, 1920, 1080);
+    Eq(cx, 0, "screen toolbar clamped left edge");
+    Eq(cy, 1080 - 56, "screen toolbar clamped bottom edge");
+    // Repeated toggles: identical inputs, identical margin
+    // (the rise bug fed the previous margin into the measure).
+    for (int i = 0; i < 5; i++)
+    {
+        var (rx, ry) = ChromeLogic.ToolbarMarginForButtonCentre(
+            500, 1000, 272, 28, 850, 56, 1920, 1080);
+        Check(rx == mx && ry == my, "screen margin stable toggle " + i);
+    }
+}
+
+// ----- Dock labels: thickness pt, colour none, Undo/Redo names -----
+Check(DockLogic.ThicknessLabel(1) == "1 pt", "thickness label 1 pt");
+Check(DockLogic.ThicknessLabel(2) == "2 pt", "thickness label 2 pt");
+Check(DockLogic.ThicknessLabel(3) == "3 pt", "thickness label 3 pt");
+Check(DockLogic.ThicknessLabel(2.4) == "2.4 pt", "thickness label slider pt");
+Check(DockLogic.LabelFor("ThicknessBtn1", "Thickness", null) == "",
+      "thickness never labelled with the word Thickness");
+Check(DockLogic.LabelFor("ColourBtn0", "Colour",
+        "Front colour — tap to use") == "",
+      "colour button has no name label");
+Check(DockLogic.LabelFor("UndoBtn", null, "Undo (Ctrl+Z)") == "Undo",
+      "undo name label");
+Check(DockLogic.LabelFor("RedoBtn", null, "Redo (Ctrl+Y)") == "Redo",
+      "redo name label");
 
 
 // ----- Exact slide background colour + sticky page colour -----
@@ -715,7 +813,7 @@ Check(InkPalette.PenThicknessPresets.All(v =>
         v <= InkPalette.HighlighterThicknessMax),
       "circle presets inside slider range");
 Check(InkPalette.PenThicknessPresets[2] > InkPalette.PenThicknessPresets[0],
-      "large circle thicker than small (fixed 1.5/2.0/2.5)");
+      "large circle thicker than small (front three 1/2/3)");
 Check(ChromeLogic.ShouldHideCursor(true, true, 0), "cursor hidden while writing");
 Check(!ChromeLogic.ShouldHideCursor(true, false, 1000),
       "cursor visible fullscreen not writing");
@@ -723,10 +821,12 @@ Check(ChromeLogic.ShouldHideCursor(true, false, 3000),
       "cursor hides after idle in fullscreen");
 Check(!ChromeLogic.ShouldHideCursor(false, false, 60000),
       "cursor never idle-hides windowed");
+Check(ChromeLogic.ShouldHideCursor(false, false, 0, sliding: true),
+      "no hand/icon while sliding");
 {
     var pts = new List<InkPoint> { new(0, 0, .5), new(10, 0, .5) };
     var pred = InkSmoothing.PredictPoint(pts);
-    Check(pred != null && pred.X > 10 && pred.X <= 24 && Math.Abs(pred.Y) < 1e-9,
+    Check(pred != null && pred.X > 10 && pred.X <= 18 && Math.Abs(pred.Y) < 1e-9,
           "predicted tip extends along velocity, clamped");
     Check(InkSmoothing.PredictPoint(new List<InkPoint>
         { new(0,0,.5), new(1,0,.5) }) == null,
@@ -2113,5 +2213,211 @@ Check(InkDynamics.FingerPressure(0) == 0.5 &&
           "v0.7.17 shell root working dir");
 }
 
+// ----- Premium dock (v1.0.1 trial) -----
+Check(DockLogic.MagnifyFactor(0) > 1.08 && DockLogic.MagnifyFactor(0) < 1.11,
+      "dock hover light zoom ~1.10");
+Check(DockLogic.MagnifyFactor(42) > 0.93 && DockLogic.MagnifyFactor(42) < 0.98,
+      "dock neighbour shrinks, no touch/overlap");
+Check(DockLogic.MagnifyFactor(200) < 1.01, "dock far icon unmagnified");
+Check(DockLogic.TotalScale(1.14, 0, false) <= DockLogic.MaxTotalScale,
+      "dock selected+hover capped");
+Check(DockLogic.TotalScale(1.0, 0, true) < DockLogic.TotalScale(1.0, 0, false),
+      "dock press shrinks");
+Check(DockLogic.RiseDip(0) == -4 && DockLogic.RiseDip(300) > -0.1,
+      "dock rise falloff");
+Check(DockLogic.LabelFor("FullscreenBtn", null, "Fullscreen (F11)")
+        == "Fullscreen (F11)", "dock fullscreen label");
+Check(DockLogic.LabelFor(null, "Pen", "Pen (P)") == "Pen",
+      "dock pen label");
+Check(DockLogic.LabelFor("ZoomOutBtn", null, "Zoom out") == "Zoom out",
+      "dock zoom label");
+Check(DockLogic.ToolLabel(ToolKind.Laser) == "Laser pointer",
+      "dock laser label");
+{
+    // Overlap cap: sweep mouse positions, base combos and the
+    // real dock widths/pitches; capped neighbours never touch
+    // (half-width sum stays below pitch). Caps computed the way
+    // MainWindow.Dock does: from the neighbour's uncapped target.
+    bool neverTouch = true;
+    foreach (var (wa, wb) in new[]
+             { (40.0, 40.0), (44.0, 44.0), (62.0, 40.0),
+               (48.0, 40.0), (44.0, 40.0), (40.0, 44.0) })
+    foreach (double baseA in new[] { 1.0, 1.12, 1.14 })
+    foreach (double baseB in new[] { 1.0, 1.12, 1.14 })
+    {
+        double pitch = (wa + wb) / 2 + 2; // 1 DIP margins each side
+        for (double mx = -pitch; mx <= 2 * pitch; mx += 1.5)
+        {
+            double uncA = DockLogic.TotalScale(baseA, mx, false);
+            double uncB = DockLogic.TotalScale(baseB, mx - pitch, false);
+            double capA = DockLogic.OverlapCap(wa, wb, pitch, uncB);
+            double capB = DockLogic.OverlapCap(wb, wa, pitch, uncA);
+            double scaleA = DockLogic.TotalScale(baseA, mx, false, capA);
+            double scaleB = DockLogic.TotalScale(
+                baseB, mx - pitch, false, capB);
+            if (wa * scaleA / 2 + wb * scaleB / 2 >= pitch)
+                neverTouch = false;
+        }
+        // Resting (no hover): selected base capped, plain at 1.0.
+        double restCapA = DockLogic.OverlapCap(wa, wb, pitch,
+            Math.Min(baseB, DockLogic.MaxTotalScale));
+        double restCapB = DockLogic.OverlapCap(wb, wa, pitch,
+            Math.Min(baseA, DockLogic.MaxTotalScale));
+        double restA = Math.Min(baseA, restCapA);
+        double restB = Math.Min(baseB, restCapB);
+        if (wa * restA / 2 + wb * restB / 2 >= pitch)
+            neverTouch = false;
+    }
+    Check(neverTouch, "dock overlap cap: neighbours never touch");
+    Check(DockLogic.OverlapCap(40, 40, 42, 1.0) < 1.14,
+          "dock cap limits selected base at rest");
+    Check(DockLogic.OverlapCap(40, 40, 42, 1.14) == 1.0,
+          "dock cap floors plain neighbour at layout size");
+    // Disabled: no magnification, no press shrink, capped base.
+    Eq(DockLogic.TotalScale(1.0, 0, false, enabled: false), 1.0,
+       "dock disabled never magnifies");
+    Eq(DockLogic.TotalScale(1.0, 0, true, enabled: false), 1.0,
+       "dock disabled never press-shrinks");
+    Check(DockLogic.TotalScale(1.14, 0, false,
+              DockLogic.OverlapCap(40, 40, 42, 1.0),
+              enabled: false) < 1.14,
+          "dock disabled selected rests capped");
+}
+
+{
+    // Live chunk open chains: simplified, endpoints exact (butt joint full width)
+    var lefts = Enumerable.Range(0, 40).Select(i => ((double)i * 0.3, -1.0)).ToList();
+    var rights = Enumerable.Range(0, 40).Select(i => ((double)i * 0.3, 1.0)).ToList();
+    var (ol, orr) = InkGeometry.OpenChains(lefts, rights);
+    Check(ol.Count < 10 && ol[0] == lefts[0] && ol[^1] == lefts[^1]
+          && orr[0] == rights[0] && orr[^1] == rights[^1],
+          "live open chains simplified, butt ends exact");
+    var dense = InkSmoothing.FilterPoint(new InkPoint(0,0,.5), new InkPoint(10,0,.5), 2);
+    var sparse = InkSmoothing.FilterPoint(new InkPoint(0,0,.5), new InkPoint(10,0,.5), 16);
+    Check(dense.X < sparse.X, "dt-aware filter: dense packets no lag compounding");
+}
+
+Check(PinchZoomLogic.Qualifies(200, 240, 10), "pinch out qualifies");
+Check(PinchZoomLogic.Qualifies(240, 200, 10), "pinch in qualifies");
+Check(!PinchZoomLogic.Qualifies(200, 204, 60), "rub/pan stable separation no pinch");
+Check(!PinchZoomLogic.Qualifies(30, 80, 0), "pinch too-close fingers rejected");
+Check(Math.Abs(PinchZoomLogic.Factor(200,220)-1.1)<1e-9, "pinch factor");
+Check(PinchZoomLogic.Factor(200,400)==1.22, "pinch factor clamped");
+{
+    // Combined centroid math: page point under the old centroid
+    // lands exactly under the new centroid at the new scale
+    // (zoom-then-pan drifted by pan x (1 - factor)).
+    var (sc, ox, oy) = PinchZoomLogic.Transform(
+        400, 300, 460, 340, factor: 1.2,
+        scale: 2.0, offsetX: 100, offsetY: 50,
+        minScale: 0.15, maxScale: 9.0,
+        locked: false, verticalOnly: false);
+    Eq(sc, 2.4, "pinch transform scale");
+    double pageX = (400 - 100) / 2.0, pageY = (300 - 50) / 2.0;
+    Eq(ox + pageX * sc, 460, "pinch centroid anchored X");
+    Eq(oy + pageY * sc, 340, "pinch centroid anchored Y");
+    // Pure pan (factor 1) shifts offset by exactly the centroid delta.
+    var (_, px, py) = PinchZoomLogic.Transform(
+        400, 300, 430, 280, 1.0, 2.0, 100, 50, 0.15, 9.0, false, false);
+    Eq(px, 130, "pinch pure pan X");
+    Eq(py, 30, "pinch pure pan Y");
+    // Locked: nothing moves. Vertical-only: X offset frozen.
+    var lockedT = PinchZoomLogic.Transform(
+        400, 300, 460, 340, 1.2, 2.0, 100, 50, 0.15, 9.0, true, false);
+    Check(lockedT == (2.0, 100.0, 50.0), "pinch locked no change");
+    var vertT = PinchZoomLogic.Transform(
+        400, 300, 460, 340, 1.2, 2.0, 100, 50, 0.15, 9.0, false, true);
+    Eq(vertT.OffsetX, 100, "pinch vertical-only freezes X");
+    Eq(vertT.OffsetY + pageY * vertT.Scale, 340,
+       "pinch vertical-only anchors Y");
+    // Scale clamp still anchors at the clamped scale.
+    var clampT = PinchZoomLogic.Transform(
+        400, 300, 400, 300, 100.0, 2.0, 100, 50, 0.15, 9.0, false, false);
+    Eq(clampT.Scale, 9.0, "pinch scale clamped");
+    Eq(clampT.OffsetX + pageX * 9.0, 400, "pinch clamped anchor X");
+    // Activation catch-up applies accumulated travel in full.
+    Eq(PinchZoomLogic.ActivationFactor(200, 260), 1.3,
+       "pinch activation catch-up full factor");
+    Check(PinchZoomLogic.ActivationFactor(200, 260)
+          > PinchZoomLogic.Factor(200, 260),
+          "pinch catch-up exceeds per-move clamp");
+    Eq(PinchZoomLogic.ActivationFactor(200, 200), 1.0,
+       "pinch activation no travel no zoom");
+}
+{
+    // Eyedropper duplicate flavour: same spot + milliseconds =
+    // same tap (swallow); later or far = a real new tap.
+    Check(EyedropperLogic.IsDuplicatePick(1050, 1000, 3, 4),
+          "eyedropper duplicate flavour swallowed");
+    Check(!EyedropperLogic.IsDuplicatePick(2000, 1000, 0, 0),
+          "eyedropper later tap at same spot allowed");
+    Check(!EyedropperLogic.IsDuplicatePick(1050, 1000, 200, 0),
+          "eyedropper far second finger allowed");
+    Check(!EyedropperLogic.IsDuplicatePick(
+              1000, double.NegativeInfinity, 0, 0),
+          "eyedropper no pick yet, nothing duplicate");
+}
+{
+    // Erase chunks in page coords at enqueue: chunk cap and
+    // merge caps scale with the caller's coordinate space, so a
+    // 56-DIP chunk at view scale 2 is 28 page points and merged
+    // capsules stay within 6 chunks in page space.
+    var q = new EraseWorkQueue();
+    q.EnqueueSegment(0, 0, 280, 0, radius: 10, partial: true,
+                     maxChunkLength: 28, mergeTolerance: 0.375);
+    Check(q.Count == 10, "erase page-space chunk count");
+    var merged = new List<EraseWorkQueue.Chunk>();
+    while (q.TryDequeueMerged(out var c)) merged.Add(c);
+    Check(merged.All(c => c.Length <= 28 * 6 + 0.001),
+          "erase page-space merged cap");
+    Check(merged[0].Ax == 0 && merged[^1].Bx == 280,
+          "erase page-space coverage exact");
+    var pieces = EraseWorkQueue.ChunkSegment(
+        0, 0, 100, 0, 5, true, maxChunkLength: 28);
+    Check(pieces.All(c => c.Length <= 28 + 0.001),
+          "erase ChunkSegment honours scaled cap");
+}
+{
+    var table = new Stroke { Kind = ShapeKind.Table, TableRows = 2, TableCols = 3,
+        Points = { new InkPoint(0,0), new InkPoint(300,0), new InkPoint(300,100), new InkPoint(0,100) } };
+    Check(ShapeGeometry.Segments(table).Count == 3 + 4, "table grid lines rows+cols");
+    Check(!ShapeGeometry.HitTest(table, 150, 25, 2),
+          "table cell interior selects nothing (lasso/rect for whole)");
+    Check(ShapeGeometry.TableLineHit(table, 150, 50, 2) is { IsRow: true, Index: 1 },
+          "table row line hit selects only that line");
+    Check(ShapeGeometry.TableLineHit(table, 100, 25, 2) is { IsRow: false, Index: 1 },
+          "table column line hit");
+    Check(ShapeGeometry.TableLineHit(table, 150, 25, 2) == null,
+          "table cell centre hits no line");
+    // Drag middle row line down: spacing opens above it.
+    ShapeGeometry.MoveTableLine(table, true, 1, 150, 80);
+    Check(Math.Abs(table.TableRowPositions[1] - 0.8) < 1e-9,
+          "table row line dragged to custom fraction");
+    Check(Math.Abs(ShapeGeometry.TableLineSegment(table, true, 1).Y1 - 80) < 1e-9,
+          "table segments honour custom line position");
+    // Neighbour clamp: cannot cross the border line.
+    ShapeGeometry.MoveTableLine(table, true, 1, 150, 500);
+    Check(table.TableRowPositions[1] < 1, "table line clamped before neighbour");
+    ShapeGeometry.MoveTableLine(table, true, 1, 150, 80);
+    // Border drag moves edge, interior line stays on the page.
+    ShapeGeometry.MoveTableLine(table, true, 2, 150, 150);
+    Check(Math.Abs(ShapeGeometry.Bounds(table).MaxY - 150) < 1e-9 &&
+          Math.Abs(ShapeGeometry.TableLineSegment(table, true, 1).Y1 - 80) < 1e-9,
+          "table border drag keeps interior line in place");
+    var clone = table.Clone(10, 5);
+    Check(clone.TableRows == 2 && clone.TableCols == 3 && clone.Points[0].X == 10, "table clone keeps size");
+    Check(clone.TableRowPositions.SequenceEqual(table.TableRowPositions),
+          "table clone keeps custom line positions");
+    clone.TableRowPositions[1] = 0.5;
+    Check(table.TableRowPositions[1] != 0.5, "table clone positions independent");
+    ShapeGeometry.Translate(table, 20, 10);
+    Check(ShapeGeometry.Bounds(table).MinX == 20, "table move");
+    // Rotated table: local coords still find the line.
+    var rot = new Stroke { Kind = ShapeKind.Table, TableRows = 2, TableCols = 2,
+        Points = { new InkPoint(100,0), new InkPoint(200,100),
+                   new InkPoint(100,200), new InkPoint(0,100) } };
+    Check(ShapeGeometry.TableLineHit(rot, 100, 100, 2) != null,
+          "rotated table centre line hit");
+}
 Console.WriteLine(failures == 0 ? "ALL PASS" : $"{failures} FAILURES");
 return failures == 0 ? 0 : 1;

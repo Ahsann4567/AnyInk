@@ -41,6 +41,7 @@
 
   <ItemGroup>
     <Resource Include="Assets\icon.png" />
+    <Resource Include="Assets\logo.png" />
     <Resource Include="Assets\creator.jpg" />
     <Resource Include="Assets\pdf-v2.ico" />
     <Resource Include="Assets\project.ico" />

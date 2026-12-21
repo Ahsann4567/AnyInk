@@ -139,6 +139,9 @@ public partial class MainWindow : Window
         UndoBtn ??= FindName("UndoBtn") as Button;
         RedoBtn ??= FindName("RedoBtn") as Button;
         ZoomLabel ??= FindName("ZoomLabel") as TextBlock;
+        ZoomInBtn ??= FindName("ZoomInBtn") as Button;
+        ZoomOutBtn ??= FindName("ZoomOutBtn") as Button;
+        ScreenToolbarBtn ??= FindName("ScreenToolbarBtn") as Button;
         ColorPanel ??= FindName("ColorPanel") as StackPanel;
         PenTypePanel ??= FindName("PenTypePanel") as System.Windows.Controls.Primitives.UniformGrid;
         HlTrayPanel ??= FindName("HlTrayPanel") as System.Windows.Controls.Primitives.UniformGrid;
@@ -205,10 +208,17 @@ public partial class MainWindow : Window
         ClockBtnText ??= FindName("ClockBtnText") as TextBlock;
         TopBarContent ??= FindName("TopBarContent") as Grid;
         ToolbarContent ??= FindName("ToolbarContent") as StackPanel;
+        ToolbarGlass ??= FindName("ToolbarGlass") as Border;
+        DockOverlay ??= FindName("DockOverlay") as System.Windows.Controls.Canvas;
+        DockGlow ??= FindName("DockGlow") as System.Windows.Shapes.Ellipse;
+        DockActiveDot ??= FindName("DockActiveDot") as System.Windows.Shapes.Ellipse;
+        DockLabel ??= FindName("DockLabel") as Border;
+        DockLabelText ??= FindName("DockLabelText") as TextBlock;
         OpenBtn ??= FindName("OpenBtn") as MenuItem;
         TabBar ??= FindName("TabBar") as Border;
         TabBarContent ??= FindName("TabBarContent") as DockPanel;
         TabStrip ??= FindName("TabStrip") as StackPanel;
+        TabPlusBtn ??= FindName("TabPlusBtn") as Button;
         SaveProjectBtn ??= FindName("SaveProjectBtn") as MenuItem;
     }
 
@@ -234,6 +244,7 @@ public partial class MainWindow : Window
         };
 
         BuildToolbar();
+        WireZoomHoldButtons();
         SelectTool(ToolKind.Pen);
         UpdateSegButtons();
         UpdateUndoButtons();
@@ -1044,8 +1055,170 @@ public partial class MainWindow : Window
             : (Brush)Application.Current.Resources["MutedBrush"];
     }
 
-    private void ZoomIn_Click(object sender, RoutedEventArgs e) => Canvas.ZoomCenter(1.25);
-    private void ZoomOut_Click(object sender, RoutedEventArgs e) => Canvas.ZoomCenter(0.8);
+    // Toolbar zoom +/-: one click = exactly one percent point on the
+    // label (100% -> 101%). Press-and-hold (mouse, finger, pen):
+    // the click step lands on press, then after a short delay the
+    // zoom repeats continuously and accelerates until release or
+    // sliding off the button. The Click that follows a press we
+    // already stepped on is suppressed, so a click never steps
+    // twice; keyboard activation (no press) still steps once.
+    private DispatcherTimer? _zoomHoldTimer;
+    private Button? _zoomHoldButton;
+    private int _zoomHoldDirection;
+    private int _zoomHoldRepeat;
+    // Per-direction Click suppression (ZoomClickSuppression): an
+    // opposite-button press can never consume this press's
+    // suppression and make its Click step twice.
+    private readonly ZoomClickSuppression _zoomSuppress = new();
+    private readonly int[] _zoomPressGeneration = new int[2]; // [out, in]
+
+    private void ZoomStepOnce(int direction)
+    {
+        if (Canvas == null) return;
+        // Label percent: 100% = 96/72 DIP per PDF point, so
+        // percent = ViewScale * 75 (matches Canvas.ZoomPercent).
+        double percent = Canvas.ViewScale * 75.0;
+        Canvas.ZoomCenter(ZoomStepLogic.ClickFactor(percent, direction));
+    }
+
+    private void ZoomIn_Click(object sender, RoutedEventArgs e)
+    {
+        if (_zoomSuppress.ConsumeClick(+1)) return;
+        ZoomStepOnce(+1);
+    }
+
+    private void ZoomOut_Click(object sender, RoutedEventArgs e)
+    {
+        if (_zoomSuppress.ConsumeClick(-1)) return;
+        ZoomStepOnce(-1);
+    }
+
+    private void WireZoomHoldButtons()
+    {
+        WireZoomHold(ZoomInBtn, +1);
+        WireZoomHold(ZoomOutBtn, -1);
+        Deactivated += (_, _) => EndZoomHold(null);
+    }
+
+    private void WireZoomHold(Button? button, int direction)
+    {
+        if (button == null) return;
+        // Press starts the step+hold for every pointer flavour;
+        // touch/stylus promotion to mouse is deduped by the active
+        // hold, so one finger can never step twice. Nothing is
+        // marked handled: button press visual and dock feedback
+        // keep working exactly as before.
+        button.PreviewMouseLeftButtonDown += (_, _) =>
+            BeginZoomPress(button, direction);
+        button.PreviewTouchDown += (_, _) =>
+            BeginZoomPress(button, direction);
+        button.PreviewStylusDown += (_, _) =>
+            BeginZoomPress(button, direction);
+        // Release stops the hold; the Click-suppression flag is
+        // cleared just after this input is dispatched (Click fires
+        // synchronously inside it), so a later keyboard Click is
+        // never swallowed.
+        button.PreviewMouseLeftButtonUp += (_, _) =>
+        { EndZoomHold(button); ScheduleZoomPressClear(direction); };
+        button.PreviewTouchUp += (_, _) =>
+        { EndZoomHold(button); ScheduleZoomPressClear(direction); };
+        button.PreviewStylusUp += (_, _) =>
+        { EndZoomHold(button); ScheduleZoomPressClear(direction); };
+        // Sliding off the button stops the hold at once (mouse
+        // capture can delay MouseLeave, so movement is checked too).
+        button.MouseLeave += (_, _) => EndZoomHold(button);
+        button.TouchLeave += (_, _) => EndZoomHold(button);
+        button.StylusLeave += (_, _) => EndZoomHold(button);
+        button.LostMouseCapture += (_, _) => EndZoomHold(button);
+        button.LostTouchCapture += (_, _) => EndZoomHold(button);
+        button.LostStylusCapture += (_, _) => EndZoomHold(button);
+        button.PreviewMouseMove += (_, e) =>
+        {
+            if (_zoomHoldButton == button &&
+                e.LeftButton == MouseButtonState.Pressed &&
+                !InsideButton(button, e.GetPosition(button)))
+                EndZoomHold(button);
+        };
+        button.PreviewTouchMove += (_, e) =>
+        {
+            if (_zoomHoldButton == button &&
+                !InsideButton(button, e.GetTouchPoint(button).Position))
+                EndZoomHold(button);
+        };
+        button.PreviewStylusMove += (_, e) =>
+        {
+            if (_zoomHoldButton == button &&
+                !InsideButton(button, e.GetPosition(button)))
+                EndZoomHold(button);
+        };
+    }
+
+    private static bool InsideButton(Button button, Point pos) =>
+        pos.X >= 0 && pos.Y >= 0 &&
+        pos.X <= button.ActualWidth && pos.Y <= button.ActualHeight;
+
+    private void BeginZoomPress(Button button, int direction)
+    {
+        if (!button.IsEnabled || _closing) return;
+        if (_zoomHoldButton != null)
+        {
+            // Promoted duplicate of the held press: its suppression
+            // is already recorded. Opposite button (second finger
+            // while the first holds): record ITS suppression so
+            // its Click does nothing and cannot consume the held
+            // press's suppression.
+            if (_zoomHoldButton != button)
+                _zoomPressGeneration[direction > 0 ? 1 : 0] =
+                    _zoomSuppress.Press(direction);
+            return;
+        }
+        _zoomHoldButton = button;
+        _zoomHoldDirection = direction;
+        _zoomHoldRepeat = 0;
+        _zoomPressGeneration[direction > 0 ? 1 : 0] =
+            _zoomSuppress.Press(direction);
+        ZoomStepOnce(direction); // the click's 1% step, on press
+        _zoomHoldTimer ??= CreateZoomHoldTimer();
+        _zoomHoldTimer.Interval =
+            TimeSpan.FromMilliseconds(ZoomStepLogic.HoldDelayMs);
+        _zoomHoldTimer.Start();
+    }
+
+    private DispatcherTimer CreateZoomHoldTimer()
+    {
+        var timer = new DispatcherTimer();
+        timer.Tick += (_, _) =>
+        {
+            if (_zoomHoldButton == null || _closing || Canvas == null ||
+                Canvas.LockMode == MoveLock.Locked)
+            {
+                EndZoomHold(null);
+                return;
+            }
+            Canvas.ZoomCenter(ZoomStepLogic.HoldFactor(
+                _zoomHoldDirection, _zoomHoldRepeat));
+            timer.Interval = TimeSpan.FromMilliseconds(
+                ZoomStepLogic.HoldIntervalMs(_zoomHoldRepeat));
+            _zoomHoldRepeat++;
+        };
+        return timer;
+    }
+
+    private void EndZoomHold(Button? button)
+    {
+        if (button != null && _zoomHoldButton != button) return;
+        _zoomHoldButton = null;
+        _zoomHoldTimer?.Stop();
+    }
+
+    private void ScheduleZoomPressClear(int direction)
+    {
+        // Generation of this direction's latest press: the clear
+        // only drops that press's suppression, never a newer one.
+        int generation = _zoomPressGeneration[direction > 0 ? 1 : 0];
+        Dispatcher.BeginInvoke(DispatcherPriority.Background, () =>
+            _zoomSuppress.Clear(direction, generation));
+    }
 
     private void Lock_Click(object sender, RoutedEventArgs e)
     {
@@ -1334,7 +1507,9 @@ public partial class MainWindow : Window
                 {
                     After = pair.Second.After,
                     WidthAfter = pair.Second.WidthAfter,
-                    ColorAfter = pair.Second.ColorAfter
+                    ColorAfter = pair.Second.ColorAfter,
+                    TableRowsAfter = pair.Second.TableRowsAfter,
+                    TableColsAfter = pair.Second.TableColsAfter
                 }).ToList();
             _undo.Push(top with { Transforms = merged });
             _lastStyleUndoUtc = DateTime.UtcNow;
@@ -1406,6 +1581,12 @@ public partial class MainWindow : Window
                 t.Stroke.Points = t.Before.Select(p => p.Clone()).ToList();
                 t.Stroke.Width = t.WidthBefore;
                 if (t.ColorBefore != null) t.Stroke.Color = t.ColorBefore;
+                if (t.TableRowsBefore != null)
+                    t.Stroke.TableRowPositions =
+                        new List<double>(t.TableRowsBefore);
+                if (t.TableColsBefore != null)
+                    t.Stroke.TableColPositions =
+                        new List<double>(t.TableColsBefore);
             }
         _redo.Push(entry);
         RefreshCanvasStrokes();
@@ -1450,6 +1631,12 @@ public partial class MainWindow : Window
                 t.Stroke.Points = t.After.Select(p => p.Clone()).ToList();
                 t.Stroke.Width = t.WidthAfter;
                 if (t.ColorAfter != null) t.Stroke.Color = t.ColorAfter;
+                if (t.TableRowsAfter != null)
+                    t.Stroke.TableRowPositions =
+                        new List<double>(t.TableRowsAfter);
+                if (t.TableColsAfter != null)
+                    t.Stroke.TableColPositions =
+                        new List<double>(t.TableColsAfter);
             }
         _undo.Push(entry);
         RefreshCanvasStrokes();

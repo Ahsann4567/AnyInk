@@ -202,11 +202,22 @@ public static class InkGeometry
         return outline;
     }
 
+    /// <summary>Outline of a WINDOW of a stroke (live chunk/tip):
+    /// simplified edge chains like committed ink, butt ends (no
+    /// end caps, no midpoint-wrap pinch). Caller overlaps one
+    /// quad into the next window to cover bitmap seams.</summary>
+    public static (List<(double X, double Y)> Left,
+                   List<(double X, double Y)> Right) OpenChains(
+        IReadOnlyList<(double X, double Y)> lefts,
+        IReadOnlyList<(double X, double Y)> rights) =>
+        (SimplifyChain(new List<(double X, double Y)>(lefts), 0.03),
+         SimplifyChain(new List<(double X, double Y)>(rights), 0.03));
+
     /// <summary>Douglas-Peucker simplification of one ribbon edge.
     /// Keeps endpoints and every point that bends the edge by more
     /// than the tolerance; drops the dense near-collinear samples
     /// that caused slice-like banding in the filled geometry.</summary>
-    private static List<(double X, double Y)> SimplifyChain(
+    public static List<(double X, double Y)> SimplifyChain(
         List<(double X, double Y)> chain, double tolerance = 0.06)
     {
         int n = chain.Count;

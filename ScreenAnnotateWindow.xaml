@@ -22,12 +22,15 @@
         </Border>
 
         <!-- Floating annotation toolbar -->
-        <!-- Same home as the main bottom toolbar: flush bottom-centre.
-             The Screen toggle stays visible/active here; clicking it
-             returns to AnyInk exactly where the teacher was. -->
+        <!-- Aligned so the Screen button sits exactly where the main
+             toolbar's Screen button was clicked (same place, same
+             icon); clicking it returns to AnyInk exactly where the
+             teacher was. Without a captured click point it falls
+             back to flush bottom-centre like the main toolbar.
+             Glass padding/radius match the main toolbar glass. -->
         <Border x:Name="OverlayToolbar" HorizontalAlignment="Center" VerticalAlignment="Bottom"
-                Margin="0" BorderBrush="#B8FFFFFF" BorderThickness="1,1,1,0"
-                CornerRadius="19,19,0,0" Padding="9,7,9,5">
+                Margin="0" BorderBrush="#B8FFFFFF" BorderThickness="1"
+                CornerRadius="24,24,0,0" Padding="10,8,10,7">
             <Border.Background>
                 <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
                     <GradientStop Color="#8C465A7D" Offset="0"/>
@@ -42,12 +45,12 @@
                 <Border x:Name="OverlayGrip" Cursor="Hand" Padding="9,12" Background="Transparent"
                         ToolTip="Drag to move · tap to collapse to the round bubble">
                     <UniformGrid Columns="2" Rows="3">
-                        <Ellipse Width="4" Height="4" Margin="1.5" Fill="#CBD5E1"/>
-                        <Ellipse Width="4" Height="4" Margin="1.5" Fill="#CBD5E1"/>
-                        <Ellipse Width="4" Height="4" Margin="1.5" Fill="#CBD5E1"/>
-                        <Ellipse Width="4" Height="4" Margin="1.5" Fill="#CBD5E1"/>
-                        <Ellipse Width="4" Height="4" Margin="1.5" Fill="#CBD5E1"/>
-                        <Ellipse Width="4" Height="4" Margin="1.5" Fill="#CBD5E1"/>
+                        <Ellipse Width="4" Height="4" Margin="1.5" Fill="#FFFFFF"/>
+                        <Ellipse Width="4" Height="4" Margin="1.5" Fill="#FFFFFF"/>
+                        <Ellipse Width="4" Height="4" Margin="1.5" Fill="#FFFFFF"/>
+                        <Ellipse Width="4" Height="4" Margin="1.5" Fill="#FFFFFF"/>
+                        <Ellipse Width="4" Height="4" Margin="1.5" Fill="#FFFFFF"/>
+                        <Ellipse Width="4" Height="4" Margin="1.5" Fill="#FFFFFF"/>
                     </UniformGrid>
                 </Border>
 
@@ -55,37 +58,48 @@
                         ToolTip="Pointer (V) — mouse visible, no ink" Click="OvPointer_Click">
                     <Path Data="{StaticResource IconPointer}" Width="18" Height="18" Stretch="Uniform"
                           Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
-                          StrokeThickness="1.9" StrokeLineJoin="Round" StrokeStartLineCap="Round"
+                          StrokeThickness="2.5" StrokeLineJoin="Round" StrokeStartLineCap="Round"
                           StrokeEndLineCap="Round" Fill="Transparent"/>
                 </Button>
                 <Button x:Name="OvPenBtn" Style="{StaticResource ToolButton}"
                         ToolTip="Pen (P)" Click="OvPen_Click">
                     <Path Data="{StaticResource IconPen}" Width="18" Height="18" Stretch="Uniform"
                           Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
-                          StrokeThickness="1.9" StrokeLineJoin="Round" StrokeStartLineCap="Round"
+                          StrokeThickness="2.5" StrokeLineJoin="Round" StrokeStartLineCap="Round"
                           StrokeEndLineCap="Round" Fill="Transparent"/>
                 </Button>
                 <Button x:Name="OvHighlighterBtn" Style="{StaticResource ToolButton}"
                         ToolTip="Highlighter (H)" Click="OvHighlighter_Click">
                     <Path Data="{StaticResource IconHighlighter}" Width="18" Height="18" Stretch="Uniform"
                           Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
-                          StrokeThickness="1.9" StrokeLineJoin="Round" StrokeStartLineCap="Round"
+                          StrokeThickness="2.5" StrokeLineJoin="Round" StrokeStartLineCap="Round"
                           StrokeEndLineCap="Round" Fill="Transparent"/>
                 </Button>
                 <Button x:Name="OvEraserBtn" Style="{StaticResource ToolButton}"
                         ToolTip="Eraser (E) — only the touched part is erased" Click="OvEraser_Click">
                     <Path Data="{StaticResource IconEraser}" Width="18" Height="18" Stretch="Uniform"
                           Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
-                          StrokeThickness="1.9" StrokeLineJoin="Round" StrokeStartLineCap="Round"
+                          StrokeThickness="2.5" StrokeLineJoin="Round" StrokeStartLineCap="Round"
                           StrokeEndLineCap="Round" Fill="Transparent"/>
                 </Button>
                 <Button x:Name="OvLaserBtn" Style="{StaticResource ToolButton}"
                         ToolTip="Laser pointer (L) — fading, never saved" Click="OvLaser_Click">
                     <Path Data="{StaticResource IconLaser}" Width="18" Height="18" Stretch="Uniform"
                           Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
-                          StrokeThickness="1.9" StrokeLineJoin="Round" StrokeStartLineCap="Round"
+                          StrokeThickness="2.5" StrokeLineJoin="Round" StrokeStartLineCap="Round"
                           StrokeEndLineCap="Round" Fill="Transparent"/>
                 </Button>
+                <!-- Screen: SAME slot, size and glossy icon as the main
+                     toolbar's Screen button (grip + five tools, then
+                     Screen), so it stays in the same place with the
+                     same icon after clicking it; the overlay toolbar
+                     is also aligned to the clicked button's centre.
+                     Icon content is set in code from the shared
+                     MainWindow.MakeScreenIcon(). State is subtle
+                     only: a green edge/tint, never a scale or label. -->
+                <Button x:Name="OvScreenBtn" Style="{StaticResource ToolButton}"
+                        ToolTip="Screen: back to AnyInk, exactly where you were (fullscreen restored)"
+                        Click="OvScreen_Click"/>
 
                 <Border Style="{StaticResource Divider}"/>
                 <StackPanel x:Name="OvColorPanel" Orientation="Horizontal" VerticalAlignment="Center"/>
@@ -97,7 +111,7 @@
                         ToolTip="Undo (Ctrl+Z)" Click="OvUndo_Click">
                     <Path Data="{StaticResource IconUndo}" Width="17" Height="17" Stretch="Uniform"
                           Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
-                          StrokeThickness="1.9" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
+                          StrokeThickness="2.5" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
                           StrokeLineJoin="Round" Fill="Transparent"/>
                 </Button>
                 <Button x:Name="OvClearBtn" Style="{StaticResource ToolButton}" Content="Clear"
@@ -107,7 +121,7 @@
                         ToolTip="Save screenshot with ink to Pictures\AnyInk" Click="OvShot_Click">
                     <Path Data="{StaticResource IconExport}" Width="17" Height="17" Stretch="Uniform"
                           Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
-                          StrokeThickness="1.9" StrokeLineJoin="Round" StrokeStartLineCap="Round"
+                          StrokeThickness="2.5" StrokeLineJoin="Round" StrokeStartLineCap="Round"
                           StrokeEndLineCap="Round" Fill="Transparent"/>
                 </Button>
                 <Button x:Name="OvSlideBtn" Style="{StaticResource ToolButton}" Content="＋ Slide"
@@ -117,18 +131,6 @@
 
                 <Border Style="{StaticResource Divider}"/>
 
-                <Button x:Name="OvScreenBtn" Style="{StaticResource ToolButton}" Width="74"
-                        ToolTip="Screen: back to AnyInk, exactly where you were (fullscreen restored)"
-                        Click="OvScreen_Click">
-                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                        <Path Data="{StaticResource IconScreen}" Width="16" Height="16" Stretch="Uniform"
-                              Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
-                              StrokeThickness="1.9" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"
-                              Fill="Transparent" VerticalAlignment="Center"/>
-                        <TextBlock Text="Screen" FontSize="12" FontWeight="Bold"
-                                   Margin="5,0,0,0" VerticalAlignment="Center"/>
-                    </StackPanel>
-                </Button>
                 <Button x:Name="OvBubbleBtn" Style="{StaticResource ToolButton}" Content="●"
                         FontSize="15" Foreground="{StaticResource AccentSoftBrush}"
                         ToolTip="Collapse to round bubble — ink stays, use any app behind (Esc)"

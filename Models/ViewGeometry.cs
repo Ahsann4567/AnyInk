@@ -147,3 +147,119 @@ public static class ViewGeometry
         return pages;
     }
 }
+
+/// <summary>
+/// Toolbar zoom +/- steps (pure, headless-testable). One click moves
+/// the zoom label by exactly ONE percent point (100% -> 101%), never
+/// the old x1.25 jump. Press-and-hold: after a short delay the zoom
+/// repeats continuously and accelerates — the repeat interval shrinks
+/// and the per-tick relative step grows (both capped) — so a hold
+/// sweeps fast without the first moment lurching. Direction is +1
+/// (in) / -1 (out); percents are the label percent (100 = true size).
+/// </summary>
+public static class ZoomStepLogic
+{
+    /// <summary>Hold time before continuous repeat starts: a normal
+    /// click (press+release inside this) is exactly one 1% step.</summary>
+    public const double HoldDelayMs = 350;
+
+    /// <summary>Label percent one click lands on: the displayed
+    /// (rounded) percent plus/minus one point.</summary>
+    public static double ClickTargetPercent(double currentPercent, int direction)
+    {
+        double shown = Math.Round(currentPercent,
+                                  MidpointRounding.AwayFromZero);
+        return Math.Max(1, shown + Math.Sign(direction));
+    }
+
+    /// <summary>Zoom factor for one click: exactly one percent point
+    /// on the label from wherever the view currently sits.</summary>
+    public static double ClickFactor(double currentPercent, int direction)
+    {
+        if (currentPercent <= 0) return 1;
+        return ClickTargetPercent(currentPercent, direction) / currentPercent;
+    }
+
+    /// <summary>Interval before repeat tick <paramref name="repeatIndex"/>
+    /// (0-based): starts gentle, accelerates to a fast floor.</summary>
+    public static double HoldIntervalMs(int repeatIndex)
+    {
+        int r = Math.Max(0, repeatIndex);
+        return Math.Max(16, 90 * Math.Pow(0.84, r));
+    }
+
+    /// <summary>Relative step of repeat tick <paramref name="repeatIndex"/>:
+    /// 1.2% growing to a 5% cap, so holding sweeps exponentially like
+    /// a pinch instead of crawling one point at a time at high zoom.</summary>
+    public static double HoldRelativeStep(int repeatIndex)
+    {
+        int r = Math.Max(0, repeatIndex);
+        return Math.Min(0.05, 0.012 * Math.Pow(1.16, r));
+    }
+
+    /// <summary>Zoom factor for one hold-repeat tick.</summary>
+    public static double HoldFactor(int direction, int repeatIndex) =>
+        1 + Math.Sign(direction) * HoldRelativeStep(repeatIndex);
+}
+
+/// <summary>
+/// Which zoom-button Clicks to swallow after a press already
+/// stepped (pure, headless-testable). Suppression is PER DIRECTION:
+/// the old single shared flag meant a second finger pressing the
+/// OPPOSITE button while the first was held consumed the first
+/// press's suppression with its own Click, so the first button's
+/// Click then stepped a second time (or the opposite stepped,
+/// depending on release order). Now each direction carries its own
+/// pending suppression: a stepped press suppresses its own Click,
+/// an ignored opposite press (second finger while a hold is
+/// active) suppresses its Click too — it must do nothing — and
+/// neither can consume the other's. A Click with no press behind
+/// it (keyboard) is never suppressed. The generation guards the
+/// deferred clear after release: clearing an old press must not
+/// erase a newer press's suppression in the same direction.
+/// </summary>
+public sealed class ZoomClickSuppression
+{
+    private bool _pendingIn;
+    private bool _pendingOut;
+    private int _generationIn;
+    private int _generationOut;
+
+    /// <summary>Record a press in <paramref name="direction"/>
+    /// (+1 in / -1 out), stepped or ignored: its Click is
+    /// suppressed either way. Returns the press generation for
+    /// the deferred clear.</summary>
+    public int Press(int direction)
+    {
+        if (direction > 0) { _pendingIn = true; return ++_generationIn; }
+        _pendingOut = true; return ++_generationOut;
+    }
+
+    /// <summary>True when this direction's Click is the tail of a
+    /// recorded press and must be swallowed (consumed once).</summary>
+    public bool ConsumeClick(int direction)
+    {
+        if (direction > 0)
+        {
+            bool pending = _pendingIn;
+            _pendingIn = false;
+            return pending;
+        }
+        bool pendingOut = _pendingOut;
+        _pendingOut = false;
+        return pendingOut;
+    }
+
+    /// <summary>Deferred clear after release (the Click, if any,
+    /// has already fired synchronously): drop the suppression so
+    /// a later keyboard Click steps — unless a newer press in the
+    /// same direction has superseded this generation.</summary>
+    public void Clear(int direction, int generation)
+    {
+        if (direction > 0)
+        {
+            if (generation == _generationIn) _pendingIn = false;
+        }
+        else if (generation == _generationOut) _pendingOut = false;
+    }
+}

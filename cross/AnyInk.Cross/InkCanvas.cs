@@ -420,27 +420,43 @@ public sealed class InkCanvas : Control
     {
         if (stroke.Points.Count == 0) return;
         var color = Parse(stroke.Color);
-        color = new Color((byte)(255 * stroke.EffectiveOpacity),
-                          color.R, color.G, color.B);
-        var brush = new SolidColorBrush(color);
-        double w = Math.Max(1, stroke.Width * scale);
-        var pen = new Pen(brush, w, lineCap: PenLineCap.Round,
-                          lineJoin: PenLineJoin.Round);
+        // Pen ink 100% opaque in its one fill colour; only the
+        // highlighter keeps translucency (same rule as Windows).
+        byte alpha = stroke.IsHighlighterInk
+            ? (byte)(255 * stroke.EffectiveOpacity) : (byte)255;
+        var brush = new SolidColorBrush(
+            new Color(alpha, color.R, color.G, color.B));
         if (stroke.Points.Count == 1)
         {
+            double r = Math.Max(0.5, stroke.Width / 2) * scale;
             var p = ToView(stroke.Points[0].X, stroke.Points[0].Y);
-            ctx.DrawEllipse(brush, null, p, w / 2, w / 2);
+            ctx.DrawEllipse(brush, null, p, r, r);
             return;
         }
+        // ONE filled ribbon, fill colour only — NO Pen/outline
+        // around it (a stroked centreline read as a fringed edge
+        // and ignored pressure width). Same RibbonOutline +
+        // midpoint-quadratic smoothing as Windows committed ink,
+        // so the line is smooth and a single colour at any zoom.
+        var outline = InkGeometry.RibbonOutline(
+            stroke.Points, stroke.Width, stroke.Profile,
+            stroke.PressureSensitive);
+        if (outline.Count < 3) return;
         var geo = new StreamGeometry();
         using (var g = geo.Open())
         {
-            g.BeginFigure(ToView(stroke.Points[0].X, stroke.Points[0].Y), false);
-            foreach (var pt in stroke.Points.Skip(1))
-                g.LineTo(ToView(pt.X, pt.Y));
-            g.EndFigure(false);
+            g.SetFillRule(FillRule.NonZero);
+            int n = outline.Count;
+            Point P(int i) => ToView(outline[i].X, outline[i].Y);
+            Point Mid(int i, int j) => ToView(
+                (outline[i].X + outline[j].X) / 2,
+                (outline[i].Y + outline[j].Y) / 2);
+            g.BeginFigure(Mid(n - 1, 0), true);
+            for (int i = 0; i < n; i++)
+                g.QuadraticBezierTo(P(i), Mid(i, (i + 1) % n));
+            g.EndFigure(true);
         }
-        ctx.DrawGeometry(null, pen, geo);
+        ctx.DrawGeometry(brush, null, geo);
     }
 
     public static Color Parse(string hex)

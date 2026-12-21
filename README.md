@@ -1,8 +1,6 @@
 <div align="center">
 
-<img src="Assets/icon.png" width="96" alt="AnyInk icon"/>
-
-# AnyInk
+<img src="Assets/logo.png" width="420" alt="AnyInk"/>
 
 **Your page. Your zoom. Your ink.**
 

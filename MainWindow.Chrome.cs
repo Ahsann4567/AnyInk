@@ -19,14 +19,18 @@ public partial class MainWindow
     private Point? _pillPos; // remembered during the session
 
     /// <summary>The full toolbar's one and only home: fixed
-    /// bottom-centre, always (teacher's instruction). It never moves
-    /// up/down or sideways — only the collapsed bubble is draggable.</summary>
+    /// bottom-centre, flush with the bottom edge, always
+    /// (teacher's instruction — no gap underneath, never moves
+    /// until the bubble/collapse is tapped). Only the bubble drags.</summary>
     internal void AnchorToolbar()
     {
         if (Toolbar == null) return;
         Toolbar.HorizontalAlignment = HorizontalAlignment.Center;
         Toolbar.VerticalAlignment = VerticalAlignment.Bottom;
-        Toolbar.Margin = new Thickness(0); // flush with the bottom edge
+        Toolbar.Margin = new Thickness(0);
+        // Bottom padding 0 = glass flush with the edge; the 44px
+        // top/side padding is transparent shadow/label room only.
+        Toolbar.Padding = new Thickness(44, 44, 44, 0);
     }
 
     private bool _pillDragging;
@@ -75,6 +79,7 @@ public partial class MainWindow
     private void InitChrome()
     {
         InitToolbarCache();
+        InitDock();
         _clockEnabled = ClockStore.Load();
         UpdateClockUi();
         _clockTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
@@ -127,8 +132,7 @@ public partial class MainWindow
 
         ToolbarPill.Visibility = Visibility.Visible;
         ToolbarPill.UpdateLayout();
-        double w = ToolbarPill.ActualWidth > 0 ? ToolbarPill.ActualWidth : 56;
-        double h = ToolbarPill.ActualHeight > 0 ? ToolbarPill.ActualHeight : 56;
+        var (w, h) = PillSizeDip();
         var (x, y) = _pillPos is { } remembered
             ? ChromeLogic.ClampPosition(remembered.X, remembered.Y, w, h,
                                         Stage?.ActualWidth ?? 0, Stage?.ActualHeight ?? 0)
@@ -144,6 +148,22 @@ public partial class MainWindow
         ToolbarPill.Visibility = Visibility.Collapsed;
         AnchorToolbar(); // always back to exact bottom-centre
         Toolbar.Visibility = Visibility.Visible;
+    }
+
+    /// <summary>Collapsed pill on-screen size (DIP): design size
+    /// times the responsive scale. ActualWidth alone ignores the
+    /// LayoutTransform relationship and let the pill clamp/drift
+    /// differently at every scale.</summary>
+    private (double W, double H) PillSizeDip()
+    {
+        // DesiredSize includes LayoutTransform + Margin; subtract
+        // the margin for the true on-screen size at any scale.
+        if (ToolbarPill == null) return (56, 56);
+        double w = ToolbarPill.DesiredSize.Width -
+                   ToolbarPill.Margin.Left - ToolbarPill.Margin.Right;
+        double h = ToolbarPill.DesiredSize.Height -
+                   ToolbarPill.Margin.Top - ToolbarPill.Margin.Bottom;
+        return (w > 0 ? w : 56, h > 0 ? h : 56);
     }
 
     private void PlacePill(double x, double y)
@@ -174,10 +194,10 @@ public partial class MainWindow
         double dy = pos.Y - _pillDragStart.Y;
         if (!ChromeLogic.IsTap(dx, dy)) _pillMoved = true;
         if (!_pillMoved) return;
+        var (pw, ph) = PillSizeDip();
         var (x, y) = ChromeLogic.ClampPosition(
             _pillStartPos.X + dx, _pillStartPos.Y + dy,
-            ToolbarPill.ActualWidth, ToolbarPill.ActualHeight,
-            Stage.ActualWidth, Stage.ActualHeight);
+            pw, ph, Stage.ActualWidth, Stage.ActualHeight);
         PlacePill(x, y);
     }
 
@@ -202,10 +222,10 @@ public partial class MainWindow
         if (_toolbarCollapsed && ToolbarPill != null &&
             ToolbarPill.Visibility == Visibility.Visible)
         {
+            var (pw, ph) = PillSizeDip();
             var (x, y) = ChromeLogic.ClampPosition(
                 ToolbarPill.Margin.Left, ToolbarPill.Margin.Top,
-                ToolbarPill.ActualWidth, ToolbarPill.ActualHeight,
-                Stage.ActualWidth, Stage.ActualHeight);
+                pw, ph, Stage.ActualWidth, Stage.ActualHeight);
             PlacePill(x, y);
         }
         UpdateClockColour();
@@ -450,9 +470,16 @@ public partial class MainWindow
         _cursorTimer.Tick += (_, _) =>
         {
             UpdateCursorVisibility();
-            // Idle poll only matters for fullscreen auto-hide.
-            if (!_fullscreen) _cursorTimer?.Stop();
+            // Poll for fullscreen idle-hide and wheel-slide restore.
+            if (!_fullscreen && Canvas?.IsSliding != true)
+                _cursorTimer?.Stop();
         };
+        if (Canvas != null)
+            Canvas.SlidingChanged += (_, _) =>
+            {
+                UpdateCursorVisibility();
+                if (Canvas.IsSliding) _cursorTimer?.Start();
+            };
         UpdateCursorVisibility();
     }
 
@@ -461,11 +488,15 @@ public partial class MainWindow
         if (Canvas == null) return;
         bool writing = Canvas.IsInkActive;
         double idleMs = (DateTime.UtcNow - _lastMouseMoveAt).TotalMilliseconds;
-        if (ChromeLogic.ShouldHideCursor(_fullscreen, writing, idleMs))
+        if (ChromeLogic.ShouldHideCursor(_fullscreen, writing, idleMs,
+                Canvas.IsSliding))
         {
             Canvas.Cursor = Cursors.None;
+            // Sliding: no hand anywhere, even crossing toolbar.
+            Mouse.OverrideCursor = Canvas.IsSliding ? Cursors.None : null;
             return;
         }
+        Mouse.OverrideCursor = null;
         Canvas.Cursor = Canvas.EyedropperArmed ? Cursors.Cross
             : _tool == ToolKind.Pointer ? Cursors.Hand
             : _tool is ToolKind.Lasso or ToolKind.Stamp ? Cursors.Cross

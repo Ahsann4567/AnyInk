@@ -53,7 +53,7 @@
              panel, Screen is in the bottom toolbar, file name is on
              its tab, version/About (always the word) in File menu.
              Fullscreen stays clean: this bar hides entirely. -->
-        <Border x:Name="TopBar" Grid.Row="0" Background="#111C30"
+        <Border x:Name="TopBar" Grid.Row="0" Background="#1A2A47"
                 BorderBrush="{StaticResource BorderBrush2}" BorderThickness="0,0,0,1"
                 Padding="12,8">
             <Grid x:Name="TopBarContent">
@@ -182,7 +182,7 @@
                         ToolTip="Clock on/off — shows the time top-right, also in fullscreen"
                         Click="Clock_Click">
                     <StackPanel Orientation="Horizontal">
-                        <Path Data="{StaticResource IconClock}" Width="15" Height="15" Stretch="Uniform"
+                        <Path Data="{StaticResource IconClock}" Width="19" Height="19" Stretch="Uniform"
                               Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
                               StrokeThickness="1.9" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
                               Fill="Transparent"/>
@@ -191,7 +191,7 @@
                 </Button>
                 <Button Grid.Column="7" Style="{StaticResource ToolButton}" Margin="8,0,0,0"
                         ToolTip="Fullscreen (F11)" Click="Fullscreen_Click">
-                    <Path Data="{StaticResource IconFullscreen}" Width="17" Height="17" Stretch="Uniform"
+                    <Path Data="{StaticResource IconFullscreen}" Width="20" Height="20" Stretch="Uniform"
                           Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
                           StrokeThickness="2" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Fill="Transparent"/>
                 </Button>
@@ -202,20 +202,32 @@
              the active tab). Library open adds/activates a tab; each
              tab keeps its own page, zoom, ink and autosave. -->
         <Border x:Name="TabBar" Grid.Row="1" Visibility="Collapsed"
-                Background="#0D1626"
+                Background="#14233D"
                 BorderBrush="{StaticResource BorderBrush2}"
                 BorderThickness="0,0,0,1" Padding="10,5">
             <DockPanel x:Name="TabBarContent">
-                <Button x:Name="TabPlusBtn" DockPanel.Dock="Right"
-                        Style="{StaticResource LabelButton}" Content="＋ Open"
-                        Margin="8,0,0,0" Padding="12,6" FontSize="12.5"
-                        ToolTip="Open another document in a new tab (Ctrl+O). Ctrl+Tab switches tabs."
-                        Click="TabPlus_Click"/>
-                <ScrollViewer HorizontalScrollBarVisibility="Auto"
+                <!-- Scrollbar Hidden (not Auto): an Auto bar appearing
+                     when tabs overflow grew the tab bar's height and
+                     shifted the stage. Hidden keeps the height
+                     stable; the strip still pans and + Open is
+                     brought into view on add/activate. -->
+                <ScrollViewer HorizontalScrollBarVisibility="Hidden"
                               VerticalScrollBarVisibility="Disabled"
                               PanningMode="HorizontalOnly">
-                    <StackPanel x:Name="TabStrip" Orientation="Horizontal"
-                                VerticalAlignment="Center"/>
+                    <!-- + Open sits immediately after the last tab's
+                         close (✕) button and moves forward as tabs
+                         are added (teacher's instruction). -->
+                    <StackPanel Orientation="Horizontal"
+                                VerticalAlignment="Center">
+                        <StackPanel x:Name="TabStrip" Orientation="Horizontal"
+                                    VerticalAlignment="Center"/>
+                        <Button x:Name="TabPlusBtn"
+                                Style="{StaticResource LabelButton}" Content="＋ Open"
+                                Margin="0" Padding="12,6" FontSize="12.5"
+                                VerticalAlignment="Center"
+                                ToolTip="Open another document in a new tab (Ctrl+O). Ctrl+Tab switches tabs."
+                                Click="TabPlus_Click"/>
+                    </StackPanel>
                 </ScrollViewer>
             </DockPanel>
         </Border>
@@ -236,11 +248,9 @@
                     Background="{StaticResource PanelBrush}" BorderBrush="{StaticResource BorderBrush2}"
                     BorderThickness="1" CornerRadius="20" Padding="44,36">
                 <StackPanel HorizontalAlignment="Center">
-                    <Image Source="Assets/icon.png" Width="84" Height="84"
+                    <Image Source="Assets/logo.png" Width="300"
                            HorizontalAlignment="Center"
                            RenderOptions.BitmapScalingMode="HighQuality"/>
-                    <TextBlock Text="AnyInk" Foreground="{StaticResource TextBrush}" FontSize="28"
-                               FontWeight="Bold" HorizontalAlignment="Center" Margin="0,16,0,0"/>
                     <TextBlock Text="Your page. Your zoom. Your ink."
                                Foreground="{StaticResource AccentSoftBrush}" FontSize="14"
                                HorizontalAlignment="Center" Margin="0,6,0,0"/>
@@ -724,6 +734,54 @@
                                     Margin="0,8,0,0">
                                 <UniformGrid x:Name="ShapePanel" Columns="5"/>
                             </Border>
+                            <Border x:Name="TablePanel" Visibility="Collapsed"
+                                    Background="#0A101F" BorderBrush="{StaticResource BorderBrush2}"
+                                    BorderThickness="1" CornerRadius="12" Padding="10"
+                                    Margin="0,8,0,0">
+                                <StackPanel>
+                                    <TextBlock Text="Table" Foreground="{StaticResource TextBrush}"
+                                               FontSize="14" FontWeight="Bold"/>
+                                    <Grid Margin="0,8,0,0">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/>
+                                            <ColumnDefinition Width="52"/><ColumnDefinition Width="Auto"/>
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock Text="Rows" Foreground="{StaticResource TextBrush}"
+                                                   FontSize="14" VerticalAlignment="Center"/>
+                                        <Button x:Name="TableRowsMinus" Grid.Column="1" Content="−"
+                                                Style="{StaticResource LabelButton}" Width="52" MinHeight="52" FontSize="20"/>
+                                        <TextBlock x:Name="TableRowsValue" Grid.Column="2" Text="3"
+                                                   Foreground="{StaticResource TextBrush}" FontSize="18"
+                                                   FontWeight="Bold" HorizontalAlignment="Center"
+                                                   VerticalAlignment="Center"/>
+                                        <Button x:Name="TableRowsPlus" Grid.Column="3" Content="+"
+                                                Style="{StaticResource LabelButton}" Width="52" MinHeight="52" FontSize="20"/>
+                                    </Grid>
+                                    <Grid Margin="0,6,0,0">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/>
+                                            <ColumnDefinition Width="52"/><ColumnDefinition Width="Auto"/>
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock Text="Columns" Foreground="{StaticResource TextBrush}"
+                                                   FontSize="14" VerticalAlignment="Center"/>
+                                        <Button x:Name="TableColsMinus" Grid.Column="1" Content="−"
+                                                Style="{StaticResource LabelButton}" Width="52" MinHeight="52" FontSize="20"/>
+                                        <TextBlock x:Name="TableColsValue" Grid.Column="2" Text="3"
+                                                   Foreground="{StaticResource TextBrush}" FontSize="18"
+                                                   FontWeight="Bold" HorizontalAlignment="Center"
+                                                   VerticalAlignment="Center"/>
+                                        <Button x:Name="TableColsPlus" Grid.Column="3" Content="+"
+                                                Style="{StaticResource LabelButton}" Width="52" MinHeight="52" FontSize="20"/>
+                                    </Grid>
+                                    <Button x:Name="TableCreateBtn" Content="Create table"
+                                            Style="{StaticResource LabelButton}" MinHeight="52"
+                                            Margin="0,10,0,0" FontSize="15" FontWeight="Bold"
+                                            ToolTip="Create the table on the page, then drag it with Pointer"/>
+                                    <TextBlock Text="Or drag on the page to size it. Pointer drag moves it."
+                                               Foreground="{StaticResource MutedBrush}" FontSize="11.5"
+                                               Margin="2,7,0,0" TextWrapping="Wrap"/>
+                                </StackPanel>
+                            </Border>
                             <Button x:Name="IntelligentToggleBtn" Style="{StaticResource LabelButton}"
                                     MinHeight="46" Margin="0,8,0,0" FontSize="13"
                                     Click="IntelligentToggle_Click"
@@ -1011,7 +1069,7 @@
                             <TextBlock Text="COLOUR WHEEL" Foreground="{StaticResource MutedBrush}"
                                        FontSize="11" FontWeight="Bold"/>
                             <Grid Margin="0,7,0,2">
-                                <Path Data="{StaticResource IconSun}" Width="17" Height="17" Stretch="Uniform" Stroke="{StaticResource MutedBrush}" StrokeThickness="1.8" StrokeStartLineCap="Round" StrokeEndLineCap="Round" ToolTip="Brightness"/>
+                                <Path Data="{StaticResource IconSun}" Width="17" Height="17" Stretch="Uniform" Stroke="{StaticResource TextBrush}" StrokeThickness="2.2" StrokeStartLineCap="Round" StrokeEndLineCap="Round" ToolTip="Brightness"/>
                             </Grid>
                             <Slider x:Name="BrightnessSlider" Minimum="0.02" Maximum="1" Value="1"
                                     ToolTip="Colour brightness"/>
@@ -1117,7 +1175,7 @@
                             <TextBlock Text="COLOUR WHEEL" Foreground="{StaticResource MutedBrush}"
                                        FontSize="11" FontWeight="Bold"/>
                             <Grid Margin="0,7,0,2">
-                                <Path Data="{StaticResource IconSun}" Width="17" Height="17" Stretch="Uniform" Stroke="{StaticResource MutedBrush}" StrokeThickness="1.8" StrokeStartLineCap="Round" StrokeEndLineCap="Round" ToolTip="Brightness"/>
+                                <Path Data="{StaticResource IconSun}" Width="17" Height="17" Stretch="Uniform" Stroke="{StaticResource TextBrush}" StrokeThickness="2.2" StrokeStartLineCap="Round" StrokeEndLineCap="Round" ToolTip="Brightness"/>
                             </Grid>
                             <Slider x:Name="HlBrightnessSlider" Minimum="0.02" Maximum="1" Value="1"
                                     ToolTip="Colour brightness"/>
@@ -1240,11 +1298,9 @@
                     <DropShadowEffect BlurRadius="30" ShadowDepth="7" Opacity="0.55" Color="Black"/>
                 </Border.Effect>
                 <StackPanel HorizontalAlignment="Center">
-                    <Image Source="Assets/icon.png" Width="60" Height="60"
+                    <Image Source="Assets/logo.png" Width="240"
                            HorizontalAlignment="Center"
                            RenderOptions.BitmapScalingMode="HighQuality"/>
-                    <TextBlock Text="AnyInk" Foreground="{StaticResource TextBrush}" FontSize="24"
-                               FontWeight="Bold" HorizontalAlignment="Center" Margin="0,10,0,0"/>
                     <TextBlock Text="Your page. Your zoom. Your ink."
                                Foreground="{StaticResource AccentSoftBrush}" FontSize="13"
                                HorizontalAlignment="Center" Margin="0,4,0,0"/>
@@ -1317,7 +1373,7 @@
                                          HorizontalAlignment="Center" Margin="0,10,0,0"
                                          ToolTip="Tap a colour segment — dark outside, light inside, white centre"/>
                     <Grid Margin="0,8,0,2">
-                        <Path Data="{StaticResource IconSun}" Width="17" Height="17" Stretch="Uniform" Stroke="{StaticResource MutedBrush}" StrokeThickness="1.8" StrokeStartLineCap="Round" StrokeEndLineCap="Round" ToolTip="Brightness"/>
+                        <Path Data="{StaticResource IconSun}" Width="17" Height="17" Stretch="Uniform" Stroke="{StaticResource TextBrush}" StrokeThickness="2.2" StrokeStartLineCap="Round" StrokeEndLineCap="Round" ToolTip="Brightness"/>
                     </Grid>
                     <Slider x:Name="PageBrightnessSlider" Minimum="0.02" Maximum="1" Value="1"
                             ToolTip="Page colour brightness"/>
@@ -1407,8 +1463,8 @@
             <Border x:Name="Toolbar" HorizontalAlignment="Center" VerticalAlignment="Bottom"
                     Margin="0" Padding="44,44,44,0">
             <Border x:Name="ToolbarGlass"
-                    BorderBrush="#B8FFFFFF" BorderThickness="1,1,1,0"
-                    CornerRadius="19,19,0,0" Padding="9,7,9,5">
+                    BorderBrush="#B8FFFFFF" BorderThickness="1"
+                    CornerRadius="24,24,0,0" Padding="10,8,10,7">
                 <Border.Background>
                     <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
                         <GradientStop Color="#8C465A7D" Offset="0"/>
@@ -1419,6 +1475,19 @@
                 <Border.Effect>
                     <DropShadowEffect BlurRadius="30" ShadowDepth="7" Opacity="0.62" Color="Black"/>
                 </Border.Effect>
+                <Grid>
+                <!-- Inner glass highlight + soft top reflection (no blur:
+                     gradients only, cached with the dock). -->
+                <Border CornerRadius="18" Height="20" VerticalAlignment="Top"
+                        Margin="-4,-4,-4,0" IsHitTestVisible="False">
+                    <Border.Background>
+                        <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+                            <GradientStop Color="#66FFFFFF" Offset="0"/>
+                            <GradientStop Color="#14FFFFFF" Offset="0.55"/>
+                            <GradientStop Color="#00FFFFFF" Offset="1"/>
+                        </LinearGradientBrush>
+                    </Border.Background>
+                </Border>
                 <StackPanel x:Name="ToolbarContent" Orientation="Horizontal" VerticalAlignment="Center">
                     <Border x:Name="Grip" Cursor="Hand" Padding="9,12" Background="Transparent"
                             ToolTip="Tap the dots to hide the toolbar into a bubble (Ctrl+H)"
@@ -1522,13 +1591,13 @@
                                        Margin="4,0,0,0" VerticalAlignment="Center"/>
                         </StackPanel>
                     </Button>
-                    <Button Style="{StaticResource ToolButton}" Content="−" FontSize="17" FontWeight="Bold" Foreground="#67E8F9"
-                            ToolTip="Zoom out" Click="ZoomOut_Click"/>
+                    <Button x:Name="ZoomOutBtn" Style="{StaticResource ToolButton}" Content="−" FontSize="17" FontWeight="Bold" Foreground="#67E8F9"
+                            ToolTip="Zoom out 1% — press and hold for fast zoom" Click="ZoomOut_Click"/>
                     <TextBlock x:Name="ZoomLabel" Text="100%" Foreground="{StaticResource AccentSoftBrush}"
                                FontWeight="Bold" FontSize="12.5" Width="46" TextAlignment="Center"
                                VerticalAlignment="Center"/>
-                    <Button Style="{StaticResource ToolButton}" Content="+" FontSize="16" FontWeight="Bold" Foreground="#67E8F9"
-                            ToolTip="Zoom in" Click="ZoomIn_Click"/>
+                    <Button x:Name="ZoomInBtn" Style="{StaticResource ToolButton}" Content="+" FontSize="16" FontWeight="Bold" Foreground="#67E8F9"
+                            ToolTip="Zoom in 1% — press and hold for fast zoom" Click="ZoomIn_Click"/>
                     <!-- Fullscreen tab switch (⏪/⏩): beside zoom, only in
                          fullscreen; wraps around, never exits fullscreen. -->
                     <Button x:Name="PrevTabBtn" Style="{StaticResource ToolButton}" Foreground="#A5B4FC"
@@ -1552,7 +1621,7 @@
 
                     <Border Style="{StaticResource Divider}"/>
 
-                    <Button Style="{StaticResource ToolButton}" Foreground="#93C5FD" ToolTip="Previous page (PageUp)" Click="PrevPage_Click">
+                    <Button x:Name="PrevPageBtn" Style="{StaticResource ToolButton}" Foreground="#93C5FD" ToolTip="Previous page (PageUp)" Click="PrevPage_Click">
                         <Path Data="{StaticResource IconPrev}" Width="17" Height="17" Stretch="Uniform"
                               Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
                               StrokeThickness="2.4" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
@@ -1561,7 +1630,7 @@
                     <Button x:Name="CountBtn" Style="{StaticResource ToolButton}" Width="62" Foreground="#E0E7FF"
                             Content="– / –" FontWeight="Bold" FontSize="12.5"
                             ToolTip="Slide list on/off" Click="Count_Click"/>
-                    <Button Style="{StaticResource ToolButton}" Foreground="#93C5FD" ToolTip="Next page (PageDown)" Click="NextPage_Click">
+                    <Button x:Name="NextPageBtn" Style="{StaticResource ToolButton}" Foreground="#93C5FD" ToolTip="Next page (PageDown)" Click="NextPage_Click">
                         <Path Data="{StaticResource IconNext}" Width="17" Height="17" Stretch="Uniform"
                               Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
                               StrokeThickness="2.4" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
@@ -1591,6 +1660,31 @@
                               Fill="Transparent"/>
                     </Button>
                 </StackPanel>
+                <!-- Premium dock overlay: hover glow, active dot and the
+                     floating tool-name pill. Hit-test invisible, drawn
+                     above the buttons, never shifts layout. -->
+                <Canvas x:Name="DockOverlay" IsHitTestVisible="False">
+                    <Ellipse x:Name="DockGlow" Width="54" Height="20"
+                             Opacity="0">
+                        <Ellipse.Fill>
+                            <RadialGradientBrush>
+                                <GradientStop Color="#99FFFFFF" Offset="0"/>
+                                <GradientStop Color="#00FFFFFF" Offset="1"/>
+                            </RadialGradientBrush>
+                        </Ellipse.Fill>
+                    </Ellipse>
+                    <Ellipse x:Name="DockActiveDot" Width="6" Height="6"
+                             Fill="White" Opacity="0.95" Visibility="Collapsed"/>
+                    <Border x:Name="DockLabel" CornerRadius="12"
+                            Padding="12,5" Opacity="0" Visibility="Collapsed"
+                            Background="#E6111826" BorderBrush="#59FFFFFF"
+                            BorderThickness="1">
+                        <TextBlock x:Name="DockLabelText" Text="Pen"
+                                   Foreground="White" FontSize="12.5"
+                                   FontWeight="SemiBold"/>
+                    </Border>
+                </Canvas>
+                </Grid>
             </Border>
             </Border>
 

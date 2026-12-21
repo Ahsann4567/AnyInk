@@ -49,6 +49,8 @@ public static class ShapeGeometry
         }
         if (s.Kind == ShapeKind.Stamp)
             return StampGeometry.Segments(s);
+        if (s.Kind == ShapeKind.Table)
+            return TableSegments(s);
         var a = s.Points[0];
         var b = s.Points[1];
         double minX = Math.Min(a.X, b.X), maxX = Math.Max(a.X, b.X);
@@ -148,6 +150,163 @@ public static class ShapeGeometry
                     segs.Add(new Seg(s.Points[i - 1].X, s.Points[i - 1].Y, s.Points[i].X, s.Points[i].Y));
                 break;
         }
+        return segs;
+    }
+
+    /// <summary>Line fractions for one table axis: the stored
+    /// custom positions when valid (right count, finite, strictly
+    /// increasing, borders pinned 0/1), else evenly spaced.</summary>
+    public static List<double> TableLineFractions(Stroke s, bool rows)
+    {
+        int count = Math.Clamp(rows ? s.TableRows : s.TableCols, 1, 50);
+        var stored = rows ? s.TableRowPositions : s.TableColPositions;
+        if (stored is { Count: > 0 } && stored.Count == count + 1 &&
+            stored.All(v => double.IsFinite(v) && v >= 0 && v <= 1) &&
+            Math.Abs(stored[0]) < 1e-9 && Math.Abs(stored[^1] - 1) < 1e-9 &&
+            stored.Zip(stored.Skip(1)).All(p => p.Second > p.First))
+            return new List<double>(stored);
+        return Enumerable.Range(0, count + 1)
+            .Select(i => (double)i / count).ToList();
+    }
+
+    /// <summary>Materialises both axes' fractions onto the stroke
+    /// (uniform when untouched) so a line drag can move one.</summary>
+    public static void EnsureTableLinePositions(Stroke s)
+    {
+        s.TableRowPositions = TableLineFractions(s, rows: true);
+        s.TableColPositions = TableLineFractions(s, rows: false);
+    }
+
+    private static (double X, double Y) TablePoint(Stroke s, double u, double v)
+    {
+        var tl = s.Points[0]; var tr = s.Points[1];
+        var br = s.Points[2]; var bl = s.Points[3];
+        // Bilinear over the four corners: exact for the
+        // parallelogram move/scale/rotate preserve.
+        double x = tl.X * (1 - u) * (1 - v) + tr.X * u * (1 - v) +
+                   br.X * u * v + bl.X * (1 - u) * v;
+        double y = tl.Y * (1 - u) * (1 - v) + tr.Y * u * (1 - v) +
+                   br.Y * u * v + bl.Y * (1 - u) * v;
+        return (x, y);
+    }
+
+    /// <summary>One table line's segment (row line = horizontal
+    /// across, index 0..rows; column line = vertical, 0..cols).</summary>
+    public static Seg TableLineSegment(Stroke s, bool isRow, int index)
+    {
+        var fractions = TableLineFractions(s, isRow);
+        double t = fractions[Math.Clamp(index, 0, fractions.Count - 1)];
+        var a = isRow ? TablePoint(s, 0, t) : TablePoint(s, t, 0);
+        var b = isRow ? TablePoint(s, 1, t) : TablePoint(s, t, 1);
+        return new Seg(a.X, a.Y, b.X, b.Y);
+    }
+
+    /// <summary>Nearest table line within tolerance, or null.
+    /// Interior click (cell) hits nothing: only a line itself
+    /// selects, whole-table selection is lasso/rectangle's job.</summary>
+    public static (bool IsRow, int Index, double Distance)? TableLineHit(
+        Stroke s, double x, double y, double tolerancePt)
+    {
+        if (s.Kind != ShapeKind.Table || s.Points.Count < 4) return null;
+        (bool, int, double)? best = null;
+        foreach (bool isRow in new[] { true, false })
+        {
+            int lines = TableLineFractions(s, isRow).Count;
+            for (int i = 0; i < lines; i++)
+            {
+                double d = DistanceToSegment(x, y,
+                    TableLineSegment(s, isRow, i));
+                if (d <= tolerancePt + s.Width / 2 &&
+                    (best == null || d < best.Value.Item3))
+                    best = (isRow, i, d);
+            }
+        }
+        return best;
+    }
+
+    /// <summary>Table-local (u across, v down) coordinates of a
+    /// page point, solved on the corner parallelogram axes.</summary>
+    public static (double U, double V)? TableLocal(Stroke s, double x, double y)
+    {
+        if (s.Points.Count < 4) return null;
+        var tl = s.Points[0];
+        double ax = s.Points[1].X - tl.X, ay = s.Points[1].Y - tl.Y;
+        double bx = s.Points[3].X - tl.X, by = s.Points[3].Y - tl.Y;
+        double det = ax * by - ay * bx;
+        if (Math.Abs(det) < 1e-9) return null;
+        double dx = x - tl.X, dy = y - tl.Y;
+        return ((dx * by - dy * bx) / det, (ax * dy - ay * dx) / det);
+    }
+
+    /// <summary>Moves one table line to the pointer's local
+    /// fraction. Interior lines slide between their neighbours
+    /// (minimum gap kept, order never flips) making room for
+    /// annotation; a border line moves that table edge, with the
+    /// interior lines staying where they were on the page.</summary>
+    public static void MoveTableLine(Stroke s, bool isRow, int index,
+                                     double x, double y)
+    {
+        if (s.Kind != ShapeKind.Table || s.Points.Count < 4) return;
+        if (TableLocal(s, x, y) is not { } local) return;
+        EnsureTableLinePositions(s);
+        var fractions = isRow ? s.TableRowPositions : s.TableColPositions;
+        if (index < 0 || index >= fractions.Count) return;
+        double target = isRow ? local.V : local.U;
+        const double minGap = 0.015;
+        if (index > 0 && index < fractions.Count - 1)
+        {
+            fractions[index] = Math.Clamp(target,
+                fractions[index - 1] + minGap,
+                fractions[index + 1] - minGap);
+            return;
+        }
+        // Border: shift the two edge corners along the axis by the
+        // pointer's fraction delta, then re-derive interior
+        // fractions so those lines do not move on the page.
+        double delta = target - fractions[index];
+        // Keep the box from collapsing/inverting.
+        double neighbour = index == 0 ? fractions[1] : fractions[^2];
+        delta = index == 0
+            ? Math.Min(delta, neighbour - minGap)
+            : Math.Max(delta, neighbour + minGap - 1);
+        if (Math.Abs(delta) < 1e-12) return;
+        var tl = s.Points[0]; var tr = s.Points[1];
+        var br = s.Points[2]; var bl = s.Points[3];
+        double ax = isRow ? bl.X - tl.X : tr.X - tl.X;
+        double ay = isRow ? bl.Y - tl.Y : tr.Y - tl.Y;
+        var edge = (isRow, index) switch
+        {
+            (true, 0) => new[] { tl, tr },
+            (true, _) => new[] { bl, br },
+            (false, 0) => new[] { tl, bl },
+            _ => new[] { tr, br },
+        };
+        // Absolute interior positions before the edge moves.
+        var before = fractions.ToList();
+        foreach (var p in edge) { p.X += ax * delta; p.Y += ay * delta; }
+        double span = 1 - delta * (index == 0 ? 1 : -1);
+        for (int i = 1; i < fractions.Count - 1; i++)
+            fractions[i] = index == 0
+                ? (before[i] - delta) / span
+                : before[i] / span;
+        fractions[0] = 0;
+        fractions[^1] = 1;
+    }
+
+    /// <summary>Table grid lines between the four corners
+    /// (TL, TR, BR, BL), so move/resize/rotate transform the
+    /// whole grid exactly. Rows/Cols clamped 1..50; custom line
+    /// fractions honoured (dragged spacing).</summary>
+    public static List<Seg> TableSegments(Stroke s)
+    {
+        var segs = new List<Seg>();
+        if (s.Points.Count < 4) return segs;
+        var rowFractions = TableLineFractions(s, rows: true);
+        var colFractions = TableLineFractions(s, rows: false);
+        for (int r = 0; r < rowFractions.Count; r++)
+            segs.Add(TableLineSegment(s, true, r));
+        for (int c = 0; c < colFractions.Count; c++)
+            segs.Add(TableLineSegment(s, false, c));
         return segs;
     }
 
@@ -252,6 +411,9 @@ public static class ShapeGeometry
                 or ShapeKind.Ellipse or ShapeKind.Circle
                 or ShapeKind.Triangle or ShapeKind.RightTriangle
                 or ShapeKind.Stamp)
+            // Table deliberately excluded: a cell-interior click
+            // selects nothing (line click = that line only;
+            // whole table = lasso/rectangle selection).
         {
             var b = Bounds(s);
             return x >= b.MinX && x <= b.MaxX && y >= b.MinY && y <= b.MaxY;
