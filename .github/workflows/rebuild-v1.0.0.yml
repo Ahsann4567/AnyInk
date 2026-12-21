@@ -1,0 +1,89 @@
+name: Rebuild v1.0.0 assets (temporary)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    name: Windows (AnyInk.exe + AhsAnnotate.exe + AnyInk-Setup.exe)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "8.0.x"
+      - name: Publish self-contained single-file AnyInk.exe
+        shell: pwsh
+        run: |
+          $version = "1.0.0"
+          dotnet publish AnyInk.csproj -c Release -r win-x64 --self-contained true `
+            -p:PublishSingleFile=true `
+            -p:IncludeNativeLibrariesForSelfExtract=true `
+            -p:EnableCompressionInSingleFile=true `
+            -p:Version=$version `
+            -p:AssemblyVersion=$version.0 `
+            -p:FileVersion=$version.0 `
+            -p:InformationalVersion=$version `
+            -o publish/win-x64
+          if (-not (Test-Path publish/win-x64/AnyInk.exe)) { throw "publish did not produce AnyInk.exe" }
+          Get-ChildItem publish/win-x64 | Format-Table Name, Length
+      - name: Smoke-check published exe starts
+        shell: pwsh
+        run: |
+          $p = Start-Process -FilePath "publish/win-x64/AnyInk.exe" -PassThru
+          Start-Sleep -Seconds 8
+          if ($p.HasExited) { throw "AnyInk.exe exited immediately with code $($p.ExitCode)" }
+          Write-Host "AnyInk.exe is running (pid $($p.Id))"
+          Stop-Process -Id $p.Id -Force
+      - name: Install Inno Setup
+        shell: pwsh
+        run: choco install innosetup -y --no-progress
+      - name: Build AnyInk-Setup.exe with Inno Setup
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { $iscc = "$env:ProgramFiles\Inno Setup 6\ISCC.exe" }
+          if (-not (Test-Path $iscc)) { throw "ISCC.exe not found" }
+          & $iscc "/DMyAppVersion=1.0.0" installer\AnyInk.iss
+          if ($LASTEXITCODE -ne 0) { throw "ISCC failed with exit code $LASTEXITCODE" }
+          if (-not (Test-Path installer/Output/AnyInk-Setup.exe)) { throw "installer did not produce AnyInk-Setup.exe" }
+          Get-ChildItem installer/Output | Format-Table Name, Length
+      - name: Stage release assets
+        shell: pwsh
+        run: |
+          Copy-Item publish/win-x64/AnyInk.exe AnyInk.exe
+          Copy-Item publish/win-x64/AnyInk.exe AhsAnnotate.exe
+          Copy-Item installer/Output/AnyInk-Setup.exe AnyInk-Setup.exe
+          Get-ChildItem AnyInk.exe, AhsAnnotate.exe, AnyInk-Setup.exe | Format-Table Name, Length
+      - name: Upload to existing v1.0.0 release (clobber)
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release upload v1.0.0 AnyInk.exe AhsAnnotate.exe AnyInk-Setup.exe --clobber
+
+  linux:
+    name: Linux (tar.gz + AppImage)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "8.0.x"
+      - name: Publish cross-platform app (linux-x64, self-contained)
+        run: >
+          dotnet publish cross/AnyInk.Cross/AnyInk.Cross.csproj
+          -c Release -r linux-x64 --self-contained true
+          -p:Version=1.0.0 -p:InformationalVersion=1.0.0
+          -o publish/linux
+      - name: Package tarball + AppImage
+        run: |
+          chmod +x cross/packaging/package-linux.sh
+          cross/packaging/package-linux.sh publish/linux "1.0.0" dist
+          ls -lh dist/
+      - name: Upload to existing v1.0.0 release (clobber)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release upload v1.0.0 dist/AnyInk-1.0.0-linux-x64.tar.gz dist/AnyInk-1.0.0-x86_64.AppImage --clobber
