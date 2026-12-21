@@ -1,0 +1,31 @@
+name: Bump to v1.0.1 (temporary)
+on: workflow_dispatch
+permissions:
+  contents: write
+jobs:
+  bump:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - name: Bump version to 1.0.1 and remove this workflow
+        run: |
+          set -euo pipefail
+          files=$(grep -rlE '<(Version|AssemblyVersion|FileVersion|ApplicationDisplayVersion)>1\.0\.0' --include='*.csproj' .)
+          echo "$files"
+          test -n "$files"
+          echo "$files" | xargs sed -i \
+            -e 's|<Version>1\.0\.0</Version>|<Version>1.0.1</Version>|g' \
+            -e 's|<AssemblyVersion>1\.0\.0\.0</AssemblyVersion>|<AssemblyVersion>1.0.1.0</AssemblyVersion>|g' \
+            -e 's|<FileVersion>1\.0\.0\.0</FileVersion>|<FileVersion>1.0.1.0</FileVersion>|g' \
+            -e 's|<ApplicationDisplayVersion>1\.0\.0</ApplicationDisplayVersion>|<ApplicationDisplayVersion>1.0.1</ApplicationDisplayVersion>|g'
+          grep -rn '1\.0\.1' --include='*.csproj' .
+          if grep -rn '<Version>1\.0\.0</Version>' --include='*.csproj' .; then echo 'old version remains'; exit 1; fi
+          rm .github/workflows/temp-bump-v101.yml
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add -A
+          git status --short
+          git commit -m 'AnyInk v1.0.1: version bump'
+          git push origin HEAD:main
