@@ -7,69 +7,6 @@ permissions:
   contents: write
 
 jobs:
-  windows:
-    name: Windows (AnyInk.exe + AhsAnnotate.exe + AnyInk-Setup.exe)
-    runs-on: windows-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-dotnet@v4
-        with:
-          dotnet-version: "8.0.x"
-      - name: Supply missing icon resources in CI workspace only (not committed)
-        shell: pwsh
-        run: |
-          if (-not (Test-Path Assets/project.ico)) { Copy-Item Assets/AnyInk.ico Assets/project.ico }
-          if (-not (Test-Path Assets/pdf-v2.ico)) { Copy-Item Assets/AnyInk.ico Assets/pdf-v2.ico }
-          Get-ChildItem Assets/*.ico | Format-Table Name, Length
-      - name: Publish self-contained single-file AnyInk.exe
-        shell: pwsh
-        run: |
-          $version = "1.0.0"
-          dotnet publish AnyInk.csproj -c Release -r win-x64 --self-contained true `
-            -p:PublishSingleFile=true `
-            -p:IncludeNativeLibrariesForSelfExtract=true `
-            -p:EnableCompressionInSingleFile=true `
-            -p:Version=$version `
-            -p:AssemblyVersion=$version.0 `
-            -p:FileVersion=$version.0 `
-            -p:InformationalVersion=$version `
-            -o publish/win-x64
-          if (-not (Test-Path publish/win-x64/AnyInk.exe)) { throw "publish did not produce AnyInk.exe" }
-          Get-ChildItem publish/win-x64 | Format-Table Name, Length
-      - name: Smoke-check published exe starts
-        shell: pwsh
-        run: |
-          $p = Start-Process -FilePath "publish/win-x64/AnyInk.exe" -PassThru
-          Start-Sleep -Seconds 8
-          if ($p.HasExited) { throw "AnyInk.exe exited immediately with code $($p.ExitCode)" }
-          Write-Host "AnyInk.exe is running (pid $($p.Id))"
-          Stop-Process -Id $p.Id -Force
-      - name: Install Inno Setup
-        shell: pwsh
-        run: choco install innosetup -y --no-progress
-      - name: Build AnyInk-Setup.exe with Inno Setup
-        shell: pwsh
-        run: |
-          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
-          if (-not (Test-Path $iscc)) { $iscc = "$env:ProgramFiles\Inno Setup 6\ISCC.exe" }
-          if (-not (Test-Path $iscc)) { throw "ISCC.exe not found" }
-          & $iscc "/DAppVersion=1.0.0" "/DSourceExe=..\publish\win-x64\AnyInk.exe" installer\AnyInk.iss
-          if ($LASTEXITCODE -ne 0) { throw "ISCC failed with exit code $LASTEXITCODE" }
-          if (-not (Test-Path installer/Output/AnyInk-Setup.exe)) { throw "installer did not produce AnyInk-Setup.exe" }
-          Get-ChildItem installer/Output | Format-Table Name, Length
-      - name: Stage release assets
-        shell: pwsh
-        run: |
-          Copy-Item publish/win-x64/AnyInk.exe AnyInk.exe
-          Copy-Item publish/win-x64/AnyInk.exe AhsAnnotate.exe
-          Copy-Item installer/Output/AnyInk-Setup.exe AnyInk-Setup.exe
-          Get-ChildItem AnyInk.exe, AhsAnnotate.exe, AnyInk-Setup.exe | Format-Table Name, Length
-      - name: Upload to existing v1.0.0 release (clobber)
-        shell: pwsh
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: gh release upload v1.0.0 AnyInk.exe AhsAnnotate.exe AnyInk-Setup.exe --clobber
-
   linux:
     name: Linux (tar.gz + AppImage)
     runs-on: ubuntu-latest
@@ -88,9 +25,11 @@ jobs:
         run: |
           chmod +x cross/packaging/linux/package-linux.sh
           cross/packaging/linux/package-linux.sh publish/linux "1.0.0" dist
-          mv dist/AnyInk-1.0.0-linux-x64.AppImage dist/AnyInk-1.0.0-x86_64.AppImage
           ls -lh dist/
       - name: Upload to existing v1.0.0 release (clobber)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: gh release upload v1.0.0 dist/AnyInk-1.0.0-linux-x64.tar.gz dist/AnyInk-1.0.0-x86_64.AppImage --clobber
+        run: |
+          gh release upload v1.0.0 dist/AnyInk-1.0.0-linux-x64.tar.gz dist/AnyInk-1.0.0-linux-x64.AppImage --clobber
+          gh release delete-asset v1.0.0 AnyInk-1.0.0-x86_64.AppImage --yes || true
+          gh release view v1.0.0 --json assets --jq '.assets[] | "\(.name) \(.size) \(.updatedAt)"'
