@@ -3,7 +3,7 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:controls="clr-namespace:AhsAnnotate.Controls"
         Title="AnyInk"
-        Icon="Assets/icon.png"
+        Icon="Assets/AnyInk.ico"
         Width="1280" Height="800" MinWidth="900" MinHeight="560"
         Background="{StaticResource BgBrush}"
         AllowDrop="True"
@@ -1326,6 +1326,19 @@
                     <TextBlock Text="Editable project files use the short .ink extension."
                                Foreground="{StaticResource MutedBrush}" FontSize="12"
                                TextWrapping="Wrap" TextAlignment="Center" Margin="0,10,0,0"/>
+                    <Border Background="#1A2878F0" BorderBrush="{StaticResource BorderBrush2}"
+                            BorderThickness="1" CornerRadius="12" Padding="16,11"
+                            Margin="0,14,0,0">
+                        <StackPanel>
+                            <TextBlock Text="Acknowledgements"
+                                       Foreground="{StaticResource TextBrush}" FontSize="13"
+                                       FontWeight="SemiBold" TextAlignment="Center"/>
+                            <TextBlock Text="Motasim Billah, Tariquzzaman Tonoy, Tanvir Shak, Md. Shahin Alam, Md Mohan Hossen, Md. Rifat Hossain Redhoy, Md. Foisal Azam Sojib, Md. Nahid Hasan"
+                                       Foreground="{StaticResource TextBrush}" FontSize="12.5"
+                                       LineHeight="19" TextWrapping="Wrap"
+                                       TextAlignment="Center" Margin="0,5,0,0"/>
+                        </StackPanel>
+                    </Border>
                     <TextBlock Text="Free and open source · MIT License"
                                Foreground="{StaticResource MutedBrush}" FontSize="12"
                                HorizontalAlignment="Center" Margin="0,14,0,0"/>

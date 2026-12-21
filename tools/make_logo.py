@@ -18,7 +18,7 @@ from PIL import Image, ImageDraw, ImageFont
 
 NAVY = (20, 43, 74); BLUE = (29, 95, 214); CYAN = (2, 132, 199); WHITE = (255, 255, 255)
 INK_DARK_BG = (127, 179, 255)  # "Ink" on navy: readable, not washed
-PLATE = (255, 255, 255); PLATE_EDGE = (100, 140, 190)  # white plate, pale blue edge
+PLATE = (219, 234, 254); PLATE_EDGE = (20, 43, 74)  # light-blue plate, navy edge: visible on white title bar AND dark taskbar
 ROOT = os.path.join(os.path.dirname(__file__), "..")
 ASSETS = os.path.join(ROOT, "Assets"); os.makedirs(ASSETS, exist_ok=True)
 
@@ -38,30 +38,30 @@ def bez(p, t):
     u = 1 - t
     return tuple(u**3*p[0][i] + 3*u*u*t*p[1][i] + 3*u*t*t*p[2][i] + t**3*p[3][i] for i in (0, 1))
 
-def pen_points(scale=1.0, ox=0.0, oy=0.0):
+def pen_points(scale=1.0, ox=0.0, oy=0.0, bold=1.0):
     """Pen outline: pointed tip, straight body, rounded cyan end cap."""
     ux, uy = math.cos(PEN_ANG), math.sin(PEN_ANG)      # along pen, tip->end
     vx, vy = -uy, ux                                    # perpendicular
     tx, ty = PEN_TIP
     def pt(a, b): return ((tx + a*ux + b*vx)*scale + ox, (ty + a*uy + b*vy)*scale + oy)
-    hw = PEN_W/2
+    hw = PEN_W/2*bold
     body = [pt(34, -hw), pt(PEN_LEN-26, -hw), pt(PEN_LEN-26, hw), pt(34, hw)]
     tip = [pt(0, 0), pt(40, -hw+3), pt(40, hw-3)]
     cap_c = pt(PEN_LEN-26, 0)
     return body, tip, cap_c, hw*scale
 
-def draw_symbol(d, scale, ox, oy, board_colour, a_colour=BLUE, cross_colour=CYAN):
+def draw_symbol(d, scale, ox, oy, board_colour, a_colour=BLUE, cross_colour=CYAN, bold=1.0):
     s = lambda v: v*scale
     d.rounded_rectangle([BOARD[0]*scale+ox, BOARD[1]*scale+oy, BOARD[2]*scale+ox, BOARD[3]*scale+oy],
-                        radius=s(BOARD_R), outline=board_colour+(255,), width=max(1, round(s(BOARD_W))))
-    for seg, col, w in [(A_SEGS[0], a_colour, A_W), (A_SEGS[1], a_colour, A_W), (CROSS, cross_colour, CROSS_W)]:
+                        radius=s(BOARD_R), outline=board_colour+(255,), width=max(1, round(s(BOARD_W*bold))))
+    for seg, col, w in [(A_SEGS[0], a_colour, A_W*bold), (A_SEGS[1], a_colour, A_W*bold), (CROSS, cross_colour, CROSS_W*bold)]:
         pts = [(x*scale+ox, y*scale+oy) for x, y in (bez(seg, t/60) for t in range(61))]
         d.line(pts, fill=col+(255,), width=max(1, round(s(w))), joint="curve")
         for x, y in pts[::3]:
             r = s(w)/2; d.ellipse([x-r, y-r, x+r, y+r], fill=col+(255,))
         for x, y in (pts[0], pts[-1]):
             r = s(w)/2; d.ellipse([x-r, y-r, x+r, y+r], fill=col+(255,))
-    body, tip, cap_c, hw = pen_points(scale, ox, oy)
+    body, tip, cap_c, hw = pen_points(scale, ox, oy, bold)
     d.polygon(tip, fill=BLUE+(255,))
     d.polygon(body, fill=BLUE+(255,))
     d.ellipse([cap_c[0]-hw, cap_c[1]-hw, cap_c[0]+hw, cap_c[1]+hw], fill=CYAN+(255,))
@@ -75,9 +75,11 @@ def icon_image(size=1024):
     SS = 4; S = size*SS
     img = Image.new("RGBA", (S, S), (0, 0, 0, 0)); d = ImageDraw.Draw(img)
     # White/light plate (visible on dark AND light), navy board.
-    d.rounded_rectangle([0, 0, S-1, S-1], radius=S*0.225, fill=PLATE+(255,),
-                        outline=PLATE_EDGE+(255,), width=max(2, S//128))
-    draw_symbol(d, S/512*0.92, S*0.04, S*0.04, NAVY)
+    d.rounded_rectangle([0, 0, S-1, S-1], radius=S*0.20, fill=PLATE+(255,),
+                        outline=PLATE_EDGE+(255,), width=max(4, S//42))
+    # Title-bar/taskbar icon is shown at 16-32px: symbol must fill the
+    # frame with bold strokes or it reads as a tiny invisible smudge.
+    draw_symbol(d, S/512*1.12, -S*0.055, -S*0.01, NAVY, bold=1.55)
     return img.resize((size, size), Image.LANCZOS)
 
 def font(px):
@@ -126,8 +128,8 @@ def svg_symbol(board, scale=1.0, ox=0.0, oy=0.0):
 <line x1="{slit[0]:.1f}" y1="{slit[1]:.1f}" x2="{slit[2]:.1f}" y2="{slit[3]:.1f}" stroke="#FFFFFF" stroke-width="{7*scale:.1f}" stroke-linecap="round"/>'''
 
 icon_svg = f'''<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
-<rect width="512" height="512" rx="115" fill="#FFFFFF" stroke="#648CBE" stroke-width="4"/>
-{svg_symbol("#142B4A", 0.92, 20.5, 20.5)}
+<rect width="512" height="512" rx="102" fill="#DBEAFE" stroke="#142B4A" stroke-width="12"/>
+{svg_symbol("#142B4A", 1.12, -28, -5)}
 </svg>'''
 logo_svg = f'''<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1500 512">
 <rect width="1500" height="512" rx="82" fill="#FFFFFF" stroke="#648CBE" stroke-width="6"/>

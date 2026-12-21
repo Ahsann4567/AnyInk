@@ -1,9 +1,9 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
-<rect width="512" height="512" rx="115" fill="#FFFFFF" stroke="#648CBE" stroke-width="4"/>
-<rect x="73.9" y="156.7" width="288.9" height="198.7" rx="31.3" fill="none" stroke="#142B4A" stroke-width="24.8"/>
-<path d="M123.5 316.7 C158.5 239.5 184.3 200.8 211.9 200.8 C237.6 200.8 252.3 261.5 289.1 316.7" fill="none" stroke="#1D5FD6" stroke-width="23.0" stroke-linecap="round"/>
-<path d="M138.3 289.1 C195.3 261.5 252.3 289.1 313.1 302.0" fill="none" stroke="#0284C7" stroke-width="15.6" stroke-linecap="round"/>
-<polygon points="313.1,302.0 321.2,261.7 350.2,284.3" fill="#1D5FD6"/><polygon points="315.6,264.3 397.8,159.2 431.1,185.3 349.0,290.4" fill="#1D5FD6"/>
-<circle cx="414.4" cy="172.3" r="21.2" fill="#0284C7"/>
-<line x1="321.0" y1="291.9" x2="345.9" y2="260.0" stroke="#FFFFFF" stroke-width="6.4" stroke-linecap="round"/>
+<rect width="512" height="512" rx="102" fill="#DBEAFE" stroke="#142B4A" stroke-width="12"/>
+<rect x="37.0" y="160.8" width="351.7" height="241.9" rx="38.1" fill="none" stroke="#142B4A" stroke-width="30.2"/>
+<path d="M97.4 355.6 C140.0 261.6 171.4 214.5 205.0 214.5 C236.3 214.5 254.2 288.4 299.0 355.6" fill="none" stroke="#1D5FD6" stroke-width="28.0" stroke-linecap="round"/>
+<path d="M115.4 322.0 C184.8 288.4 254.2 322.0 328.2 337.7" fill="none" stroke="#0284C7" stroke-width="19.0" stroke-linecap="round"/>
+<polygon points="328.2,337.7 338.1,288.6 373.4,316.2" fill="#1D5FD6"/><polygon points="331.3,291.9 431.3,163.9 471.9,195.6 371.9,323.6" fill="#1D5FD6"/>
+<circle cx="451.6" cy="179.7" r="25.8" fill="#0284C7"/>
+<line x1="337.8" y1="325.4" x2="368.2" y2="286.5" stroke="#FFFFFF" stroke-width="7.8" stroke-linecap="round"/>
 </svg>
