@@ -605,16 +605,51 @@ public partial class ScreenAnnotateWindow : Window
                     pos.X - _toolbarDragStart.X, pos.Y - _toolbarDragStart.Y))
                 MinimizeToBubbleRequested?.Invoke();
         };
+        // Touch/stylus grip: drag floats the overlay toolbar (mouse
+        // already could); a tap still collapses to the bubble.
         OverlayGrip.TouchDown += (_, e) =>
         {
             _gripTouchStart = e.GetTouchPoint(this).Position;
+            BeginGripDrag(_gripTouchStart);
+            OverlayGrip.CaptureTouch(e.TouchDevice);
+            e.Handled = true;
+        };
+        OverlayGrip.TouchMove += (_, e) =>
+        {
+            if (_toolbarDragging) GripDragTo(e.GetTouchPoint(this).Position);
             e.Handled = true;
         };
         OverlayGrip.TouchUp += (_, e) =>
         {
             var pos = e.GetTouchPoint(this).Position;
+            bool wasDragging = _toolbarDragging;
+            _toolbarDragging = false;
+            OverlayGrip.ReleaseTouchCapture(e.TouchDevice);
             e.Handled = true;
-            if (ChromeLogic.IsTap(pos.X - _gripTouchStart.X,
+            if (wasDragging && ChromeLogic.IsTap(pos.X - _gripTouchStart.X,
+                                  pos.Y - _gripTouchStart.Y))
+                MinimizeToBubbleRequested?.Invoke();
+        };
+        OverlayGrip.StylusDown += (_, e) =>
+        {
+            _gripTouchStart = e.GetPosition(this);
+            BeginGripDrag(_gripTouchStart);
+            OverlayGrip.CaptureStylus();
+            e.Handled = true;
+        };
+        OverlayGrip.StylusMove += (_, e) =>
+        {
+            if (_toolbarDragging) GripDragTo(e.GetPosition(this));
+            e.Handled = true;
+        };
+        OverlayGrip.StylusUp += (_, e) =>
+        {
+            var pos = e.GetPosition(this);
+            bool wasDragging = _toolbarDragging;
+            _toolbarDragging = false;
+            OverlayGrip.ReleaseStylusCapture();
+            e.Handled = true;
+            if (wasDragging && ChromeLogic.IsTap(pos.X - _gripTouchStart.X,
                                   pos.Y - _gripTouchStart.Y))
                 MinimizeToBubbleRequested?.Invoke();
         };
@@ -635,6 +670,29 @@ public partial class ScreenAnnotateWindow : Window
             _statusTimer.Stop();
             StatusPill.Visibility = Visibility.Collapsed;
         };
+    }
+
+    private void BeginGripDrag(Point start)
+    {
+        _toolbarDragging = true;
+        _toolbarDragStart = start;
+        var pos = OverlayToolbar.TransformToAncestor(this).Transform(new Point(0, 0));
+        _toolbarStartPos = pos;
+        OverlayToolbar.HorizontalAlignment = HorizontalAlignment.Left;
+        OverlayToolbar.VerticalAlignment = VerticalAlignment.Top;
+        OverlayToolbar.Margin = new Thickness(pos.X, pos.Y, 0, 0);
+    }
+    private void GripDragTo(Point pos)
+    {
+        double tw = OverlayToolbar.DesiredSize.Width -
+                    OverlayToolbar.Margin.Left - OverlayToolbar.Margin.Right;
+        double th = OverlayToolbar.DesiredSize.Height -
+                    OverlayToolbar.Margin.Top - OverlayToolbar.Margin.Bottom;
+        var (x, y) = ChromeLogic.ClampPosition(
+            _toolbarStartPos.X + pos.X - _toolbarDragStart.X,
+            _toolbarStartPos.Y + pos.Y - _toolbarDragStart.Y,
+            tw, th, ActualWidth, ActualHeight);
+        OverlayToolbar.Margin = new Thickness(x, y, 0, 0);
     }
 
     private static double PressureOf(StylusEventArgs e)
@@ -773,10 +831,16 @@ public partial class ScreenAnnotateWindow : Window
 
     private void OvUndo_Click(object sender, RoutedEventArgs e) => Undo();
     private void OvClear_Click(object sender, RoutedEventArgs e) => ClearInk();
-    private async void OvShot_Click(object sender, RoutedEventArgs e) =>
-        await CaptureAndUseAsync(addToSlides: false);
-    private async void OvSlide_Click(object sender, RoutedEventArgs e) =>
-        await CaptureAndUseAsync(addToSlides: true);
+    private async void OvShot_Click(object sender, RoutedEventArgs e)
+    {
+        try { await CaptureAndUseAsync(addToSlides: false); }
+        catch (Exception ex) { ErrorLog.Append(ex, "OvShot_Click"); }
+    }
+    private async void OvSlide_Click(object sender, RoutedEventArgs e)
+    {
+        try { await CaptureAndUseAsync(addToSlides: true); }
+        catch (Exception ex) { ErrorLog.Append(ex, "OvSlide_Click"); }
+    }
 
     private void UpdateUndoButton() => OvUndoBtn.IsEnabled = _undo.Count > 0;
 

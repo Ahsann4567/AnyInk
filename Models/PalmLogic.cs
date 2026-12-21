@@ -17,6 +17,11 @@ namespace AhsAnnotate.Models;
 /// so a resting hand is safe. Once erasing, it continues until
 /// every contact lifts, even if it drops to one finger.
 /// Non-ink tools keep the old whole-hand rule (3+ contacts).
+/// Exception: ONE very large contact that SinglePalmClassifier
+/// has proven to be a rubbing palm (multi-frame averaged size +
+/// rub travel, established writers locked out) erases via
+/// PalmGestureMachine.ObserveSinglePalm. Size alone, a resting
+/// palm, or a flat finger never qualifies.
 /// </summary>
 public static class PalmLogic
 {
@@ -105,7 +110,10 @@ public static class PalmLogic
     public static bool IsInkTool(ToolKind tool) =>
         tool is ToolKind.Pen or ToolKind.Highlighter;
 
-    /// <summary>Could these contacts become a duster (before rub travel)?</summary>
+    /// <summary>Could these contacts become a duster (before rub travel)?
+    /// One contact is never a candidate here, however large: the
+    /// single-palm path needs SinglePalmClassifier's averaged-size
+    /// + rub proof, not a size reading.</summary>
     public static bool IsCandidate(int contactCount, double maxContactSize,
                                    ToolKind tool)
     {
@@ -185,6 +193,12 @@ public sealed class PalmGestureMachine
     public bool IsErasing => Phase == PalmPhase.Erasing;
     public bool IsCandidate => Phase == PalmPhase.Candidate;
 
+    /// <summary>Erase session began as a proven single large
+    /// contact (SinglePalmClassifier): it continues down to ONE
+    /// contact, unlike the multi-contact duster which ends below
+    /// two. Cleared on lift / stylus takeover / reset.</summary>
+    public bool IsSinglePalm { get; private set; }
+
     private double _lastCx, _lastCy, _travel;
     private bool _hasCentroid;
     private int _lastContactCount;
@@ -201,6 +215,7 @@ public sealed class PalmGestureMachine
     {
         if (contactCount <= 0)
         {
+            IsSinglePalm = false;
             Phase = PalmPhase.Idle;
             _travel = 0;
             _steadySamples = 0;
@@ -213,6 +228,7 @@ public sealed class PalmGestureMachine
         {
             // Writing wins: a resting hand must not erase. Caller commits
             // any rub already erased as one undo unit.
+            IsSinglePalm = false;
             Phase = PalmPhase.Idle;
             _travel = 0;
             _steadySamples = 0;
@@ -225,8 +241,11 @@ public sealed class PalmGestureMachine
         {
             // Erasing continues while 2+ contacts remain (2-finger
             // rub, v0.7.15); dropping below 2 ends it at once.
+            // A proven single-palm session continues at 1 contact
+            // (its contact IS the duster) until it lifts.
             // The caller commits the erase session as one undo.
-            if (contactCount < PalmLogic.RubContactCount)
+            if (contactCount < PalmLogic.RubContactCount
+                && !IsSinglePalm)
             {
                 Phase = PalmPhase.Idle;
                 _travel = 0;
@@ -286,6 +305,24 @@ public sealed class PalmGestureMachine
                 && twoContactRubQualified
                 && PalmLogic.IsInkTool(tool)))
             Phase = PalmPhase.Erasing;
+        return Phase;
+    }
+
+    /// <summary>Proven single large-contact palm (see
+    /// SinglePalmClassifier: averaged size + rub, writer locked
+    /// out). Only a qualified observation with an ink tool and no
+    /// stylus writing starts/continues the session; anything else
+    /// leaves the phase untouched so multi-contact state is never
+    /// disturbed by an unqualified single contact.</summary>
+    public PalmPhase ObserveSinglePalm(ToolKind tool, bool qualified,
+                                       bool stylusWriting)
+    {
+        if (!qualified || stylusWriting
+            || !PalmLogic.IsInkTool(tool))
+            return Phase;
+        if (Phase == PalmPhase.Idle) ToolBefore = tool;
+        IsSinglePalm = true;
+        Phase = PalmPhase.Erasing;
         return Phase;
     }
 
@@ -357,6 +394,7 @@ public sealed class PalmGestureMachine
     /// exactly as it was before the rub.</summary>
     public ToolKind Lift()
     {
+        IsSinglePalm = false;
         Phase = PalmPhase.Idle;
         _travel = 0;
         _steadySamples = 0;

@@ -8,8 +8,9 @@ namespace AhsAnnotate;
 /// <summary>
 /// In-app updating: silent background check shortly after startup, manual
 /// "Check for updates" in the About dialog, non-blocking banner (hidden in
-/// fullscreen, reappears after), download with progress + cancel, then a
-/// detached helper swaps the portable exe and relaunches. Annotations are
+/// fullscreen, reappears after), download with progress + cancel, then the
+/// downloaded exe itself runs once as a detached swap helper
+/// ("--apply-update", no PowerShell) and relaunches. Annotations are
 /// autosaved and the session is marked clean before exit, so crash
 /// recovery never triggers after an update restart.
 /// </summary>
@@ -18,6 +19,7 @@ public partial class MainWindow
     private UpdateInfo? _pendingUpdate;
     private string? _downloadedUpdatePath;
     private CancellationTokenSource? _downloadCts;
+    private bool _updateDownloadRunning; // single-flight download guard
     private bool _updateCheckRunning;
     private bool _updateBannerWanted; // re-show after fullscreen
 
@@ -28,6 +30,19 @@ public partial class MainWindow
         if (AboutVersionText != null) AboutVersionText.Text = "Version " + UpdateService.CurrentVersion;
         if (AboutUpdateStatus != null)
             AboutUpdateStatus.Text = $"Current version {version}";
+
+        // Clear update leftovers (partial downloads, the applied
+        // download the helper could not delete while running from
+        // it, any old PowerShell helper script) off the UI thread.
+        _ = Task.Run(() =>
+        {
+            try
+            {
+                UpdateService.CleanupStaleDownloads(
+                    UpdateService.UpdatesDir, UpdateService.CurrentVersion);
+            }
+            catch (Exception ex) { ErrorLog.Append(ex, "UpdateCleanup"); }
+        });
 
         // Automatic check once, a few seconds after startup, fully silent:
         // offline or any failure simply shows nothing.
@@ -112,6 +127,14 @@ public partial class MainWindow
     private void ShowUpdateBanner(UpdateInfo? info)
     {
         if (info == null || _closing) return;
+        if (_updateDownloadRunning)
+        {
+            // A download is already in flight (e.g. manual check from
+            // About): keep its banner/progress, don't reset state.
+            _updateBannerWanted = true;
+            if (!_fullscreen) UpdateBanner.Visibility = Visibility.Visible;
+            return;
+        }
         _pendingUpdate = info;
         _downloadedUpdatePath = null;
         UpdateBannerText.Text =
@@ -161,8 +184,9 @@ public partial class MainWindow
             return;
         }
 
+        if (_updateDownloadRunning) return; // single-flight
+        _updateDownloadRunning = true;
         var info = _pendingUpdate;
-        _downloadCts?.Cancel();
         _downloadCts = new CancellationTokenSource();
         var cts = _downloadCts;
         UpdateNowBtn.Visibility = Visibility.Collapsed;
@@ -208,6 +232,7 @@ public partial class MainWindow
         }
         finally
         {
+            _updateDownloadRunning = false;
             if (ReferenceEquals(_downloadCts, cts)) _downloadCts = null;
             cts.Dispose();
         }
@@ -230,7 +255,9 @@ public partial class MainWindow
         string step = "checking the downloaded file";
         try
         {
-            if (!File.Exists(downloaded) || !UpdateService.IsMzFile(downloaded))
+            if (!File.Exists(downloaded) || !UpdateService.IsMzFile(downloaded) ||
+                (info.Sha256Digest != null &&
+                 !UpdateService.Sha256MatchesFile(downloaded, info.Sha256Digest)))
             {
                 // Downloaded file vanished/corrupt (cleaner/antivirus):
                 // offer re-download instead of failing in the helper.
@@ -259,27 +286,36 @@ public partial class MainWindow
             try { SaveSession(cleanShutdown: true); }
             catch (Exception ex) { ErrorLog.Append(ex, "RestartForUpdate:session"); }
 
-            step = "writing the update helper";
-            Directory.CreateDirectory(UpdateService.UpdatesDir);
-            string scriptPath = Path.Combine(UpdateService.UpdatesDir, "apply-update.ps1");
+            step = "starting the update helper";
+            // The downloaded exe runs once as the swap helper
+            // (--apply-update; handled in App.OnStartup before any
+            // window opens). It validates the download, waits for
+            // this process to exit, swaps with a .old backup, and
+            // relaunches. No PowerShell, no execution-policy bypass.
             string? relaunchArg = _activeEntry?.Path ?? _initialFile;
             if (!string.IsNullOrEmpty(relaunchArg) && !File.Exists(relaunchArg))
                 relaunchArg = null;
-            File.WriteAllText(scriptPath, UpdateService.BuildHelperScript(
-                Environment.ProcessId, exePath, downloaded, relaunchArg));
-            if (!File.Exists(scriptPath))
-                throw new IOException("Update helper script was not written.");
-
-            step = "starting the update helper";
-            var helper = Process.Start(new ProcessStartInfo
+            var helperStart = new ProcessStartInfo
             {
-                FileName = "powershell.exe",
-                Arguments = $"-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File \"{scriptPath}\"",
+                FileName = downloaded,
+                WorkingDirectory = UpdateService.UpdatesDir,
                 UseShellExecute = false,
                 CreateNoWindow = true
-            });
+            };
+            foreach (string arg in UpdateService.BuildApplyUpdateArguments(
+                         Environment.ProcessId, exePath, downloaded,
+                         info.Sha256Digest, relaunchArg))
+                helperStart.ArgumentList.Add(arg);
+            var helper = Process.Start(helperStart);
             if (helper == null)
                 throw new InvalidOperationException("Update helper process did not start.");
+            // A healthy helper stays alive waiting for this process
+            // to exit. If it dies within the grace period (bad
+            // download, blocked by antivirus), stay open and show
+            // the manual fallback instead of closing into nothing.
+            if (helper.WaitForExit(1000))
+                throw new InvalidOperationException(
+                    "Update helper exited before the update could start.");
 
             step = "closing for the update";
             // Stop every timer/continuation before shutdown so nothing can

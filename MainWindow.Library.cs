@@ -107,9 +107,14 @@ public partial class MainWindow
         _contextCloseItem = new MenuItem { Header = "Close file (stays in library)" };
         _contextCloseItem.Click += async (_, _) =>
         {
-            if (_contextEntry != null &&
-                FindTabFor(_contextEntry.Path) is { } tab)
-                await CloseTabAsync(tab);
+            try
+            {
+                if (_contextEntry != null &&
+                    FindTabFor(_contextEntry.Path) is { } tab)
+                    await CloseTabAsync(tab);
+            }
+            catch (Exception ex)
+            { ErrorLog.Append(ex, "LibraryContextClose"); }
         };
         var menu = new ContextMenu();
         var openLocationItem = new MenuItem
@@ -211,7 +216,11 @@ public partial class MainWindow
         _sessionTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(600) };
         _sessionTimer.Tick += (_, _) => { _sessionTimer.Stop(); SaveSession(); };
 
-        Loaded += async (_, _) => await StartupAsync(initialFile);
+        Loaded += async (_, _) =>
+        {
+            try { await StartupAsync(initialFile); }
+            catch (Exception ex) { ErrorLog.Append(ex, "Loaded:Startup"); }
+        };
     }
 
     private async Task StartupAsync(string? initialFile)
@@ -277,6 +286,20 @@ public partial class MainWindow
     {
         _sessionTimer?.Stop();
         _sessionTimer?.Start();
+    }
+
+    /// <summary>True while App is fatally closing: OnClosing must
+    /// not prompt for .ink save (that would cancel the close and
+    /// leave a faulting app running) and must keep the session
+    /// journal CleanShutdown=false so recovery is offered next start.
+    /// Annotations are already autosaved by EmergencySave.</summary>
+    private bool _emergencyClosing;
+    internal bool EmergencyClosing => _emergencyClosing;
+
+    internal void PrepareEmergencyClose()
+    {
+        _emergencyClosing = true;
+        _allowAppClose = true;
     }
 
     /// <summary>Final autosave + session write; called on close and on unhandled exceptions.</summary>
@@ -423,6 +446,12 @@ public partial class MainWindow
 
     private async void ImportFolder_Click(object sender, RoutedEventArgs e)
     {
+        try { await ImportFolder_ClickAsync(); }
+        catch (Exception ex) { ErrorLog.Append(ex, "ImportFolder_Click"); }
+    }
+
+    private async Task ImportFolder_ClickAsync()
+    {
         var dialog = new OpenFolderDialog { Title = "Import folder of PDFs / images" };
         if (dialog.ShowDialog(this) != true) return;
         bool recursive = RecursiveCheck.IsChecked == true;
@@ -549,6 +578,13 @@ public partial class MainWindow
 
     private async void LibraryList_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
+        try { await LibraryList_SelectionChangedAsync(); }
+        catch (Exception ex)
+        { ErrorLog.Append(ex, "LibraryList_SelectionChanged"); }
+    }
+
+    private async Task LibraryList_SelectionChangedAsync()
+    {
         if (_suppressLibrarySelection) return;
         // Multi-select gestures toggle checkmarks only; no activation.
         if (_librarySelectMode ||
@@ -583,6 +619,12 @@ public partial class MainWindow
     }
 
     private async void LibraryRemove_Click(object sender, RoutedEventArgs e)
+    {
+        try { await LibraryRemove_ClickAsync(e); }
+        catch (Exception ex) { ErrorLog.Append(ex, "LibraryRemove_Click"); }
+    }
+
+    private async Task LibraryRemove_ClickAsync(RoutedEventArgs e)
     {
         // Attached handler on LibraryList: the button is e.OriginalSource.
         // Visible per-item icon buttons: copy|path / loc|path; bare
@@ -784,6 +826,12 @@ public partial class MainWindow
     private void BatchCancel_Click(object sender, RoutedEventArgs e) => _batchCts?.Cancel();
 
     private async void ExportAll_Click(object sender, RoutedEventArgs e)
+    {
+        try { await ExportAll_ClickAsync(); }
+        catch (Exception ex) { ErrorLog.Append(ex, "ExportAll_Click"); }
+    }
+
+    private async Task ExportAll_ClickAsync()
     {
         if (_library.Count == 0)
         {

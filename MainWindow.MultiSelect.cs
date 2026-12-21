@@ -363,6 +363,13 @@ public partial class MainWindow
 
     private async void LibraryRemoveSelected_Click(object sender, RoutedEventArgs e)
     {
+        try { await LibraryRemoveSelected_ClickAsync(); }
+        catch (Exception ex)
+        { ErrorLog.Append(ex, "LibraryRemoveSelected_Click"); }
+    }
+
+    private async Task LibraryRemoveSelected_ClickAsync()
+    {
         var entries = _library.Where(x => x.IsChecked).ToList();
         await RemoveLibraryEntriesAsync(entries);
         UpdateLibraryHeader();

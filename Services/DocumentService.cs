@@ -167,7 +167,13 @@ public static class DocumentService
             frame.Freeze();
             return frame;
         }
-        catch { return null; }
+        catch (Exception ex)
+        {
+            // Page falls back to its fill colour; the screenshot
+            // itself is missing/corrupt, which must be diagnosable.
+            ErrorLog.Append(ex, "DocumentService.LoadPageImage");
+            return null;
+        }
     }
 
     /// <summary>Solid-fill bitmap for an added blank page at the given DPI.</summary>
@@ -239,8 +245,9 @@ public static class DocumentService
             return $"#{(best >> 24) & 255:X2}{(best >> 16) & 255:X2}" +
                    $"{(best >> 8) & 255:X2}{best & 255:X2}";
         }
-        catch
+        catch (Exception ex)
         {
+            ErrorLog.Append(ex, "DocumentService.SampleBackgroundColor");
             return "#FFFFFFFF";
         }
     }

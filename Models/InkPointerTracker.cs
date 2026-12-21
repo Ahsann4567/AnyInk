@@ -92,6 +92,14 @@ public sealed class InkPointerTracker
         public string PrimaryKey = "";
         public readonly HashSet<string> Keys = new();
         public double X, Y;
+        // Landing point + farthest displacement: established-writer
+        // proof (intent lock for single-palm classification).
+        public double StartX, StartY;
+        public double MaxTravelDip;
+        // Last reported contact size (DIP, larger side); 0 when the
+        // flavour/board does not report one (stylus/mouse, some IR
+        // boards). Only touch events normally carry a size.
+        public double SizeDip;
         public double PrevX, PrevY; // sample before last
         public bool HasPrev;
         public double DownMs;
@@ -159,6 +167,32 @@ public sealed class InkPointerTracker
     /// <summary>3+ pointers: palm erase with an ink tool.</summary>
     public bool IsPalm => _entries.Count >= PalmPointerCount;
 
+    /// <summary>Largest reported contact size among pointers
+    /// (0 = no flavour reported a size).</summary>
+    public double MaxContactSizeDip =>
+        _entries.Count == 0 ? 0 : _entries.Max(e => e.SizeDip);
+
+    /// <summary>Reported size of the sole pointer (0 when not
+    /// exactly one pointer, or size unreported): the single-palm
+    /// classifier's input on the touch path.</summary>
+    public double SingleContactSizeDip =>
+        _entries.Count == 1 ? _entries[0].SizeDip : 0;
+
+    /// <summary>Established-writer thresholds, mirroring
+    /// TouchContactTracker: down this long or travelled this far
+    /// as the sole pointer.</summary>
+    public const double EstablishedWriterMs = 250.0;
+    public const double EstablishedWriterTravelDip = 24.0;
+
+    /// <summary>Sole pointer is an established writer: single-palm
+    /// classification must lock it to Writer and never switch it
+    /// to a duster mid-contact, however flat the finger gets.</summary>
+    public bool IsEstablishedWriter(double nowMs) =>
+        _entries.Count == 1
+        && (nowMs - _entries[0].DownMs >= EstablishedWriterMs
+            || _entries[0].MaxTravelDip
+               >= EstablishedWriterTravelDip);
+
     /// <summary>Primary keys, for logging (source:id).</summary>
     public IReadOnlyList<string> Keys =>
         _entries.Select(e => e.PrimaryKey).ToList();
@@ -206,28 +240,35 @@ public sealed class InkPointerTracker
         return best;
     }
 
-    private static void Touch(Entry e, double x, double y, double nowMs)
+    private static void Touch(Entry e, double x, double y, double nowMs,
+                              double contactSizeDip = 0)
     {
         e.PrevX = e.X; e.PrevY = e.Y; e.HasPrev = true;
         e.X = x; e.Y = y; e.LastMs = nowMs;
+        // A flavour without size (promoted stylus/mouse alias)
+        // must not erase the touch flavour's reported size.
+        if (contactSizeDip > 0) e.SizeDip = contactSizeDip;
+        e.MaxTravelDip = Math.Max(e.MaxTravelDip,
+                                  Dist(x, y, e.StartX, e.StartY));
     }
 
     /// <summary>Register a pointer-down. A second entry means a
     /// second finger is down while the first is still active.</summary>
     public InkPointerEvent Down(string source, int id,
-                                double x, double y, double nowMs)
+                                double x, double y, double nowMs,
+                                double contactSizeDip = 0)
     {
         string key = KeyOf(source, id);
         if (Find(key) is { } known)
         {
-            Touch(known, x, y, nowMs);
+            Touch(known, x, y, nowMs, contactSizeDip);
             return InkPointerEvent.Duplicate;
         }
         // Same fingertip, another flavour: alias, still one finger.
         if (Nearest(x, y, DuplicateRadiusDip) is { } same)
         {
             same.Keys.Add(key);
-            Touch(same, x, y, nowMs);
+            Touch(same, x, y, nowMs, contactSizeDip);
             return InkPointerEvent.Duplicate;
         }
         _entries.Add(new Entry
@@ -235,6 +276,8 @@ public sealed class InkPointerTracker
             PrimaryKey = key,
             Keys = { key },
             X = x, Y = y, PrevX = x, PrevY = y,
+            StartX = x, StartY = y,
+            SizeDip = contactSizeDip > 0 ? contactSizeDip : 0,
             DownMs = nowMs, LastMs = nowMs,
             AnchorX = x, AnchorY = y,
         });
@@ -247,7 +290,8 @@ public sealed class InkPointerTracker
     /// far = a second finger whose down was suppressed. A known
     /// shared id alternating between two positions splits.</summary>
     public InkPointerEvent Move(string source, int id,
-                                double x, double y, double nowMs)
+                                double x, double y, double nowMs,
+                                double contactSizeDip = 0)
     {
         string key = KeyOf(source, id);
         var entry = Find(key);
@@ -257,12 +301,12 @@ public sealed class InkPointerTracker
             if (Nearest(x, y, DuplicateRadiusDip) is { } same)
             {
                 same.Keys.Add(key);
-                Touch(same, x, y, nowMs);
+                Touch(same, x, y, nowMs, contactSizeDip);
                 return InkPointerEvent.Duplicate;
             }
             // A move far from every active pointer with no down:
             // a second finger the board never announced.
-            return Down(source, id, x, y, nowMs);
+            return Down(source, id, x, y, nowMs, contactSizeDip);
         }
 
         // Shared id already split: attribute to nearest pointer.
@@ -276,7 +320,7 @@ public sealed class InkPointerTracker
             var near = Nearest(x, y, double.MaxValue);
             if (near != null)
             {
-                Touch(near, x, y, nowMs);
+                Touch(near, x, y, nowMs, contactSizeDip);
                 return InkPointerEvent.Moved;
             }
         }
@@ -299,6 +343,8 @@ public sealed class InkPointerTracker
                     PrimaryKey = key + "#2",
                     Keys = { key + "#2" },
                     X = x, Y = y, PrevX = x, PrevY = y,
+                    StartX = x, StartY = y,
+                    SizeDip = contactSizeDip > 0 ? contactSizeDip : 0,
                     DownMs = nowMs, LastMs = nowMs,
                     AnchorX = x, AnchorY = y,
                 });
@@ -308,7 +354,7 @@ public sealed class InkPointerTracker
             }
         }
 
-        Touch(entry, x, y, nowMs);
+        Touch(entry, x, y, nowMs, contactSizeDip);
         return InkPointerEvent.Moved;
     }
 

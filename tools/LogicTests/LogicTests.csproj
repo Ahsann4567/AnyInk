@@ -24,6 +24,7 @@
     <Compile Include="..\..\Models\InkDynamics.cs" Link="InkDynamics.cs" />
     <Compile Include="..\..\Models\InkSmoothing.cs" Link="InkSmoothing.cs" />
     <Compile Include="..\..\Models\PalmLogic.cs" Link="PalmLogic.cs" />
+    <Compile Include="..\..\Models\SinglePalmLogic.cs" Link="SinglePalmLogic.cs" />
     <Compile Include="..\..\Models\TouchContactTracker.cs" Link="TouchContactTracker.cs" />
     <Compile Include="..\..\Models\TabLogic.cs" Link="TabLogic.cs" />
     <Compile Include="..\..\Models\StampGeometry.cs" Link="StampGeometry.cs" />

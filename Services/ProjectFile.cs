@@ -20,7 +20,10 @@ public sealed class ProjectManifest
     public string SourceName { get; set; } = "";
     /// <summary>"pdf" or "image".</summary>
     public string SourceKind { get; set; } = "pdf";
-    /// <summary>Extension of the embedded image document (image kind).</summary>
+    /// <summary>Extension of the embedded source document. Only the
+    /// allowlisted document/image extensions ever load (see
+    /// <see cref="ProjectFile.IsAllowedSourceExtension"/>); anything
+    /// else (".exe", a path, ...) marks the file as damaged.</summary>
     public string SourceExtension { get; set; } = ".pdf";
     public int CurrentPage { get; set; }
     /// <summary>Saved view (zoom + pan) so reopening lands exactly
@@ -61,6 +64,15 @@ public sealed class ProjectData
 ///   annotations.json     AnnotationDocument (pages + strokes)
 ///   page-images/&lt;name&gt;.png  added screenshot/image pages
 /// Writes are atomic (tmp file + move) like the autosave.
+///
+/// Loading treats the file as untrusted (projects travel between
+/// PCs): zip entry count, per-entry size and total uncompressed
+/// size are capped (zip-bomb guard), the manifest version must be
+/// at least 1, and SourceKind/SourceExtension are allowlisted.
+/// Caps are far above any real project (a 70 MB textbook PDF with
+/// hundreds of screenshot pages fits easily) so legitimate files
+/// are unaffected. Corrupt files fail with one plain, friendly
+/// message instead of raw zip internals.
 /// </summary>
 public static class ProjectFile
 {
@@ -77,12 +89,47 @@ public static class ProjectFile
     public const string LegacyFormatName = "AhsAnnotate.Project";
     public const int CurrentVersion = 1;
 
+    // Zip-bomb caps (uncompressed sizes). Generous on purpose:
+    // they exist to stop a crafted file exhausting memory/disk,
+    // not to constrain real lessons.
+    public const int MaxEntries = 4096;
+    public const long MaxEntryBytes = 1024L * 1024 * 1024;          // 1 GiB
+    public const long MaxTotalUncompressedBytes = 2L * 1024 * 1024 * 1024; // 2 GiB
+    public const long MaxManifestBytes = 1024L * 1024;              // 1 MiB
+    public const long MaxAnnotationsBytes = 256L * 1024 * 1024;     // 256 MiB
+    public const long MaxDocumentBytes = MaxEntryBytes;             // 1 GiB
+    public const long MaxPageImageBytes = 128L * 1024 * 1024;       // 128 MiB
+
+    /// <summary>One friendly message for every corrupt/not-a-project
+    /// failure, so the dialog never shows zip internals.</summary>
+    public const string CorruptMessage =
+        "This project file is damaged or is not an AnyInk project (.ink), " +
+        "so it cannot be opened. ফাইলটি নষ্ট বা AnyInk project নয়।";
+
     private const string ManifestEntry = "manifest.json";
     private const string AnnotationsEntry = "annotations.json";
     private const string PageImagesPrefix = "page-images/";
 
+    /// <summary>Extensions an embedded source document may claim:
+    /// PDF plus the image formats the app itself opens (mirrors
+    /// DocumentService.ImageExtensions, duplicated here so this
+    /// file stays WPF-free for the cross edition / logic tests).
+    /// Kind/extension mismatch is tolerated on load because the
+    /// cross edition saves image projects with the default ".pdf";
+    /// the extension is informational and never used as a path.</summary>
+    private static readonly HashSet<string> AllowedSourceExtensions =
+        new(StringComparer.OrdinalIgnoreCase)
+        { ".pdf", ".png", ".jpg", ".jpeg", ".bmp", ".gif", ".webp" };
+
     private static readonly JsonSerializerOptions JsonOptions =
         new() { WriteIndented = true };
+
+    /// <summary>Our own already-friendly load failures; distinguishes
+    /// them from raw zip InvalidDataExceptions worth rewording.
+    /// Converted to InvalidDataException at the Load boundary
+    /// (InvalidDataException itself is sealed).</summary>
+    private sealed class ProjectFormatException(string message, Exception? inner = null)
+        : Exception(message, inner);
 
     public static bool IsProjectPath(string? path)
     {
@@ -94,8 +141,32 @@ public static class ProjectFile
                string.Equals(ext, OldestLegacyExtension, StringComparison.OrdinalIgnoreCase);
     }
 
+    public static bool IsAllowedSourceExtension(string? extension) =>
+        !string.IsNullOrWhiteSpace(extension) &&
+        AllowedSourceExtensions.Contains(extension.Trim());
+
+    /// <summary>Lower-cased allowlisted extension, or the kind's
+    /// default when missing/invalid. Used on save (never lose a
+    /// teacher's work over metadata) and to normalise on load.</summary>
+    public static string NormalizeSourceExtension(string? sourceKind, string? extension)
+    {
+        string ext = (extension ?? "").Trim().ToLowerInvariant();
+        if (AllowedSourceExtensions.Contains(ext)) return ext;
+        return NormalizeSourceKind(sourceKind) == "image" ? ".png" : ".pdf";
+    }
+
+    /// <summary>"pdf"/"image" (trimmed, lower-cased); empty means
+    /// "pdf" as before, anything else is returned as-is so the
+    /// loader can reject it.</summary>
+    public static string NormalizeSourceKind(string? sourceKind)
+    {
+        string kind = (sourceKind ?? "").Trim().ToLowerInvariant();
+        return kind.Length == 0 ? "pdf" : kind;
+    }
+
     private static string DocumentEntry(ProjectManifest manifest) =>
-        manifest.SourceKind == "image" ? "document.image" : "document.pdf";
+        NormalizeSourceKind(manifest.SourceKind) == "image"
+            ? "document.image" : "document.pdf";
 
     /// <summary>Serialises annotations exactly as stored in the zip:
     /// full page sequence always (unlike autosave, which omits an
@@ -139,6 +210,12 @@ public static class ProjectFile
             {
                 data.Manifest.Format = FormatName;
                 data.Manifest.Version = CurrentVersion;
+                // Never write metadata our own loader would reject.
+                data.Manifest.SourceKind =
+                    NormalizeSourceKind(data.Manifest.SourceKind) == "image"
+                        ? "image" : "pdf";
+                data.Manifest.SourceExtension = NormalizeSourceExtension(
+                    data.Manifest.SourceKind, data.Manifest.SourceExtension);
                 if (string.IsNullOrWhiteSpace(data.Manifest.CreatedUtc))
                     data.Manifest.CreatedUtc = DateTime.UtcNow.ToString("O");
                 WriteEntry(zip, ManifestEntry,
@@ -180,10 +257,10 @@ public static class ProjectFile
 
     /// <summary>
     /// Loads a project. Throws InvalidDataException with a plain
-    /// message when the file is not an AnyInk project or is from
-    /// a newer format version. Page sequence/ink are sanitised
-    /// against the embedded document's original page sizes, exactly
-    /// like an autosave load.
+    /// message when the file is not an AnyInk project, is damaged,
+    /// is implausibly large, or is from a newer format version.
+    /// Page sequence/ink are sanitised against the embedded
+    /// document's original page sizes, exactly like an autosave load.
     /// </summary>
     public static ProjectData Load(
         string path,
@@ -200,45 +277,75 @@ public static class ProjectFile
         Func<ProjectManifest, byte[],
              IReadOnlyList<(double WidthPt, double HeightPt)>> sizesFor)
     {
+        try
+        {
+            return LoadCore(path, sizesFor);
+        }
+        catch (ProjectFormatException ex)
+        {
+            // Already a friendly, specific message.
+            throw new InvalidDataException(ex.Message, ex.InnerException);
+        }
+        catch (InvalidDataException ex)
+        {
+            // Not a zip, truncated, bad CRC/deflate, ... one plain
+            // message instead of zip internals in the dialog.
+            throw new InvalidDataException(CorruptMessage, ex);
+        }
+    }
+
+    private static ProjectData LoadCore(
+        string path,
+        Func<ProjectManifest, byte[],
+             IReadOnlyList<(double WidthPt, double HeightPt)>> sizesFor)
+    {
         using var stream = File.OpenRead(path);
         using var zip = new ZipArchive(stream, ZipArchiveMode.Read);
+        ValidateZipShape(zip);
 
-        var manifestBytes = ReadEntry(zip, ManifestEntry)
-            ?? throw new InvalidDataException(
-                "This is not an AnyInk project file (.ink).");
+        var manifestBytes = ReadEntry(zip, ManifestEntry, MaxManifestBytes)
+            ?? throw new ProjectFormatException(CorruptMessage);
         ProjectManifest manifest;
         try
         {
             manifest = JsonSerializer.Deserialize<ProjectManifest>(
                            Encoding.UTF8.GetString(manifestBytes), JsonOptions)
-                       ?? throw new InvalidDataException("Empty manifest.");
+                       ?? throw new ProjectFormatException(CorruptMessage);
         }
         catch (JsonException ex)
         {
-            throw new InvalidDataException(
-                "This project file is damaged (bad manifest).", ex);
+            throw new ProjectFormatException(CorruptMessage, ex);
         }
         if (!string.Equals(manifest.Format, FormatName,
                            StringComparison.Ordinal) &&
             !string.Equals(manifest.Format, LegacyFormatName,
                            StringComparison.Ordinal))
-            throw new InvalidDataException(
-                "This is not an AnyInk project file (.ink).");
+            throw new ProjectFormatException(CorruptMessage);
+        if (manifest.Version < 1)
+            throw new ProjectFormatException(CorruptMessage);
         if (manifest.Version > CurrentVersion)
-            throw new InvalidDataException(
+            throw new ProjectFormatException(
                 $"This project was saved by a newer AnyInk " +
                 $"(project format v{manifest.Version}). Update the app to open it.");
+        manifest.SourceKind = NormalizeSourceKind(manifest.SourceKind);
+        if (manifest.SourceKind is not ("pdf" or "image"))
+            throw new ProjectFormatException(CorruptMessage);
+        if (!string.IsNullOrWhiteSpace(manifest.SourceExtension) &&
+            !IsAllowedSourceExtension(manifest.SourceExtension))
+            throw new ProjectFormatException(CorruptMessage);
+        manifest.SourceExtension = NormalizeSourceExtension(
+            manifest.SourceKind, manifest.SourceExtension);
 
-        byte[] document = ReadEntry(zip, DocumentEntry(manifest))
-            ?? ReadEntry(zip, "document.pdf")
-            ?? ReadEntry(zip, "document.image")
-            ?? throw new InvalidDataException(
-                "This project file is damaged (embedded document missing).");
+        byte[] document = ReadEntry(zip, DocumentEntry(manifest), MaxDocumentBytes)
+            ?? ReadEntry(zip, "document.pdf", MaxDocumentBytes)
+            ?? ReadEntry(zip, "document.image", MaxDocumentBytes)
+            ?? throw new ProjectFormatException(CorruptMessage);
 
         var originalSizes = sizesFor(manifest, document);
         var warnings = new List<string>();
-        string? annotationsJson = ReadEntry(zip, AnnotationsEntry) is { } ab
-            ? Encoding.UTF8.GetString(ab) : null;
+        string? annotationsJson =
+            ReadEntry(zip, AnnotationsEntry, MaxAnnotationsBytes) is { } ab
+                ? Encoding.UTF8.GetString(ab) : null;
         var loaded = AnnotationStore.ParseDocument(annotationsJson,
                                                    originalSizes)
                      ?? new LoadedAnnotations(
@@ -257,10 +364,8 @@ public static class ProjectFile
                 continue;
             string bare = Path.GetFileName(name);
             if (bare.Length == 0) continue; // never trust zip paths
-            using var ms = new MemoryStream();
-            using (var entryStream = entry.Open())
-                entryStream.CopyTo(ms);
-            if (ms.Length > 0) images[bare] = ms.ToArray();
+            byte[] bytes = ReadEntryBytes(entry, MaxPageImageBytes);
+            if (bytes.Length > 0) images[bare] = bytes;
         }
         foreach (var page in loaded.Pages.Where(p => p.IsImagePage))
             if (page.ImageFile != null &&
@@ -279,15 +384,56 @@ public static class ProjectFile
         };
     }
 
-    private static byte[]? ReadEntry(ZipArchive zip, string name)
+    /// <summary>Zip-bomb guard, checked from the central directory
+    /// before anything is decompressed: entry count, each entry's
+    /// declared uncompressed size, and their total. Streaming reads
+    /// re-enforce caps in case a declared size lies.</summary>
+    private static void ValidateZipShape(ZipArchive zip)
+    {
+        if (zip.Entries.Count > MaxEntries)
+            throw new ProjectFormatException(TooLargeMessage());
+        long total = 0;
+        foreach (var entry in zip.Entries)
+        {
+            long length = entry.Length;
+            if (length < 0 || length > MaxEntryBytes)
+                throw new ProjectFormatException(TooLargeMessage());
+            total += length;
+            if (total > MaxTotalUncompressedBytes)
+                throw new ProjectFormatException(TooLargeMessage());
+        }
+    }
+
+    private static string TooLargeMessage() =>
+        "This project file is far larger than any AnyInk project should be, " +
+        "so it was not opened. ফাইলটি অস্বাভাবিক বড়, তাই খোলা হয়নি।";
+
+    private static byte[]? ReadEntry(ZipArchive zip, string name, long maxBytes)
     {
         var entry = zip.Entries.FirstOrDefault(e =>
             string.Equals(e.FullName.Replace('\\', '/'), name,
                           StringComparison.OrdinalIgnoreCase));
-        if (entry == null) return null;
-        using var ms = new MemoryStream();
-        using (var stream = entry.Open())
-            stream.CopyTo(ms);
+        return entry == null ? null : ReadEntryBytes(entry, maxBytes);
+    }
+
+    /// <summary>Reads one entry with a hard streaming cap: at most
+    /// <paramref name="maxBytes"/> are ever materialised, whatever
+    /// the central directory declared.</summary>
+    private static byte[] ReadEntryBytes(ZipArchiveEntry entry, long maxBytes)
+    {
+        if (entry.Length > maxBytes)
+            throw new ProjectFormatException(TooLargeMessage());
+        using var ms = new MemoryStream(
+            (int)Math.Min(entry.Length, 64L * 1024 * 1024));
+        using var stream = entry.Open();
+        var buffer = new byte[81920];
+        int read;
+        while ((read = stream.Read(buffer, 0, buffer.Length)) > 0)
+        {
+            if (ms.Length + read > maxBytes)
+                throw new ProjectFormatException(TooLargeMessage());
+            ms.Write(buffer, 0, read);
+        }
         return ms.ToArray();
     }
 }

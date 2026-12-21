@@ -289,6 +289,43 @@ public sealed partial class PageCanvas : FrameworkElement
     private readonly TouchContactTracker _contacts = new();
     private readonly PalmGestureMachine _palm = new();
 
+    // Single large-contact palm (board merges the palm into one
+    // contact): conservative classifier, Medium sensitivity by
+    // default, not persisted yet. It only ever starts the duster
+    // after averaged-size + rub proof; an established writer is
+    // locked and never switches (see SinglePalmLogic).
+    private readonly SinglePalmClassifier _singlePalm = new();
+
+    /// <summary>Feed the single-palm classifier and log its
+    /// diagnostic (contact size / average / thresholds / intent)
+    /// on intent changes and on large-contact landings, so a board
+    /// session's error.log carries the numbers needed to calibrate
+    /// thresholds. Returns the contact's intent.</summary>
+    private SinglePalmIntent FeedSinglePalm(
+        int id, Point pos, double contactSize, bool isDown,
+        bool writerAlreadyEstablished = false)
+    {
+        var before = _singlePalm.Intent;
+        bool inkTool = PalmLogic.IsInkTool(Tool)
+                       && ActiveGeoTool == GeoToolKind.None
+                       && !_touchEditing;
+        var intent = isDown
+            ? _singlePalm.Begin(id, contactSize, pos.X, pos.Y, NowMs,
+                                writerAlreadyEstablished, inkTool)
+            : _singlePalm.Observe(id, contactSize, pos.X, pos.Y,
+                                  NowMs, _contacts.Count,
+                                  StylusWriting, inkTool,
+                                  writerAlreadyEstablished);
+        if ((intent != before
+             && intent is SinglePalmIntent.Candidate
+                          or SinglePalmIntent.Palm)
+            || (isDown
+                && contactSize >= _singlePalm.Thresholds.ExitDip))
+            LogInput($"singlePalm {(isDown ? "down" : "move")} " +
+                     _singlePalm.Diagnostic(), force: true);
+        return intent;
+    }
+
     private void SyncActiveTouches()
     {
         _touches.Clear();
@@ -867,7 +904,8 @@ public sealed partial class PageCanvas : FrameworkElement
     /// <summary>Register an ink pointer-down (touch/stylus/mouse).
     /// True = handled here (palm erase or suppressed remainder):
     /// caller must not write with this event.</summary>
-    private bool InkPointerDown(string source, int id, Point pos)
+    private bool InkPointerDown(string source, int id, Point pos,
+                                double contactSize = 0)
     {
         if (!InkToolActive) return false;
         // Decisive reset (v0.7.10): palm already ended below 3
@@ -897,9 +935,10 @@ public sealed partial class PageCanvas : FrameworkElement
             && !_inkTwoFingerInert
             && _drag == DragMode.None && !_palmActive)
             _inkPointers.Clear();
-        var ev = _inkPointers.Down(source, id, pos.X, pos.Y, NowMs);
+        var ev = _inkPointers.Down(source, id, pos.X, pos.Y, NowMs,
+                                   contactSize);
         LogInput($"inkPointerDown {source}:{id} ev={ev} " +
-                 $"pointers={_inkPointers.Count}" +
+                 $"size={contactSize:0} pointers={_inkPointers.Count}" +
                  $"[{string.Join(",", _inkPointers.Keys)}] pos={pos}",
                  force: true);
         if (_inkPointers.IsPalm)
@@ -954,7 +993,8 @@ public sealed partial class PageCanvas : FrameworkElement
 
     /// <summary>Register an ink pointer move. True = handled here
     /// (palm erasing at the pointers' centroid, or suppressed).</summary>
-    private bool InkPointerMove(string source, int id, Point pos)
+    private bool InkPointerMove(string source, int id, Point pos,
+                                double contactSize = 0)
     {
         if (!InkToolActive) return false;
         // Backstop (v0.7.11): a suppressed remainder move resets
@@ -966,7 +1006,8 @@ public sealed partial class PageCanvas : FrameworkElement
             return true;
         }
         if (_inkPointers.Count == 0) return false;
-        var ev = _inkPointers.Move(source, id, pos.X, pos.Y, NowMs);
+        var ev = _inkPointers.Move(source, id, pos.X, pos.Y, NowMs,
+                                   contactSize);
         if (ev == InkPointerEvent.Split)
         {
             // One shared id alternating between two fingers: the
@@ -1108,6 +1149,7 @@ public sealed partial class PageCanvas : FrameworkElement
         if (_palmActive) EndPalmErase(force: true);
         else _palm.Reset();
         _palmResetTimer.Stop();
+        _singlePalm.Reset();
         _inkPointers.Clear();
         ResetPinch();
         _inkPalmActive = false;
@@ -4270,8 +4312,20 @@ public sealed partial class PageCanvas : FrameworkElement
         // from a promoted-stylus/mouse writer is a second finger
         // (palm erase), never an adoption of that stroke. The
         // same finger's touch aliases near the writer and adopts.
+        // Sole contact: start single-palm classification. An
+        // adopted promoted stroke is an established writer and
+        // locks at once — it can never switch to the duster.
+        if (_contacts.Count == 1 && !rejected)
+            FeedSinglePalm(e.TouchDevice.Id, pos, contactSize,
+                           isDown: true,
+                           writerAlreadyEstablished:
+                               adoptionCandidate
+                               || (_touchWriting
+                                   && _touchWritingId
+                                      == e.TouchDevice.Id));
         if (PinchDown("touch", e.TouchDevice.Id, pos)) return;
-        if (InkPointerDown("touch", e.TouchDevice.Id, pos)) return;
+        if (InkPointerDown("touch", e.TouchDevice.Id, pos,
+                           contactSize)) return;
         if (rejected)
         {
             // Inert for writing (first finger wins), but a
@@ -4423,7 +4477,8 @@ public sealed partial class PageCanvas : FrameworkElement
             TrackTouchMove(e.TouchDevice.Id, rp, ContactSize(e, this));
             _lastTouchActivityUtc = DateTime.UtcNow;
             if (PinchMove("touch", e.TouchDevice.Id, rp)) { }
-            else if (InkPointerMove("touch", e.TouchDevice.Id, rp)) { }
+            else if (InkPointerMove("touch", e.TouchDevice.Id, rp,
+                                    ContactSize(e, this))) { }
             else if (_palmActive) PalmEraseStep();
             else TryStartPalmErase();
             e.Handled = true;
@@ -4454,7 +4509,26 @@ public sealed partial class PageCanvas : FrameworkElement
         // Second finger by move (down suppressed): palm erase at
         // the centroid, never a second line (v0.7.9).
         if (PinchMove("touch", e.TouchDevice.Id, pos)) return;
-        if (InkPointerMove("touch", e.TouchDevice.Id, pos)) return;
+        if (InkPointerMove("touch", e.TouchDevice.Id, pos,
+                           contactSize)) return;
+
+        // Single-palm proof on the sole contact: averaged large
+        // size + rub travel. A contact the classifier is not
+        // tracking (resumed remaining finger) begins here locked
+        // as writer if it is already writing — never a switch.
+        if (_contacts.Count == 1)
+        {
+            var spIntent = _singlePalm.ContactId == e.TouchDevice.Id
+                ? FeedSinglePalm(e.TouchDevice.Id, pos, contactSize,
+                                 isDown: false)
+                : FeedSinglePalm(e.TouchDevice.Id, pos, contactSize,
+                                 isDown: true,
+                                 writerAlreadyEstablished:
+                                     _touchWriting);
+            if (spIntent == SinglePalmIntent.Palm && !_palmActive
+                && TryStartPalmErase())
+                return;
+        }
 
         if (StylusWriting && !_touchWriting) return; // resting hand
         if (_touchEditing)
@@ -4592,6 +4666,20 @@ public sealed partial class PageCanvas : FrameworkElement
     protected override void OnTouchUp(TouchEventArgs e)
     {
         _lastTouchActivityUtc = DateTime.UtcNow;
+        // Single-palm contact lifting ends its erase session as
+        // one undo (below-2 multi-contact rule must not strand
+        // it); diagnostic summary logs candidate/palm contacts.
+        if (_singlePalm.ContactId == e.TouchDevice.Id)
+        {
+            bool wasSinglePalm = _palmActive && _palm.IsSinglePalm
+                                 && _contacts.Count <= 1;
+            if (_singlePalm.EverCandidate
+                || _singlePalm.Intent == SinglePalmIntent.Palm)
+                LogInput("singlePalm up " + _singlePalm.Diagnostic(),
+                         force: true);
+            _singlePalm.End(e.TouchDevice.Id);
+            if (wasSinglePalm) EndPalmErase(force: true);
+        }
         if (PinchUp("touch", e.TouchDevice.Id))
         {
             TrackTouchRemove(e.TouchDevice.Id);
@@ -4619,8 +4707,10 @@ public sealed partial class PageCanvas : FrameworkElement
             e.TouchDevice.Capture(null);
             if (_palmActive)
             {
-                // Below 3 contacts the hand erase ends (2 never erase).
-                if (_contacts.Count < PalmLogic.RubContactCount)
+                // Below 2 contacts the hand erase ends, unless the
+                // remaining contact is the proven single palm.
+                if (_contacts.Count < PalmLogic.RubContactCount
+                    && !_palm.IsSinglePalm)
                     EndPalmErase();
                 else PalmEraseStep();
             }
@@ -4667,9 +4757,11 @@ public sealed partial class PageCanvas : FrameworkElement
         e.TouchDevice.Capture(null);
         if (_palmActive)
         {
-            // Hand erase ends below 3 contacts; one undo unit.
-            // Tool was never switched, so the pen is live again at once.
-            if (_contacts.Count < PalmLogic.RubContactCount)
+            // Hand erase ends below 2 contacts; one undo unit.
+            // Tool was never switched, so the pen is live again at
+            // once. A proven single palm continues at 1 contact.
+            if (_contacts.Count < PalmLogic.RubContactCount
+                && !_palm.IsSinglePalm)
                 EndPalmErase();
             else PalmEraseStep();
             e.Handled = true;
@@ -4711,7 +4803,12 @@ public sealed partial class PageCanvas : FrameworkElement
     private bool TryStartPalmErase()
     {
         if (_palmActive) return true;
-        if (_touchWriting && _contacts.Count == 1) return false;
+        // One contact writes, always — unless the classifier has
+        // proven a rubbing palm (averaged size + travel, writer
+        // locked out). Resting/flat single contacts never erase.
+        if (_contacts.Count == 1
+            && _singlePalm.Intent != SinglePalmIntent.Palm)
+            return false;
         if (PageSwapPending) return false; // never erase the wrong page
         if (_contacts.Count == 0) return false;
         // ALL contacts, rejected-for-writing included: first
@@ -4720,11 +4817,16 @@ public sealed partial class PageCanvas : FrameworkElement
         var all = _contacts.AllContacts;
         var (cx, cy, _) = PalmLogic.Centroid(
             all.Select(t => (t.X, t.Y)).ToList());
-        // v0.7.12: 3+ contacts erase immediately; 2 never erase.
-        var phase = _palm.ObserveContacts(Tool,
-            all.Select(t => (t.Id, t.X, t.Y, t.Size)).ToList(),
-            StylusWriting);
-        string sig = $"{Tool}|{_contacts.Count}|{phase}|{StylusWriting}";
+        // 3+ contacts erase immediately; 2 erase on rub proof;
+        // 1 erases only as a proven single palm (above).
+        var phase = _contacts.Count == 1
+            ? _palm.ObserveSinglePalm(Tool, qualified: true,
+                                      StylusWriting)
+            : _palm.ObserveContacts(Tool,
+                all.Select(t => (t.Id, t.X, t.Y, t.Size)).ToList(),
+                StylusWriting);
+        string sig = $"{Tool}|{_contacts.Count}|{phase}|{StylusWriting}" +
+                     $"|{_singlePalm.Intent}";
         if (sig != _lastPalmLogSig)
         {
             _lastPalmLogSig = sig;
@@ -4740,7 +4842,10 @@ public sealed partial class PageCanvas : FrameworkElement
         {
             bool young = (DateTime.UtcNow - _liveStrokeStartedUtc)
                          .TotalMilliseconds < 1200;
-            if (young) CancelTouchInk();
+            // Single palm: the stroke is tentative candidate ink
+            // (an established writer could never qualify), so it
+            // is always discarded, never committed under the rub.
+            if (young || _contacts.Count == 1) CancelTouchInk();
             else EndTouchInk();
         }
         else if (_drag == DragMode.Draw)

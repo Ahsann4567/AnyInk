@@ -367,6 +367,12 @@ public partial class MainWindow : Window
 
     private async void Open_Click(object sender, RoutedEventArgs e)
     {
+        try { await Open_ClickAsync(); }
+        catch (Exception ex) { ErrorLog.Append(ex, "Open_Click"); }
+    }
+
+    private async Task Open_ClickAsync()
+    {
         var dialog = new OpenFileDialog
         {
             Title = "Open PDFs, images or projects (select many)",
@@ -1313,6 +1319,7 @@ public partial class MainWindow : Window
             Topmost = true;
             _fullscreen = true;
             Services.WindowsTouchGestures.Acquire("fullscreen");
+            Services.WindowsTouchGestures.Apply(System.Windows.PresentationSource.FromVisual(this) as System.Windows.Interop.HwndSource, "fullscreen");
             ReclampAfterResize();
 
             // Fullscreen: page moves up/down only, never left/right —
@@ -1348,6 +1355,7 @@ public partial class MainWindow : Window
             // bar while _fullscreen is true, so refreshing first left
             // the tab bar collapsed after exiting fullscreen.
             _fullscreen = false;
+            Services.WindowsTouchGestures.Restore(System.Windows.PresentationSource.FromVisual(this) as System.Windows.Interop.HwndSource, "exit-fullscreen");
             Services.WindowsTouchGestures.Release("exit-fullscreen");
             RefreshTabBar(); // tab bar back: switch tabs windowed
             Canvas.ShiftOffset(0, -_fullscreenShiftApplied);
@@ -1422,6 +1430,16 @@ public partial class MainWindow : Window
 
     private async void ExportPdf_Click(object sender, RoutedEventArgs e)
     {
+        try { await ExportPdf_ClickAsync(); }
+        catch (Exception ex)
+        {
+            ErrorLog.Append(ex, "ExportPdf_Click");
+            try { SetBusy(false); } catch { /* overlay reset is best-effort */ }
+        }
+    }
+
+    private async Task ExportPdf_ClickAsync()
+    {
         if (_doc == null) return;
         var dialog = new SaveFileDialog
         {
@@ -1452,6 +1470,16 @@ public partial class MainWindow : Window
     }
 
     private async void ExportPng_Click(object sender, RoutedEventArgs e)
+    {
+        try { await ExportPng_ClickAsync(); }
+        catch (Exception ex)
+        {
+            ErrorLog.Append(ex, "ExportPng_Click");
+            try { SetBusy(false); } catch { /* overlay reset is best-effort */ }
+        }
+    }
+
+    private async Task ExportPng_ClickAsync()
     {
         if (_doc == null) return;
         var dialog = new SaveFileDialog
@@ -1681,6 +1709,7 @@ public partial class MainWindow : Window
             return;
         }
         _closing = true;
+        Services.WindowsTouchGestures.Restore(System.Windows.PresentationSource.FromVisual(this) as System.Windows.Interop.HwndSource, "app-close");
         Services.WindowsTouchGestures.ReleaseAll("app-close");
         FlushInkSettings();
         CloseScreenAnnotateWindows();
@@ -1693,7 +1722,9 @@ public partial class MainWindow : Window
         _downloadCts?.Cancel();
         try { SaveCurrentSync(); }
         catch (Exception ex) { ErrorLog.Append(ex, "OnClosing:autosave"); }
-        try { SaveSession(cleanShutdown: true); } // normal close: no recovery prompt
+        // Normal close: no recovery prompt. Fatal close: keep
+        // CleanShutdown=false so recovery is offered next start.
+        try { SaveSession(cleanShutdown: !EmergencyClosing); }
         catch (Exception ex) { ErrorLog.Append(ex, "OnClosing:session"); }
         base.OnClosing(e);
     }
@@ -1809,6 +1840,12 @@ public partial class MainWindow : Window
     }
 
     private async void Window_Drop(object sender, DragEventArgs e)
+    {
+        try { await Window_DropAsync(e); }
+        catch (Exception ex) { ErrorLog.Append(ex, "Window_Drop"); }
+    }
+
+    private async Task Window_DropAsync(DragEventArgs e)
     {
         // Many files and/or folders at once.
         if (e.Data.GetData(DataFormats.FileDrop) is string[] files && files.Length > 0)

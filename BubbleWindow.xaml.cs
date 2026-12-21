@@ -69,20 +69,7 @@ public partial class BubbleWindow : Window
     {
         base.OnMouseMove(e);
         if (!_dragging) return;
-        var now = PointToScreen(e.GetPosition(this));
-        double dx = now.X - _dragStartScreen.X;
-        double dy = now.Y - _dragStartScreen.Y;
-        // PointToScreen is physical px; threshold in DIP is close enough.
-        if (!ChromeLogic.IsTap(dx, dy)) _moved = true;
-        if (!_moved) return;
-        var dpi = System.Windows.Media.VisualTreeHelper.GetDpi(this);
-        // Never drag the bubble off-screen and lose it.
-        Left = Math.Clamp(_windowStart.X + dx / dpi.DpiScaleX,
-            SystemParameters.VirtualScreenLeft,
-            SystemParameters.VirtualScreenLeft + SystemParameters.VirtualScreenWidth - ActualWidth);
-        Top = Math.Clamp(_windowStart.Y + dy / dpi.DpiScaleY,
-            SystemParameters.VirtualScreenTop,
-            SystemParameters.VirtualScreenTop + SystemParameters.VirtualScreenHeight - ActualHeight);
+        DragTo(PointToScreen(e.GetPosition(this)));
     }
 
     protected override void OnMouseLeftButtonUp(MouseButtonEventArgs e)
@@ -93,5 +80,74 @@ public partial class BubbleWindow : Window
         ReleaseMouseCapture();
         if (!_moved) Tapped?.Invoke();
         e.Handled = true;
+    }
+
+    // Smartboard finger / passive stylus: these arrive as touch or
+    // stylus, not always as promoted mouse, so the bubble would not
+    // float/drag at all on the board. Same drag-or-tap as mouse.
+    protected override void OnTouchDown(TouchEventArgs e)
+    {
+        base.OnTouchDown(e);
+        _dragging = true; _moved = false;
+        _dragStartScreen = PointToScreen(e.GetTouchPoint(this).Position);
+        _windowStart = new Point(Left, Top);
+        CaptureTouch(e.TouchDevice);
+        e.Handled = true;
+    }
+    protected override void OnTouchMove(TouchEventArgs e)
+    {
+        base.OnTouchMove(e);
+        if (!_dragging) return;
+        DragTo(PointToScreen(e.GetTouchPoint(this).Position));
+        e.Handled = true;
+    }
+    protected override void OnTouchUp(TouchEventArgs e)
+    {
+        base.OnTouchUp(e);
+        if (!_dragging) return;
+        _dragging = false;
+        ReleaseTouchCapture(e.TouchDevice);
+        if (!_moved) Tapped?.Invoke();
+        e.Handled = true;
+    }
+    protected override void OnStylusDown(StylusDownEventArgs e)
+    {
+        // Real pen and finger-as-stylus both float the bubble.
+        base.OnStylusDown(e);
+        _dragging = true; _moved = false;
+        _dragStartScreen = PointToScreen(e.GetPosition(this));
+        _windowStart = new Point(Left, Top);
+        CaptureStylus();
+        e.Handled = true;
+    }
+    protected override void OnStylusMove(StylusEventArgs e)
+    {
+        base.OnStylusMove(e);
+        if (!_dragging) return;
+        DragTo(PointToScreen(e.GetPosition(this)));
+        e.Handled = true;
+    }
+    protected override void OnStylusUp(StylusEventArgs e)
+    {
+        base.OnStylusUp(e);
+        if (!_dragging) return;
+        _dragging = false;
+        ReleaseStylusCapture();
+        if (!_moved) Tapped?.Invoke();
+        e.Handled = true;
+    }
+    private void DragTo(Point now)
+    {
+        double dx = now.X - _dragStartScreen.X;
+        double dy = now.Y - _dragStartScreen.Y;
+        if (!ChromeLogic.IsTap(dx, dy)) _moved = true;
+        if (!_moved) return;
+        var dpi = System.Windows.Media.VisualTreeHelper.GetDpi(this);
+        Left = Math.Clamp(_windowStart.X + dx / dpi.DpiScaleX,
+            SystemParameters.VirtualScreenLeft,
+            SystemParameters.VirtualScreenLeft + SystemParameters.VirtualScreenWidth - ActualWidth);
+        Top = Math.Clamp(_windowStart.Y + dy / dpi.DpiScaleY,
+            SystemParameters.VirtualScreenTop,
+            SystemParameters.VirtualScreenTop + SystemParameters.VirtualScreenHeight - ActualHeight);
     }
 }

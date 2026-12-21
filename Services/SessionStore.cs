@@ -50,7 +50,12 @@ public static class SessionStore
                     return data;
                 }
             }
-            catch { /* fall through to .bak */ }
+            catch (Exception ex)
+            {
+                // Fall through to .bak; a corrupt journal loses the
+                // recovery offer, so leave a trace.
+                ErrorLog.Append(ex, "SessionStore.Load");
+            }
         }
         return null;
     }
@@ -64,12 +69,21 @@ public static class SessionStore
             Directory.CreateDirectory(appDataDir);
             string file = Path.Combine(appDataDir, "session.json");
             string tmp = file + ".tmp";
-            File.WriteAllText(tmp, JsonSerializer.Serialize(data, JsonOptions));
+            // fsync before the move: the journal's whole job is
+            // surviving a crash/power cut, so its bytes must be on
+            // disk, not only in the OS cache.
+            AnnotationStore.WriteTextDurable(
+                tmp, JsonSerializer.Serialize(data, JsonOptions));
             if (File.Exists(file))
                 File.Copy(file, file + ".bak", overwrite: true);
             File.Move(tmp, file, overwrite: true);
         }
-        catch { /* session journal is best-effort */ }
+        catch (Exception ex)
+        {
+            // Session journal is best-effort, but a failing journal
+            // silently kills crash recovery — log it.
+            ErrorLog.Append(ex, "SessionStore.Save");
+        }
     }
 
     /// <summary>

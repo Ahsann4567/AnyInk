@@ -46,14 +46,21 @@ public static class AnnotationStore
             string root = Environment.GetFolderPath(
                 Environment.SpecialFolder.ApplicationData);
             string dir = Path.Combine(root, "AnyInk");
+            // Assign before migrating: ErrorLog resolves AppDataDir,
+            // so logging a migration failure must not re-enter here.
+            _appDataDir = dir;
             try
             {
                 string legacy = Path.Combine(root, "AhsAnnotate");
                 if (!Directory.Exists(dir) && Directory.Exists(legacy))
                     CopyTree(legacy, dir);
             }
-            catch { /* migration is best-effort; fresh dir still works */ }
-            return _appDataDir = dir;
+            catch (Exception ex)
+            {
+                // Migration is best-effort; fresh dir still works.
+                ErrorLog.Append(ex, "AnnotationStore.AppDataMigration");
+            }
+            return dir;
         }
     }
 
@@ -90,10 +97,28 @@ public static class AnnotationStore
         string safeId = string.Concat(pageId.Where(c => char.IsLetterOrDigit(c) || c == '-'));
         string name = (safeId.Length > 0 ? safeId : Guid.NewGuid().ToString("N")) + ".png";
         string tmp = Path.Combine(dir, name + ".tmp");
-        File.WriteAllBytes(tmp, pngBytes);
+        WriteBytesDurable(tmp, pngBytes);
         File.Move(tmp, Path.Combine(dir, name), overwrite: true);
         return name;
     }
+
+    /// <summary>Writes bytes and flushes them to disk (fsync)
+    /// before returning, so the atomic tmp+move/replace that
+    /// follows can never rename a name whose contents a power cut
+    /// then loses. Autosave/session writes only — never on the
+    /// pen-input path.</summary>
+    internal static void WriteBytesDurable(string path, byte[] bytes)
+    {
+        using var stream = new FileStream(path, FileMode.Create,
+            FileAccess.Write, FileShare.None);
+        stream.Write(bytes, 0, bytes.Length);
+        stream.Flush(flushToDisk: true);
+    }
+
+    /// <summary>UTF-8 (no BOM, same as File.WriteAllText) durable
+    /// variant of <see cref="WriteBytesDurable"/>.</summary>
+    internal static void WriteTextDurable(string path, string text) =>
+        WriteBytesDurable(path, Encoding.UTF8.GetBytes(text));
 
     /// <summary>Full path of an added image page's PNG, or null.</summary>
     public static string? PageImagePath(string sourcePath, Models.PageEntry entry)
@@ -148,7 +173,11 @@ public static class AnnotationStore
     {
         string file;
         try { file = PathFor(annotationsDir, sourcePath); }
-        catch { return Empty(originalSizes); }
+        catch (Exception ex)
+        {
+            ErrorLog.Append(ex, "AnnotationStore.LoadDocument:path");
+            return Empty(originalSizes);
+        }
 
         foreach (string candidate in new[] { file, file + ".bak" })
         {
@@ -157,10 +186,16 @@ public static class AnnotationStore
                 if (!File.Exists(candidate)) continue;
                 var loaded = ParseDocument(File.ReadAllText(candidate), originalSizes);
                 if (loaded != null) return loaded;
+                // File exists but does not parse: ink may be lost,
+                // that is always worth a log line (not per-entry
+                // badge checks — those stay silent in HasAnnotations).
+                ErrorLog.Append(null,
+                    "AnnotationStore.LoadDocument:unparseable " + candidate);
             }
-            catch
+            catch (Exception ex)
             {
                 // Corrupt main copy: fall through to the .bak copy.
+                ErrorLog.Append(ex, "AnnotationStore.LoadDocument");
             }
         }
         return Empty(originalSizes);
@@ -176,7 +211,12 @@ public static class AnnotationStore
     {
         loaded = Empty(originalSizes);
         string file;
-        try { file = PathFor(sourcePath); } catch { return false; }
+        try { file = PathFor(sourcePath); }
+        catch (Exception ex)
+        {
+            ErrorLog.Append(ex, "AnnotationStore.TryLoadDocument:path");
+            return false;
+        }
         foreach (string candidate in new[] { file, file + ".bak" })
         {
             try
@@ -184,8 +224,13 @@ public static class AnnotationStore
                 if (!File.Exists(candidate)) continue;
                 var parsed = ParseDocument(File.ReadAllText(candidate), originalSizes);
                 if (parsed != null) { loaded = parsed; return true; }
+                ErrorLog.Append(null,
+                    "AnnotationStore.TryLoadDocument:unparseable " + candidate);
             }
-            catch { }
+            catch (Exception ex)
+            {
+                ErrorLog.Append(ex, "AnnotationStore.TryLoadDocument");
+            }
         }
         return false;
     }
@@ -332,7 +377,7 @@ public static class AnnotationStore
             };
             string file = PathFor(annotationsDir, sourcePath);
             string tmp = file + "." + Guid.NewGuid().ToString("N") + ".tmp";
-            File.WriteAllText(tmp, JsonSerializer.Serialize(doc, JsonOptions));
+            WriteTextDurable(tmp, JsonSerializer.Serialize(doc, JsonOptions));
             // Atomic replace keeping previous good copy as .bak
             // (no whole-file copy: audit write amplification).
             if (File.Exists(file))
@@ -340,9 +385,11 @@ public static class AnnotationStore
             else
                 File.Move(tmp, file);
         }
-        catch
+        catch (Exception ex)
         {
             // Autosave is best-effort; never crash the app over it.
+            // But a silently failing autosave loses ink, so log it.
+            ErrorLog.Append(ex, "AnnotationStore.Save");
         }
     }
 }
@@ -370,7 +417,7 @@ public static class RecentColorsStore
         {
             Directory.CreateDirectory(AnnotationStore.AppDataDir);
             string tmp = FilePath + ".tmp";
-            File.WriteAllText(tmp, JsonSerializer.Serialize(colors));
+            AnnotationStore.WriteTextDurable(tmp, JsonSerializer.Serialize(colors));
             File.Move(tmp, FilePath, overwrite: true);
         }
         catch { /* best-effort */ }

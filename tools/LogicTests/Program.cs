@@ -2201,13 +2201,20 @@ Check(InkDynamics.FingerPressure(0) == 0.5 &&
     Check(cx == 0, "v0.7.17 preserveX no blank right");
     var (cx2, _) = ViewGeometry.ClampOffset(1000, 600, 500, 700, 2.4, -999, 0, preserveX: true);
     Check(cx2 == -200, "v0.7.17 preserveX clamped left");
-    // Update helper: Stop + quoted relaunch arg with spaces.
-    string script = AhsAnnotate.Services.UpdateService.BuildHelperScript(
-        123, @"C:\AnyInk\AnyInk.exe", @"C:\Temp\AnyInk.exe", @"C:\My Documents\lesson.pdf");
-    Check(script.Contains("$ErrorActionPreference = 'Stop'"),
-          "v0.7.17 update helper stop on error");
-    Check(script.Contains("\"C:\\My Documents\\lesson.pdf\""),
-          "v0.7.17 update relaunch arg quoted");
+    // Update helper: --apply-update args round-trip, relaunch path
+    // with spaces carried as one argument (ArgumentList, no quoting).
+    string relaunchPath = System.IO.Path.Combine(
+        System.IO.Path.GetTempPath(), "My Documents", "lesson.pdf");
+    string[] helperArgs = AhsAnnotate.Services.UpdateService.BuildApplyUpdateArguments(
+        123,
+        System.IO.Path.Combine(System.IO.Path.GetTempPath(), "AnyInk.exe"),
+        System.IO.Path.Combine(System.IO.Path.GetTempPath(), "AnyInk-1.0.2.exe"),
+        null, relaunchPath);
+    Check(AhsAnnotate.Services.UpdateService.TryParseApplyUpdateArgs(
+              helperArgs, out var helperReq) &&
+          helperReq!.ProcessId == 123 && helperReq.Sha256Digest == null &&
+          helperReq.RelaunchArgument == relaunchPath,
+          "update helper args round-trip (no PowerShell)");
     // Shell working directory drive root.
     Check(AhsAnnotate.Services.ShellLogic.WorkingDirectory(@"C:\AnyInk.exe") == @"C:\",
           "v0.7.17 shell root working dir");
@@ -2419,5 +2426,345 @@ Check(PinchZoomLogic.Factor(200,400)==1.22, "pinch factor clamped");
     Check(ShapeGeometry.TableLineHit(rot, 100, 100, 2) != null,
           "rotated table centre line hit");
 }
+
+// Single large-contact palm (board merges palm into one contact):
+// averaged size + rub proof only; resting/flat finger never
+// erases; established writer never switches.
+{
+    var low = SinglePalmClassifier.ThresholdsFor(PalmSensitivity.Low);
+    var med = SinglePalmClassifier.ThresholdsFor(PalmSensitivity.Medium);
+    var high = SinglePalmClassifier.ThresholdsFor(PalmSensitivity.High);
+    Check(low.EnterDip > med.EnterDip && med.EnterDip > high.EnterDip
+          && med.ExitDip < med.EnterDip && med.MinSamples == 3
+          && high.MinSamples == 2
+          && new SinglePalmClassifier().Sensitivity
+             == PalmSensitivity.Medium
+          && SinglePalmClassifier.ParseSensitivity("high")
+             == PalmSensitivity.High
+          && SinglePalmClassifier.ParseSensitivity("bogus")
+             == PalmSensitivity.Medium,
+          "singlePalm: sensitivity thresholds, Medium default");
+
+    // Rubbing palm heel at Medium: 90 DIP average over 3 frames
+    // plus travel qualifies; then size shrinking keeps Palm lock.
+    var palm = new SinglePalmClassifier();
+    Check(palm.Begin(1, 90, 100, 100, 0) == SinglePalmIntent.Candidate
+          && palm.Observe(1, 92, 110, 100, 16)
+             == SinglePalmIntent.Candidate
+          && palm.Observe(1, 88, 122, 100, 32)
+             == SinglePalmIntent.Palm
+          && palm.Observe(1, 40, 140, 100, 48)
+             == SinglePalmIntent.Palm
+          && palm.Diagnostic().Contains("avgSize=")
+          && palm.Diagnostic().Contains("sensitivity=Medium"),
+          "singlePalm: averaged large contact + rub = palm, locked");
+    Check(palm.End(1) && palm.Intent == SinglePalmIntent.None,
+          "singlePalm: lift resets, candidate reported for log");
+
+    // Resting palm: huge but stationary never erases.
+    var rest = new SinglePalmClassifier();
+    rest.Begin(1, 95, 100, 100, 0);
+    rest.Observe(1, 95, 101, 100, 100);
+    Check(rest.Observe(1, 95, 100, 101, 300)
+          == SinglePalmIntent.Candidate,
+          "singlePalm: resting large contact never erases");
+
+    // Flat finger writing (55 DIP) locks Writer by travel; later
+    // flattening to 95 in the same contact never switches.
+    var flat = new SinglePalmClassifier();
+    flat.Begin(1, 55, 0, 0, 0);
+    flat.Observe(1, 56, 14, 0, 16);
+    Check(flat.Observe(1, 55, 28, 0, 32) == SinglePalmIntent.Writer
+          && flat.Observe(1, 95, 60, 0, 64)
+             == SinglePalmIntent.Writer
+          && flat.Observe(1, 95, 90, 0, 96)
+             == SinglePalmIntent.Writer,
+          "singlePalm: flat finger writes, intent lock holds");
+
+    // Adopted established writer: huge size from the first touch
+    // frame still never becomes a palm.
+    var adopted = new SinglePalmClassifier();
+    Check(adopted.Begin(1, 95, 0, 0, 0,
+                        writerAlreadyEstablished: true)
+          == SinglePalmIntent.Writer
+          && adopted.Observe(1, 95, 40, 0, 32)
+             == SinglePalmIntent.Writer,
+          "singlePalm: established writer never switches");
+
+    // One size spike cannot qualify (multi-frame average), and
+    // hysteresis keeps/drops the candidate at the exit threshold.
+    var spike = new SinglePalmClassifier();
+    spike.Begin(1, 130, 0, 0, 0);
+    spike.Observe(1, 40, 4, 0, 16); // avg 85: candidate
+    Check(spike.Observe(1, 40, 8, 0, 32)
+          == SinglePalmIntent.Candidate // avg 70 > exit 62: held
+          && spike.Observe(1, 40, 12, 0, 48)
+             == SinglePalmIntent.Undecided, // avg 40 < exit: dropped
+          "singlePalm: spike averaged out, hysteresis exit");
+
+    // Ambiguous size (70) travelling far locks Writer; unknown
+    // size (0) also locks Writer and late size cannot switch.
+    var amb = new SinglePalmClassifier();
+    amb.Begin(1, 70, 0, 0, 0);
+    amb.Observe(1, 70, 40, 0, 16);
+    Check(amb.Observe(1, 70, 80, 0, 32) == SinglePalmIntent.Writer
+          && amb.Observe(1, 95, 120, 0, 48)
+             == SinglePalmIntent.Writer,
+          "singlePalm: ambiguous long contact locks writer");
+    var unknown = new SinglePalmClassifier();
+    unknown.Begin(1, 0, 0, 0, 0);
+    Check(unknown.Observe(1, 0, 30, 0, 16)
+          == SinglePalmIntent.Writer
+          && unknown.Observe(1, 95, 60, 0, 32)
+             == SinglePalmIntent.Writer,
+          "singlePalm: size-less board writes, late size ignored");
+
+    // Suppression: second contact / stylus writing / non-ink tool
+    // never qualify a large rubbing contact.
+    var supp = new SinglePalmClassifier();
+    supp.Begin(1, 90, 0, 0, 0);
+    supp.Observe(1, 90, 12, 0, 16, contactCount: 2);
+    Check(supp.Observe(1, 90, 24, 0, 32, contactCount: 2)
+          != SinglePalmIntent.Palm
+          && supp.Observe(1, 90, 36, 0, 48, stylusWriting: true)
+             != SinglePalmIntent.Palm
+          && supp.Observe(1, 90, 48, 0, 64, inkTool: false)
+             != SinglePalmIntent.Palm,
+          "singlePalm: multi/stylus/non-ink never qualify");
+
+    // Sensitivity: 70 DIP rub qualifies only at High; 90 DIP rub
+    // does not qualify at Low (needs 96 average + longer rub).
+    var hi = new SinglePalmClassifier
+        { Sensitivity = PalmSensitivity.High };
+    hi.Begin(1, 70, 0, 0, 0);
+    Check(hi.Observe(1, 70, 16, 0, 16) == SinglePalmIntent.Palm,
+          "singlePalm: High sensitivity qualifies smaller palm");
+    var lo = new SinglePalmClassifier
+        { Sensitivity = PalmSensitivity.Low };
+    lo.Begin(1, 90, 0, 0, 0);
+    lo.Observe(1, 90, 16, 0, 16);
+    Check(lo.Observe(1, 90, 32, 0, 32) != SinglePalmIntent.Palm,
+          "singlePalm: Low sensitivity rejects 90 DIP contact");
+    // Sensitivity change mid-contact does not re-judge it.
+    lo.Sensitivity = PalmSensitivity.High;
+    Check(lo.Observe(1, 90, 48, 0, 48) != SinglePalmIntent.Palm
+          && lo.ActiveSensitivity == PalmSensitivity.Low,
+          "singlePalm: mid-contact sensitivity change inert");
+
+    // Palm machine: qualified single palm erases and continues at
+    // one contact; unqualified/stylus/pointer never start it.
+    var machine = new PalmGestureMachine();
+    Check(machine.ObserveSinglePalm(ToolKind.Pen, false, false)
+          == PalmPhase.Idle
+          && machine.ObserveSinglePalm(ToolKind.Pointer, true, false)
+             == PalmPhase.Idle
+          && machine.ObserveSinglePalm(ToolKind.Pen, true, true)
+             == PalmPhase.Idle
+          && machine.ObserveSinglePalm(ToolKind.Pen, true, false)
+             == PalmPhase.Erasing
+          && machine.IsSinglePalm
+          && machine.Observe(ToolKind.Pen, 1, 90, false, 10, 0)
+             == PalmPhase.Erasing
+          && machine.Lift() == ToolKind.Pen
+          && !machine.IsSinglePalm && !machine.IsErasing,
+          "singlePalm: machine session continues at 1, lift ends");
+
+    // Ink pointer tracker carries contact size + writer proof;
+    // size-less alias flavours do not erase the reported size.
+    var sized = new InkPointerTracker();
+    sized.Down("touch", 1, 100, 100, 0, contactSizeDip: 90);
+    sized.Down("stylus", 7, 102, 100, 4);
+    Check(sized.Count == 1 && sized.SingleContactSizeDip == 90
+          && sized.MaxContactSizeDip == 90
+          && !sized.IsEstablishedWriter(100),
+          "singlePalm: tracker keeps touch size across alias");
+    sized.Move("touch", 1, 130, 100, 100, contactSizeDip: 55);
+    Check(sized.SingleContactSizeDip == 55
+          && sized.IsEstablishedWriter(100),
+          "singlePalm: tracker size updates, writer established");
+}
+
+
+// ----- Security: update digest/hosts/helper + .ink limits -----
+{
+    string hex = new string('a', 64);
+    string withDigest = $$"""
+        {"tag_name":"v9.9.9","html_url":"https://github.com/Ahsann4567/AnyInk/releases/tag/v9.9.9",
+         "assets":[{"name":"AnyInk.exe","size":222,"digest":"sha256:{{hex.ToUpperInvariant()}}",
+          "browser_download_url":"https://github.com/Ahsann4567/AnyInk/releases/download/v9.9.9/AnyInk.exe"}]}
+        """;
+    var rd = UpdateService.ParseRelease(withDigest, new AppVersion(1, 0, 1));
+    Check(rd.Status == UpdateCheckStatus.UpdateAvailable &&
+          rd.Info!.Sha256Digest == hex,
+          "asset sha256 digest parsed + normalised");
+    string badDigest = withDigest.Replace("sha256:" + hex.ToUpperInvariant(),
+                                          "sha256:not-hex");
+    Check(UpdateService.ParseRelease(badDigest, new AppVersion(1, 0, 1)).Status
+              == UpdateCheckStatus.NoAsset,
+          "malformed digest asset not offered (fail closed)");
+    string noDigest = withDigest.Replace(
+        "\"digest\":\"sha256:" + hex.ToUpperInvariant() + "\",", "");
+    var rn = UpdateService.ParseRelease(noDigest, new AppVersion(1, 0, 1));
+    Check(rn.Status == UpdateCheckStatus.UpdateAvailable &&
+          rn.Info!.Sha256Digest == null,
+          "absent digest keeps size/MZ path");
+    Check(UpdateService.TryNormalizeSha256Digest("sha256:" + hex) == hex &&
+          UpdateService.TryNormalizeSha256Digest(hex) == hex &&
+          UpdateService.TryNormalizeSha256Digest("md5:" + hex) == null &&
+          UpdateService.TryNormalizeSha256Digest("sha256:abc") == null &&
+          UpdateService.TryNormalizeSha256Digest(null) == null,
+          "digest normalisation strict");
+
+    Check(UpdateService.IsTrustedDownloadUrl(
+              "https://github.com/Ahsann4567/AnyInk/releases/download/v1/AnyInk.exe") &&
+          UpdateService.IsTrustedDownloadUrl(
+              "https://release-assets.githubusercontent.com/x?sig=1") &&
+          UpdateService.IsTrustedDownloadUrl(
+              "https://objects.githubusercontent.com/x") &&
+          !UpdateService.IsTrustedDownloadUrl(
+              "https://raw.githubusercontent.com/x") &&
+          !UpdateService.IsTrustedDownloadUrl(
+              "https://github.com.evil.example/x") &&
+          !UpdateService.IsTrustedDownloadUrl(
+              "https://evilgithubusercontent.com/x") &&
+          !UpdateService.IsTrustedDownloadUrl("http://github.com/x") &&
+          !UpdateService.IsTrustedDownloadUrl("https://github.com:8443/x"),
+          "download host allowlist exact (no wildcard subdomains)");
+
+    string dir = Path.Combine(Path.GetTempPath(),
+        "anyink-sec-" + Guid.NewGuid().ToString("N"));
+    Directory.CreateDirectory(dir);
+    try
+    {
+        // Digest verification against a real file.
+        string f = Path.Combine(dir, "AnyInk-9.9.9.exe");
+        File.WriteAllBytes(f, new byte[] { (byte)'M', (byte)'Z', 1, 2, 3 });
+        string real = UpdateService.ComputeSha256Hex(f);
+        Check(UpdateService.Sha256MatchesFile(f, "sha256:" + real) &&
+              !UpdateService.Sha256MatchesFile(f, hex) &&
+              !UpdateService.Sha256MatchesFile(f, "junk"),
+              "sha256 file verification");
+
+        // Helper argument validation.
+        Check(!UpdateService.TryParseApplyUpdateArgs(
+                  new[] { "--apply-update", "0", @"C:\A\AnyInk.exe",
+                          @"C:\T\AnyInk-9.9.9.exe", "-" }, out _),
+              "helper rejects pid 0");
+        Check(!UpdateService.TryParseApplyUpdateArgs(
+                  new[] { "--apply-update", "5",
+                          Path.Combine(dir, "AnyInk.exe"),
+                          Path.Combine(dir, "evil.exe"), "-" }, out _),
+              "helper rejects non-AnyInk-<version> source");
+        Check(!UpdateService.TryParseApplyUpdateArgs(
+                  new[] { "--apply-update", "5", f, f, "-" }, out _),
+              "helper rejects target == source");
+        Check(!UpdateService.TryRunApplyUpdateHelper(
+                  new[] { @"C:\My Documents\lesson.pdf" }),
+              "normal launch is not a helper invocation");
+
+        // Full swap with a dead pid: target replaced, backup gone.
+        // (Relaunch of the fake MZ target fails harmlessly here.)
+        string target = Path.Combine(dir, "AnyInk.exe");
+        File.WriteAllBytes(target, new byte[] { (byte)'M', (byte)'Z', 9 });
+        byte[] newBytes = { (byte)'M', (byte)'Z', 7, 7, 7, 7 };
+        File.WriteAllBytes(f, newBytes);
+        string[] swapArgs = UpdateService.BuildApplyUpdateArguments(
+            int.MaxValue, target, f,
+            UpdateService.ComputeSha256Hex(f), null);
+        Check(UpdateService.TryRunApplyUpdateHelper(swapArgs) &&
+              File.ReadAllBytes(target).SequenceEqual(newBytes) &&
+              !File.Exists(target + ".old"),
+              "helper swaps exe and removes backup");
+        // Digest mismatch: swap refused, target untouched.
+        File.WriteAllBytes(f, new byte[] { (byte)'M', (byte)'Z', 1 });
+        string[] badArgs = UpdateService.BuildApplyUpdateArguments(
+            int.MaxValue, target, f, hex, null);
+        Check(UpdateService.TryRunApplyUpdateHelper(badArgs) &&
+              File.ReadAllBytes(target).SequenceEqual(newBytes),
+              "helper refuses digest mismatch, keeps old exe");
+
+        // Stale-download cleanup keeps a newer pending download.
+        string upd = Path.Combine(dir, "updates");
+        Directory.CreateDirectory(upd);
+        foreach (string n in new[] { "AnyInk-1.0.1.exe", "AnyInk-9.9.9.exe",
+                                     "AnyInk-9.9.9.exe.part",
+                                     "apply-update.ps1", "update.log" })
+            File.WriteAllText(Path.Combine(upd, n), "x");
+        int removed = UpdateService.CleanupStaleDownloads(
+            upd, new AppVersion(1, 0, 1));
+        Check(removed == 3 &&
+              File.Exists(Path.Combine(upd, "AnyInk-9.9.9.exe")) &&
+              File.Exists(Path.Combine(upd, "update.log")),
+              "stale download cleanup (.part/applied/ps1, keeps newer)");
+
+        // ----- .ink hardening -----
+        var sizes = new List<(double, double)> { (595, 842) };
+        string MakeZip(string name, string manifestJson,
+                       int extraEntries = 0, int manifestPad = 0)
+        {
+            string path = Path.Combine(dir, name);
+            using var stream = File.Create(path);
+            using var zip = new System.IO.Compression.ZipArchive(
+                stream, System.IO.Compression.ZipArchiveMode.Create);
+            void Add(string entryName, byte[] bytes)
+            {
+                var e = zip.CreateEntry(entryName);
+                using var es = e.Open();
+                es.Write(bytes, 0, bytes.Length);
+            }
+            Add("manifest.json", System.Text.Encoding.UTF8.GetBytes(
+                manifestJson + new string(' ', manifestPad)));
+            Add("document.pdf", new byte[] { 0x25, 0x50, 0x44, 0x46 });
+            for (int i = 0; i < extraEntries; i++)
+                Add($"page-images/p{i}.png", new byte[] { 1 });
+            return path;
+        }
+        string Manifest(int version, string kind, string ext) =>
+            "{\"Format\":\"AnyInk.Project\",\"Version\":" + version +
+            ",\"SourceKind\":\"" + kind + "\",\"SourceExtension\":\"" + ext + "\"}";
+        string LoadError(string path)
+        {
+            try { ProjectFile.Load(path, sizes); return ""; }
+            catch (Exception ex) { return ex.Message; }
+        }
+        Check(LoadError(MakeZip("v0.ink", Manifest(0, "pdf", ".pdf")))
+                  .Contains("damaged"),
+              "manifest version < 1 rejected friendly");
+        Check(LoadError(MakeZip("exe.ink", Manifest(1, "pdf", ".exe")))
+                  .Contains("damaged"),
+              "SourceExtension .exe rejected");
+        Check(LoadError(MakeZip("kind.ink", Manifest(1, "script", ".pdf")))
+                  .Contains("damaged"),
+              "unknown SourceKind rejected");
+        var img = ProjectFile.Load(
+            MakeZip("img.ink", Manifest(1, "image", ".PNG")), sizes);
+        Check(img.Manifest.SourceExtension == ".png",
+              "allowlisted SourceExtension normalised");
+        Check(ProjectFile.IsAllowedSourceExtension(".webp") &&
+              !ProjectFile.IsAllowedSourceExtension(".exe") &&
+              !ProjectFile.IsAllowedSourceExtension("../x.png") &&
+              ProjectFile.NormalizeSourceExtension("image", ".exe") == ".png",
+              "source extension allowlist helpers");
+        Check(LoadError(MakeZip("many.ink", Manifest(1, "pdf", ".pdf"),
+                                extraEntries: ProjectFile.MaxEntries))
+                  .Contains("larger"),
+              "zip entry-count cap enforced");
+        Check(LoadError(MakeZip("bigmanifest.ink", Manifest(1, "pdf", ".pdf"),
+                                manifestPad: (int)ProjectFile.MaxManifestBytes))
+                  .Contains("larger"),
+              "manifest size cap enforced");
+        string junk = Path.Combine(dir, "junk2.ink");
+        File.WriteAllText(junk, "not a zip at all");
+        string junkError = LoadError(junk);
+        Check(junkError.Contains("damaged") &&
+              !junkError.Contains("Central Directory"),
+              "corrupt zip gives friendly error, no internals");
+    }
+    finally
+    {
+        try { Directory.Delete(dir, recursive: true); } catch { }
+    }
+}
+
 Console.WriteLine(failures == 0 ? "ALL PASS" : $"{failures} FAILURES");
 return failures == 0 ? 0 : 1;

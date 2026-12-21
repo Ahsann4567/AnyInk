@@ -12,6 +12,9 @@ public partial class App : Application
 
     protected override void OnStartup(StartupEventArgs e)
     {
+        if (UpdateService.TryRunApplyUpdateHelper(e.Args))
+        { Shutdown(); return; }
+
         // GPU rendering, explicitly: Default lets WPF use hardware
         // acceleration whenever the machine offers it (never forced
         // SoftwareOnly). Must be set before any window is created.
@@ -37,14 +40,23 @@ public partial class App : Application
         DispatcherUnhandledException += OnDispatcherUnhandledException;
         AppDomain.CurrentDomain.UnhandledException += (_, args) =>
         {
+            // Process is going down (IsTerminating) or a background
+            // thread faulted: log + best-effort save only. No dialog,
+            // no Shutdown call from a dying/foreign thread.
             ErrorLog.Append(args.ExceptionObject as Exception, "AppDomain.UnhandledException");
             EmergencySave();
         };
         TaskScheduler.UnobservedTaskException += (_, args) =>
         {
             ErrorLog.Append(args.Exception, "UnobservedTaskException");
-            EmergencySave();
             args.SetObserved();
+            // A faulted background task is normally survivable; only
+            // a fatal fault (OOM etc.) closes the app, via the UI
+            // thread so save + shutdown stay ordered.
+            if (IsFatal(args.Exception))
+                BeginFatalClose(args.Exception, "UnobservedTaskException");
+            else
+                EmergencySave();
         };
 
         try
@@ -68,10 +80,113 @@ public partial class App : Application
         }
     }
 
+    // Emergency save must be safe from ANY thread (dispatcher,
+    // AppDomain, unobserved-task) and never run twice at once:
+    // MainWindow state (_doc/_strokes/_library) is UI-thread owned,
+    // so a foreign thread marshals onto the dispatcher with a short
+    // timeout instead of touching it directly. If the dispatcher is
+    // wedged or already shutting down, the periodic autosave +
+    // session journal on disk are the fallback — never a torn write
+    // from two threads racing the same collections.
+    private readonly object _emergencySaveGate = new();
+    private int _fatalClosing; // 0 = running, 1 = fatal close begun
+
     private void EmergencySave()
     {
-        try { _window?.EmergencySave(); }
-        catch { /* nothing more we can do */ }
+        lock (_emergencySaveGate)
+        {
+            try
+            {
+                if (_window == null) return;
+                if (Dispatcher.CheckAccess())
+                {
+                    _window.EmergencySave();
+                    return;
+                }
+                if (Dispatcher.HasShutdownStarted ||
+                    Dispatcher.HasShutdownFinished)
+                    return;
+                Dispatcher.Invoke(
+                    () => _window?.EmergencySave(),
+                    DispatcherPriority.Send,
+                    CancellationToken.None,
+                    TimeSpan.FromSeconds(5));
+            }
+            catch (Exception ex)
+            {
+                // Timeout / dispatcher gone / save itself faulted:
+                // log (ErrorLog never throws) and give up quietly.
+                ErrorLog.Append(ex, "EmergencySave");
+            }
+        }
+    }
+
+    /// <summary>Faults the app cannot safely continue past: memory
+    /// exhausted, native/runtime corruption, or a broken install
+    /// (missing type/method). Everything else is a "small" error:
+    /// logged, autosaved, handled, app keeps running.</summary>
+    private static bool IsFatal(Exception? ex)
+    {
+        for (var e = ex; e != null; e = e.InnerException)
+        {
+            if (e is OutOfMemoryException
+                or AccessViolationException
+                or System.Runtime.InteropServices.SEHException
+                or InvalidProgramException
+                or BadImageFormatException
+                or TypeLoadException
+                or MissingMethodException
+                or MissingFieldException)
+                return true;
+            if (e is AggregateException agg &&
+                agg.InnerExceptions.Any(IsFatal))
+                return true;
+        }
+        return false;
+    }
+
+    /// <summary>Fatal path, exactly once: emergency-save (thread-
+    /// safe), tell the teacher plainly, then close. Safe to call
+    /// from any thread; the dialog + Shutdown run on the UI thread.
+    /// Session journal keeps CleanShutdown=false, so the next start
+    /// offers recovery of the autosaved work.</summary>
+    private void BeginFatalClose(Exception? ex, string context)
+    {
+        if (Interlocked.Exchange(ref _fatalClosing, 1) != 0) return;
+        ErrorLog.Append(ex, context + ":fatal-close");
+        EmergencySave();
+        void CloseOnUi()
+        {
+            try
+            {
+                MessageBox.Show(
+                    "AnyInk hit a serious problem and has to close. " +
+                    "Your annotations were autosaved and will be " +
+                    "offered for recovery on the next start.\n\n" +
+                    "গুরুতর সমস্যার কারণে AnyInk বন্ধ হচ্ছে। " +
+                    "Annotation autosave হয়ে গেছে, পরের বার খুললে " +
+                    "recovery পাবেন।\n\n" +
+                    (ex?.Message ?? "Unknown error") +
+                    "\n\nDetails saved to error.log (%AppData%\\AnyInk\\error.log).",
+                    "AnyInk", MessageBoxButton.OK, MessageBoxImage.Warning);
+            }
+            catch { /* even the error dialog must not block closing */ }
+            finally
+            {
+                // Bypass the .ink-save prompt that would otherwise
+                // cancel this close; autosave already happened above.
+                try { _window?.PrepareEmergencyClose(); } catch { }
+                try { Shutdown(); } catch { /* already closing */ }
+            }
+        }
+        try
+        {
+            if (Dispatcher.CheckAccess()) CloseOnUi();
+            else if (!Dispatcher.HasShutdownStarted &&
+                     !Dispatcher.HasShutdownFinished)
+                Dispatcher.BeginInvoke(CloseOnUi, DispatcherPriority.Send);
+        }
+        catch { /* dispatcher gone: process is ending anyway */ }
     }
 
     // Error-dialog dedupe: a failing layout/render pass can rethrow the
@@ -82,16 +197,53 @@ public partial class App : Application
     private bool _errorDialogOpen;
     private string? _lastErrorKey;
     private DateTime _lastErrorDialogUtc = DateTime.MinValue;
+    // Repeat tracking: the same error (or a flood of errors) many
+    // times inside a minute means the UI is in a fault loop (e.g. a
+    // layout/render pass rethrowing every pump). Continuing would
+    // spin forever behind deduped dialogs, so that escalates to the
+    // fatal path: save once, explain, close cleanly.
+    private readonly Queue<(DateTime Utc, string Key)> _recentErrors = new();
+    private DateTime _lastEmergencySaveUtc = DateTime.MinValue;
+    private const int RepeatSameLimit = 5;
+    private const int RepeatTotalLimit = 12;
+    private static readonly TimeSpan RepeatWindow = TimeSpan.FromSeconds(60);
+
+    private bool IsRepeatedFault(string key, DateTime now)
+    {
+        _recentErrors.Enqueue((now, key));
+        while (_recentErrors.Count > 0 &&
+               now - _recentErrors.Peek().Utc > RepeatWindow)
+            _recentErrors.Dequeue();
+        return _recentErrors.Count >= RepeatTotalLimit ||
+               _recentErrors.Count(r => r.Key == key) >= RepeatSameLimit;
+    }
 
     private void OnDispatcherUnhandledException(object sender, DispatcherUnhandledExceptionEventArgs e)
     {
-        ErrorLog.Append(e.Exception, "DispatcherUnhandledException");
-        EmergencySave();
-        e.Handled = true; // keep running; autosave/session are already safe
+        e.Handled = true; // never let WPF tear the process down raw
+        if (Volatile.Read(ref _fatalClosing) != 0)
+            return; // fatal close already saving/shutting down
 
         string key = (e.Exception?.GetType().FullName ?? "?") + "|" +
                      (e.Exception?.Message ?? "");
         var now = DateTime.UtcNow;
+
+        if (IsFatal(e.Exception) || IsRepeatedFault(key, now))
+        {
+            BeginFatalClose(e.Exception, "DispatcherUnhandledException");
+            return;
+        }
+
+        // Small error: log it, autosave, keep running. The save is
+        // throttled so a burst of small faults cannot turn into a
+        // disk-write storm; the first fault always saves at once.
+        ErrorLog.Append(e.Exception, "DispatcherUnhandledException");
+        if (now - _lastEmergencySaveUtc >= TimeSpan.FromSeconds(2))
+        {
+            _lastEmergencySaveUtc = now;
+            EmergencySave();
+        }
+
         if (_errorDialogOpen) return;
         if (key == _lastErrorKey && now - _lastErrorDialogUtc < TimeSpan.FromSeconds(60))
             return; // identical repeat: already logged above, stay silent

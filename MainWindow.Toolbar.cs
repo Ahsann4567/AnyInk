@@ -81,6 +81,10 @@ public partial class MainWindow
     /// rough freehand shapes snap perfect (persisted).</summary>
     private bool _intelligentShapes = true;
     private Button? _intelligentCellButton;
+    // Last-selected subtype badge signatures (toolbar Pen/Shapes
+    // buttons): rebuild the badge only when the subtype changes.
+    private string? _penSubtypeSig;
+    private string? _shapeSubtypeSig;
 
     /// <summary>Where the next eyedropper tap lands: the active ink
     /// slot, or the page/background colour.</summary>
@@ -1072,8 +1076,10 @@ public partial class MainWindow
     /// <summary>Stamp icon drawn from the same outline geometry the
     /// placed stamp uses, in the current ink colour.</summary>
     private System.Windows.Controls.Canvas MakeStampIcon(StampKind kind,
-                                                         double size)
+                                                         double size,
+                                                         Brush? brush = null)
     {
+        brush ??= BrushOf(_color);
         var canvas = new System.Windows.Controls.Canvas
             { Width = size, Height = size };
         double half = size / 2 - 3;
@@ -1084,7 +1090,7 @@ public partial class MainWindow
                 Math.Abs(line[0].Y - line[^1].Y) < 0.01;
             if (StampGeometry.IsFilled(kind) && closed)
             {
-                var filled = new Polygon { Fill = BrushOf(_color) };
+                var filled = new Polygon { Fill = brush };
                 foreach (var pt in line)
                     filled.Points.Add(new Point(
                         size / 2 + pt.X * half, size / 2 + pt.Y * half));
@@ -1093,7 +1099,7 @@ public partial class MainWindow
             }
             var poly = new Polyline
             {
-                Stroke = BrushOf(_color),
+                Stroke = brush,
                 StrokeThickness = Math.Max(3.2, size / 9),
                 StrokeStartLineCap = PenLineCap.Round,
                 StrokeEndLineCap = PenLineCap.Round,
@@ -1300,6 +1306,128 @@ public partial class MainWindow
                 Solid("#134E4A")), 0, 2);
             RedoBtn.Content = c;
         }
+        UpdateToolbarSubtypeIcons();
+    }
+
+    // ----- Last-selected subtype on the Pen / Shapes buttons -----
+    // The glossy family icon stays (readable at a glance); a white
+    // badge disc at its bottom-right corner carries the subtype the
+    // teacher last picked in the popover (pencil/fountain/brush or
+    // stamp; the concrete shape, or intelligent identification), so
+    // the toolbar itself answers "which pen / which shape is armed?"
+    // without reopening the popover. Tooltip + dock label name it too.
+
+    private string PenSubtypeName() => _tool == ToolKind.Stamp
+        ? "Stamp: " + StampGeometry.Name(_stamp)
+        : _penType switch
+        {
+            PenType.Pencil => "Pencil",
+            PenType.Brush => "Brush",
+            PenType.Marker => "Marker",
+            _ => "Fountain pen",
+        };
+
+    private string ShapeSubtypeName() => _intelligentShapes
+        ? "Intelligent identification"
+        : _shape switch
+        {
+            ShapeKind.Line => "Line",
+            ShapeKind.Arrow => "Arrow",
+            ShapeKind.Rectangle => "Rectangle",
+            ShapeKind.Ellipse => "Ellipse",
+            ShapeKind.Circle => "Circle",
+            ShapeKind.Triangle => "Triangle",
+            ShapeKind.RightTriangle => "Right triangle",
+            ShapeKind.Axes => "Axes (x, y)",
+            ShapeKind.Square => "Square",
+            ShapeKind.Trapezoid => "Trapezoid",
+            ShapeKind.Polyline => "Polyline",
+            ShapeKind.DottedLine => "Dotted line",
+            ShapeKind.Curve => "Curve",
+            ShapeKind.Table => "Table",
+            _ => "Shapes",
+        };
+
+    private static void SetSubtypeBadge(Button? button, FrameworkElement glyph,
+                                        string ringHex)
+    {
+        if (button?.Content is not System.Windows.Controls.Canvas canvas)
+            return;
+        // Drop the previous badge (disc + glyph), keep the family icon.
+        for (int i = canvas.Children.Count - 1; i >= 0; i--)
+            if (canvas.Children[i] is FrameworkElement fe &&
+                fe.Name.StartsWith("SubtypeBadge", StringComparison.Ordinal))
+                canvas.Children.RemoveAt(i);
+        var disc = new Ellipse
+        {
+            Name = "SubtypeBadgeDisc",
+            Width = 16, Height = 16,
+            Fill = Brushes.White,
+            Stroke = Solid(ringHex),
+            StrokeThickness = 1.4,
+        };
+        // Canvas is 26x26 inside the 40px button; the badge may
+        // overflow the canvas corner a few px and still sit inside
+        // the button (WPF does not clip canvas children by default).
+        Place(canvas, disc, 12.5, 12.5);
+        glyph.Name = "SubtypeBadgeGlyph";
+        Place(canvas, glyph, 14.5, 14.5);
+    }
+
+    private void UpdateToolbarSubtypeIcons()
+    {
+        string penSig = _tool == ToolKind.Stamp
+            ? "stamp:" + _stamp : "pen:" + _penType;
+        if (penSig != _penSubtypeSig && PenBtn != null)
+        {
+            _penSubtypeSig = penSig;
+            FrameworkElement glyph = _tool == ToolKind.Stamp
+                ? MakeStampIcon(_stamp, 12, Solid("#4C1D95"))
+                : MakeIcon(_penType switch
+                  {
+                      PenType.Pencil => "IconPencil",
+                      PenType.Brush => "IconBrush",
+                      PenType.Marker => "IconMarker",
+                      _ => "IconFountain",
+                  }, Solid("#4C1D95"), 12);
+            glyph.Width = 12; glyph.Height = 12;
+            SetSubtypeBadge(PenBtn, glyph, "#7C3AED");
+            PenBtn.ToolTip = _tool == ToolKind.Stamp
+                ? PenSubtypeName() + " — in Pen options (P)"
+                : "Pen: " + PenSubtypeName() +
+                  " (P) — click again for pen options";
+        }
+
+        string shapeSig = _intelligentShapes
+            ? "intelligent" : "shape:" + _shape;
+        if (shapeSig != _shapeSubtypeSig && ShapesBtn != null)
+        {
+            _shapeSubtypeSig = shapeSig;
+            var glyph = MakeIcon(_intelligentShapes
+                ? "IconIntelligent"
+                : _shape switch
+                  {
+                      ShapeKind.Line => "IconShapeLine",
+                      ShapeKind.Arrow => "IconShapeArrow",
+                      ShapeKind.Rectangle => "IconShapeRect",
+                      ShapeKind.Ellipse => "IconShapeEllipse",
+                      ShapeKind.Circle => "IconShapeCircle",
+                      ShapeKind.Triangle => "IconShapeTriangle",
+                      ShapeKind.RightTriangle => "IconShapeRightTriangle",
+                      ShapeKind.Axes => "IconShapeAxes",
+                      ShapeKind.Square => "IconShapeSquare",
+                      ShapeKind.Trapezoid => "IconShapeTrapezoid",
+                      ShapeKind.Polyline => "IconShapePolyline",
+                      ShapeKind.DottedLine => "IconShapeDotted",
+                      ShapeKind.Curve => "IconShapeCurve",
+                      ShapeKind.Table => "IconShapeTable",
+                      _ => "IconShapes",
+                  }, Solid("#134E4A"), 12);
+            glyph.Width = 12; glyph.Height = 12;
+            SetSubtypeBadge(ShapesBtn, glyph, "#0D9488");
+            ShapesBtn.ToolTip = "Shapes: " + ShapeSubtypeName() +
+                " (T) — click again for shape options";
+        }
     }
 
     private void UpdatePenTypeButtons()
@@ -1315,6 +1443,7 @@ public partial class MainWindow
                               _tool != ToolKind.Laser);
         SetPickerButtonActive(_laserTrayButton,
                               _tool == ToolKind.Laser);
+        UpdateToolbarSubtypeIcons();
     }
 
     // ----- Tools -----
@@ -1413,6 +1542,9 @@ public partial class MainWindow
         if (PenPop?.Visibility == Visibility.Visible
             || HighlighterPop?.Visibility == Visibility.Visible)
             UpdatePenTypeButtons();
+        // Pen<->Stamp share PenBtn: badge follows even when the
+        // popover (and its tray sync above) is closed. Sig-guarded.
+        UpdateToolbarSubtypeIcons();
         OnDockToolSelected(tool); // label pill + active dot
     }
 
@@ -1709,6 +1841,7 @@ public partial class MainWindow
                 : _intelligentShapes
                 ? "Draw a rough shape freehand — it snaps perfect. Click an existing shape to select and modify it here."
                 : "Drag empty area to draw. Click an existing shape to select it, then change colour/thickness here.";
+        UpdateToolbarSubtypeIcons();
     }
 
     /// <summary>Intelligent identification on/off (toggle row + first

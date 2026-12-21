@@ -285,6 +285,13 @@ public partial class MainWindow
                 : InkPalette.PenThicknessPresets[index];
             return DockLogic.ThicknessLabel(pt);
         }
+        // Pen / Shapes labels name the armed subtype (the badge on
+        // the button), resolved live like the thickness value.
+        if (item.Element == PenBtn)
+            return _tool == ToolKind.Stamp
+                ? PenSubtypeName() : "Pen: " + PenSubtypeName();
+        if (item.Element == ShapesBtn)
+            return "Shapes: " + ShapeSubtypeName();
         return item.Label;
     }
 
@@ -548,8 +555,11 @@ public partial class MainWindow
         if (item != null && _dockHover == null)
         {
             _dockLabelOwner = null; // transient, not focus/hover-owned
-            ShowDockLabel(DockLogic.ToolLabel(tool), item.CenterX,
-                          transient: true);
+            ShowDockLabel(
+                tool is ToolKind.Pen or ToolKind.Stamp or ToolKind.Shapes
+                    ? DockLabelFor(item)
+                    : DockLogic.ToolLabel(tool),
+                item.CenterX, transient: true);
         }
     }
 

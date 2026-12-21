@@ -3,7 +3,9 @@ using System.Net;
 using System.Net.Http;
 using System.Net.Security;
 using System.Security.Authentication;
+using System.Diagnostics;
 using System.Reflection;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 
@@ -58,8 +60,13 @@ public sealed record AppVersion(int Major, int Minor, int Patch, string? Prerele
     }
 }
 
-/// <summary>A newer release found on GitHub, with its exe asset.</summary>
-public sealed record UpdateInfo(AppVersion Version, string DownloadUrl, long AssetSize, string ReleasePageUrl);
+/// <summary>A newer release found on GitHub, with its exe asset.
+/// <paramref name="Sha256Digest"/> is the asset's SHA-256 (lower-case
+/// hex) from the GitHub API "digest" field when GitHub provides one;
+/// null on the redirect fallback / older assets, where size + MZ
+/// header remain the checks (and the absence is logged).</summary>
+public sealed record UpdateInfo(AppVersion Version, string DownloadUrl, long AssetSize,
+                                string ReleasePageUrl, string? Sha256Digest = null);
 
 public enum UpdateCheckStatus
 {
@@ -97,9 +104,13 @@ public sealed record UpdateCheckResult(UpdateCheckStatus Status, UpdateInfo? Inf
 /// <summary>
 /// In-app updating from GitHub Releases (Ahsann4567/AnyInk). The check
 /// is silent-failing and never blocks startup or annotating. Downloads go to
-/// %AppData%/AnyInk/updates/; a small PowerShell helper then swaps the
-/// portable exe after this process exits and relaunches it.
-/// Pure parsing/comparison logic is kept WPF-free so it can be unit-tested.
+/// %AppData%/AnyInk/updates/ and are verified (SHA-256 digest from the
+/// GitHub API when present, else size + MZ header) over an exact-host
+/// allowlist with manually checked redirects. The downloaded exe itself
+/// then runs once as the swap helper ("--apply-update", see
+/// <see cref="TryRunApplyUpdateHelper"/>) — no PowerShell and no
+/// execution-policy bypass. Pure parsing/comparison logic is kept
+/// WPF-free so it can be unit-tested.
 /// </summary>
 public static class UpdateService
 {
@@ -136,14 +147,66 @@ public static class UpdateService
 
     // ----- Pure logic (unit-tested) -----
 
-    /// <summary>Only HTTPS downloads from GitHub's own hosts are trusted.</summary>
+    /// <summary>Exact hosts a release download may touch, including
+    /// every redirect hop: github.com serves the asset address and
+    /// redirects to GitHub's release-asset storage. No wildcard
+    /// subdomains — raw/camo/etc. githubusercontent hosts never
+    /// serve release assets and are not trusted here.</summary>
+    private static readonly HashSet<string> TrustedDownloadHosts =
+        new(StringComparer.OrdinalIgnoreCase)
+        {
+            "github.com",
+            "objects.githubusercontent.com",
+            "release-assets.githubusercontent.com",
+            "github-releases.githubusercontent.com"
+        };
+
+    /// <summary>Only HTTPS (default port) downloads from the exact
+    /// GitHub release hosts above are trusted.</summary>
     public static bool IsTrustedDownloadUrl(string? url)
     {
         if (!Uri.TryCreate(url, UriKind.Absolute, out var uri)) return false;
-        if (uri.Scheme != Uri.UriSchemeHttps) return false;
-        string host = uri.Host;
-        return host.Equals("github.com", StringComparison.OrdinalIgnoreCase)
-            || host.EndsWith(".githubusercontent.com", StringComparison.OrdinalIgnoreCase);
+        return uri.Scheme == Uri.UriSchemeHttps && uri.IsDefaultPort &&
+               TrustedDownloadHosts.Contains(uri.Host);
+    }
+
+    /// <summary>Normalises a GitHub asset digest ("sha256:&lt;64 hex&gt;",
+    /// bare hex also accepted) to lower-case hex. Null when absent
+    /// or malformed — callers treat a present-but-malformed digest
+    /// as unverifiable and fail closed.</summary>
+    public static string? TryNormalizeSha256Digest(string? digest)
+    {
+        if (string.IsNullOrWhiteSpace(digest)) return null;
+        string s = digest.Trim();
+        if (s.StartsWith("sha256:", StringComparison.OrdinalIgnoreCase))
+            s = s["sha256:".Length..].Trim();
+        if (s.Length != 64) return null;
+        foreach (char c in s)
+            if (!Uri.IsHexDigit(c)) return null;
+        return s.ToLowerInvariant();
+    }
+
+    /// <summary>SHA-256 of a file as lower-case hex.</summary>
+    public static string ComputeSha256Hex(string path)
+    {
+        using var stream = File.OpenRead(path);
+        return Convert.ToHexString(SHA256.HashData(stream)).ToLowerInvariant();
+    }
+
+    /// <summary>True only when the file's SHA-256 equals the expected
+    /// digest (constant-time compare). Malformed expected digest or
+    /// an unreadable file is a mismatch, never a pass.</summary>
+    public static bool Sha256MatchesFile(string path, string? expectedDigest)
+    {
+        string? expected = TryNormalizeSha256Digest(expectedDigest);
+        if (expected == null) return false;
+        try
+        {
+            byte[] actual = Convert.FromHexString(ComputeSha256Hex(path));
+            return CryptographicOperations.FixedTimeEquals(
+                actual, Convert.FromHexString(expected));
+        }
+        catch { return false; }
     }
 
     /// <summary>
@@ -190,9 +253,20 @@ public static class UpdateService
                         ? u.GetString() : null;
                     long size = asset.TryGetProperty("size", out var s) && s.TryGetInt64(out long sz)
                         ? sz : 0;
+                    // GitHub API asset digest ("sha256:..."). Absent
+                    // (older assets) keeps the size/MZ checks; present
+                    // but malformed is unverifiable, so that asset is
+                    // not offered at all (fail closed).
+                    string? rawDigest = asset.TryGetProperty("digest", out var d) &&
+                                        d.ValueKind == JsonValueKind.String
+                        ? d.GetString() : null;
+                    string? digest = TryNormalizeSha256Digest(rawDigest);
+                    if (!string.IsNullOrWhiteSpace(rawDigest) && digest == null)
+                        continue;
                     if (url != null && size > 0 && IsTrustedDownloadUrl(url))
                         return new(UpdateCheckStatus.UpdateAvailable,
-                                   new UpdateInfo(latest, url, size, page!), latest, page);
+                                   new UpdateInfo(latest, url, size, page!, digest),
+                                   latest, page);
                 }
             }
             return new(UpdateCheckStatus.NoAsset, LatestVersion: latest, ReleasePageUrl: page);
@@ -236,6 +310,7 @@ public static class UpdateService
     public static AppVersion? ParseTagFromRedirect(string? location)
     {
         if (!Uri.TryCreate(location, UriKind.Absolute, out var uri)) return null;
+        if (uri.Scheme != Uri.UriSchemeHttps || !uri.IsDefaultPort) return null;
         if (!uri.Host.Equals("github.com", StringComparison.OrdinalIgnoreCase)) return null;
         string[] seg = uri.AbsolutePath.Split('/', StringSplitOptions.RemoveEmptyEntries);
         int i = Array.IndexOf(seg, "tag");
@@ -326,50 +401,283 @@ public static class UpdateService
     public static string DownloadedExePath(string updatesDir, AppVersion version) =>
         Path.Combine(updatesDir, $"AnyInk-{version}.exe");
 
-    /// <summary>
-    /// PowerShell helper that waits for this process to exit, swaps the exe
-    /// (keeping a .old backup until the copy succeeds, restoring it on
-    /// failure), then relaunches. Runs detached and hidden.
-    /// </summary>
-    public static string BuildHelperScript(int processId, string? targetExe,
-                                           string? downloadedExe, string? relaunchArgument)
+    // ----- Self-update helper (no PowerShell) -----
+
+    /// <summary>First argument of the swap-helper invocation. The
+    /// downloaded exe is launched with this flag; App.OnStartup must
+    /// hand its args to <see cref="TryRunApplyUpdateHelper"/> before
+    /// creating any window, so the helper never opens the UI.</summary>
+    public const string ApplyUpdateArg = "--apply-update";
+
+    /// <summary>Parsed, shape-validated helper invocation:
+    /// --apply-update &lt;pid&gt; &lt;targetExe&gt; &lt;downloadedExe&gt;
+    /// &lt;sha256|-&gt; [relaunchFile].</summary>
+    public sealed record ApplyUpdateRequest(
+        int ProcessId, string TargetExe, string DownloadedExe,
+        string? Sha256Digest, string? RelaunchArgument);
+
+    /// <summary>Arguments for launching the downloaded exe as the
+    /// swap helper (pass via ProcessStartInfo.ArgumentList, so paths
+    /// with spaces need no quoting).</summary>
+    public static string[] BuildApplyUpdateArguments(
+        int processId, string targetExe, string downloadedExe,
+        string? sha256Digest, string? relaunchArgument)
     {
-        targetExe ??= "";
-        downloadedExe ??= "";
-        static string Q(string s) => "'" + (s ?? "").Replace("'", "''") + "'";
-        string arg = string.IsNullOrEmpty(relaunchArgument) ? "" : $" -ArgumentList {Q("\"" + relaunchArgument + "\"")}";
-        return $$"""
-            $ErrorActionPreference = 'Stop'
-            $target = {{Q(targetExe)}}
-            $source = {{Q(downloadedExe)}}
-            $backup = $target + '.old'
-            $log = Join-Path (Split-Path $source) 'update.log'
-            try { Wait-Process -Id {{processId}} -Timeout 120 -ErrorAction SilentlyContinue } catch {}
-            $done = $false
-            for ($i = 0; $i -lt 30 -and -not $done; $i++) {
-                try {
-                    if ((Test-Path $backup) -and (Test-Path $target)) { Remove-Item $backup -Force }
-                    if (Test-Path $target) { Move-Item $target $backup -Force }
-                    Copy-Item $source $target -Force
-                    if (-not (Test-Path $target)) { throw 'copy missing' }
-                    if ((Get-Item $target).Length -ne (Get-Item $source).Length) { throw 'copy size mismatch' }
-                    $done = $true
-                } catch {
-                    if (-not (Test-Path $target) -and (Test-Path $backup)) {
-                        Move-Item $backup $target -Force
-                    }
-                    Start-Sleep -Milliseconds 500
+        var args = new List<string>
+        {
+            ApplyUpdateArg, processId.ToString(), targetExe, downloadedExe,
+            TryNormalizeSha256Digest(sha256Digest) ?? "-"
+        };
+        if (!string.IsNullOrEmpty(relaunchArgument)) args.Add(relaunchArgument);
+        return args.ToArray();
+    }
+
+    /// <summary>Validates helper argument shape. The downloaded file
+    /// must carry our download naming (AnyInk-&lt;version&gt;.exe), both
+    /// paths must be .exe files and different from each other, and a
+    /// supplied digest must be well-formed — anything else is refused
+    /// before any file is touched.</summary>
+    public static bool TryParseApplyUpdateArgs(
+        string[]? args, out ApplyUpdateRequest? request)
+    {
+        request = null;
+        if (args == null || args.Length is < 5 or > 6) return false;
+        if (!string.Equals(args[0], ApplyUpdateArg, StringComparison.Ordinal))
+            return false;
+        if (!int.TryParse(args[1], out int pid) || pid <= 0) return false;
+        string target, downloaded;
+        try
+        {
+            target = Path.GetFullPath(args[2]);
+            downloaded = Path.GetFullPath(args[3]);
+        }
+        catch { return false; }
+        if (!target.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) ||
+            !downloaded.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+            return false;
+        string downloadedName = Path.GetFileName(downloaded);
+        if (!downloadedName.StartsWith("AnyInk-", StringComparison.OrdinalIgnoreCase))
+            return false;
+        if (string.Equals(target, downloaded, StringComparison.OrdinalIgnoreCase))
+            return false;
+        string? digest = null;
+        if (!string.IsNullOrWhiteSpace(args[4]) && args[4].Trim() != "-")
+        {
+            digest = TryNormalizeSha256Digest(args[4]);
+            if (digest == null) return false;
+        }
+        request = new ApplyUpdateRequest(pid, target, downloaded, digest,
+                                         args.Length == 6 ? args[5] : null);
+        return true;
+    }
+
+    /// <summary>
+    /// Entry check for App.OnStartup: returns false for a normal
+    /// launch (caller continues starting the app); for an
+    /// "--apply-update" invocation it runs the whole swap and
+    /// returns true (caller shuts down without opening a window).
+    /// Never throws. The helper waits for the old process to exit,
+    /// swaps the exe keeping a .old backup until the copy verifies
+    /// (size + MZ + SHA-256 of the copy), restores the backup on
+    /// failure, then relaunches the target — the old version if the
+    /// swap failed after the old process had already exited, so the
+    /// user is never left with no app. A validation failure before
+    /// the wait does not relaunch: the old app is still running and
+    /// shows its own fallback message.
+    /// </summary>
+    public static bool TryRunApplyUpdateHelper(string[]? args)
+    {
+        if (args == null || args.Length == 0 ||
+            !string.Equals(args[0], ApplyUpdateArg, StringComparison.Ordinal))
+            return false;
+        try
+        {
+            RunApplyUpdateHelper(args);
+        }
+        catch (Exception ex)
+        {
+            ErrorLog.Append(ex, "ApplyUpdateHelper");
+        }
+        return true;
+    }
+
+    private static void RunApplyUpdateHelper(string[] args)
+    {
+        if (!TryParseApplyUpdateArgs(args, out var req) || req == null)
+        {
+            ErrorLog.AppendInfo("Apply-update helper refused malformed arguments.",
+                                "ApplyUpdateHelper");
+            return;
+        }
+        // Validate the downloaded exe before waiting: a bad file
+        // fails fast while the old app can still show its fallback.
+        if (!File.Exists(req.DownloadedExe) || !IsMzFile(req.DownloadedExe) ||
+            (req.Sha256Digest != null &&
+             !Sha256MatchesFile(req.DownloadedExe, req.Sha256Digest)))
+        {
+            LogUpdate(req, "downloaded exe failed verification, kept old exe");
+            return;
+        }
+        string sourceHash = ComputeSha256Hex(req.DownloadedExe);
+        long sourceLength = new FileInfo(req.DownloadedExe).Length;
+
+        WaitForOldProcess(req.ProcessId);
+
+        bool done = false;
+        string backup = req.TargetExe + ".old";
+        for (int i = 0; i < 30 && !done; i++)
+        {
+            try
+            {
+                // Stale backup from an earlier crash, with a live
+                // target beside it: the target wins.
+                if (File.Exists(backup) && File.Exists(req.TargetExe))
+                    File.Delete(backup);
+                if (File.Exists(req.TargetExe))
+                    File.Move(req.TargetExe, backup);
+                File.Copy(req.DownloadedExe, req.TargetExe);
+                if (!File.Exists(req.TargetExe) ||
+                    new FileInfo(req.TargetExe).Length != sourceLength ||
+                    !IsMzFile(req.TargetExe) ||
+                    !Sha256MatchesFile(req.TargetExe, sourceHash))
+                    throw new InvalidDataException("copied exe did not verify");
+                done = true;
+            }
+            catch
+            {
+                // Restore the old exe if the copy is missing/bad;
+                // a verified target is never deleted here because
+                // reaching catch means verification did not pass.
+                try
+                {
+                    if (File.Exists(req.TargetExe) &&
+                        !Sha256MatchesFile(req.TargetExe, sourceHash))
+                        File.Delete(req.TargetExe);
+                    if (!File.Exists(req.TargetExe) && File.Exists(backup))
+                        File.Move(backup, req.TargetExe);
                 }
+                catch { /* retry loop / final restore below */ }
+                if (i < 29) Thread.Sleep(500);
             }
-            if ($done) {
-                Remove-Item $backup -Force
-                Remove-Item $source -Force
-                "$(Get-Date -Format s) updated $target" | Out-File $log -Append
-            } else {
-                "$(Get-Date -Format s) update failed, kept old exe" | Out-File $log -Append
+        }
+        if (done)
+        {
+            try { File.Delete(backup); } catch { /* stale .old is harmless */ }
+            // The helper is running from the downloaded exe, so
+            // Windows will not let it delete itself; the relaunched
+            // app cleans it up on startup (CleanupStaleDownloads).
+            try { File.Delete(req.DownloadedExe); } catch { /* expected */ }
+            LogUpdate(req, $"updated {req.TargetExe}");
+        }
+        else
+        {
+            try
+            {
+                if (!File.Exists(req.TargetExe) && File.Exists(backup))
+                    File.Move(backup, req.TargetExe);
             }
-            Start-Process $target{{arg}}
-            """;
+            catch { /* nothing more we can do */ }
+            LogUpdate(req, "update failed, kept old exe");
+        }
+        Relaunch(req);
+    }
+
+    private static void WaitForOldProcess(int processId)
+    {
+        if (processId == Environment.ProcessId) return;
+        try
+        {
+            using var old = Process.GetProcessById(processId);
+            old.WaitForExit(120_000);
+        }
+        catch
+        {
+            // Already exited (or pid gone): proceed to the swap,
+            // whose retry loop rides out a still-locked target.
+        }
+    }
+
+    private static void Relaunch(ApplyUpdateRequest req)
+    {
+        try
+        {
+            if (!File.Exists(req.TargetExe)) return;
+            var start = new ProcessStartInfo
+            {
+                FileName = req.TargetExe,
+                WorkingDirectory = Path.GetDirectoryName(req.TargetExe) ?? "",
+                UseShellExecute = false
+            };
+            // Only reopen a document the app itself could have had
+            // open; anything else is dropped, never passed through.
+            if (!string.IsNullOrEmpty(req.RelaunchArgument) &&
+                File.Exists(req.RelaunchArgument) &&
+                IsRelaunchableFile(req.RelaunchArgument))
+                start.ArgumentList.Add(req.RelaunchArgument);
+            Process.Start(start);
+        }
+        catch (Exception ex)
+        {
+            ErrorLog.Append(ex, "ApplyUpdateHelper:Relaunch");
+        }
+    }
+
+    private static bool IsRelaunchableFile(string path)
+    {
+        string ext = Path.GetExtension(path).ToLowerInvariant();
+        return ext == ".pdf" || ProjectFile.IsProjectPath(path) ||
+               ext is ".png" or ".jpg" or ".jpeg" or ".bmp" or ".gif" or ".webp";
+    }
+
+    private static void LogUpdate(ApplyUpdateRequest req, string message)
+    {
+        try
+        {
+            string? dir = Path.GetDirectoryName(req.DownloadedExe);
+            if (!string.IsNullOrEmpty(dir))
+                File.AppendAllText(Path.Combine(dir, "update.log"),
+                    $"{DateTime.Now:yyyy-MM-ddTHH:mm:ss} {message}{Environment.NewLine}");
+        }
+        catch { /* logging must never block the swap */ }
+        ErrorLog.AppendInfo(message, "ApplyUpdateHelper");
+    }
+
+    /// <summary>Removes leftovers from the updates folder on startup:
+    /// partial downloads, the old PowerShell helper script, and
+    /// downloaded exes at or below the running version (already
+    /// applied — the helper cannot delete the file it ran from).
+    /// A downloaded newer version awaiting restart is kept.
+    /// Returns how many files were removed; never throws.</summary>
+    public static int CleanupStaleDownloads(string updatesDir, AppVersion current)
+    {
+        int removed = 0;
+        try
+        {
+            if (!Directory.Exists(updatesDir)) return 0;
+            foreach (string file in Directory.EnumerateFiles(updatesDir))
+            {
+                string name = Path.GetFileName(file);
+                bool stale =
+                    name.EndsWith(".part", StringComparison.OrdinalIgnoreCase) ||
+                    name.Equals("apply-update.ps1", StringComparison.OrdinalIgnoreCase) ||
+                    IsAppliedDownload(name, current);
+                if (!stale) continue;
+                try { File.Delete(file); removed++; }
+                catch { /* locked leftover; next startup retries */ }
+            }
+        }
+        catch { /* cleanup must never block startup */ }
+        return removed;
+    }
+
+    private static bool IsAppliedDownload(string fileName, AppVersion current)
+    {
+        const string prefix = "AnyInk-";
+        if (!fileName.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) ||
+            !fileName.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+            return false;
+        var version = AppVersion.Parse(fileName[prefix.Length..^4]);
+        return version != null && version.CompareTo(current) <= 0;
     }
 
     // ----- Network -----
@@ -416,7 +724,11 @@ public static class UpdateService
         {
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
             timeout.CancelAfter(TimeSpan.FromSeconds(12));
-            using var client = CreateClient();
+            // No auto-redirect: api.github.com must answer directly;
+            // a redirect (e.g. renamed repo) falls through to the
+            // github.com redirect check instead of being followed
+            // to an unchecked host.
+            using var client = CreateClient(allowRedirect: false);
             using var response = await client.GetAsync(LatestReleaseApiUrl, timeout.Token);
             if (!response.IsSuccessStatusCode)
             {
@@ -535,10 +847,24 @@ public static class UpdateService
         return final;
     }
 
+    /// <summary>Hard cap on a downloaded exe (the real one is
+    /// ~70 MB): a compromised or mistaken asset cannot fill the disk.</summary>
+    public const long MaxDownloadBytes = 1024L * 1024 * 1024;
+
+    /// <summary>Single-flight: concurrent download requests queue
+    /// here instead of racing on the same .part file; a queued
+    /// request then reuses the finished download.</summary>
+    private static readonly SemaphoreSlim DownloadGate = new(1, 1);
+
     /// <summary>
     /// Downloads the update exe into the updates folder with progress
-    /// (0–100). Reuses an already-downloaded complete file. Verifies size
-    /// and MZ header before accepting. Throws on failure/cancel.
+    /// (0–100). Reuses an already-downloaded complete file. Every
+    /// redirect hop must stay on the trusted-host allowlist.
+    /// Verifies exact size (when known), MZ header and — when the
+    /// GitHub API supplied one — the SHA-256 digest, failing closed
+    /// on any mismatch; without a digest the size/MZ checks stand
+    /// and the absence is logged. The .part file is removed on
+    /// cancel/failure. Throws on failure/cancel.
     /// </summary>
     public static async Task<string> DownloadAsync(UpdateInfo info, string updatesDir,
                                                    IProgress<int>? progress, CancellationToken ct)
@@ -546,51 +872,150 @@ public static class UpdateService
         if (info == null) throw new InvalidDataException("No update information.");
         if (!IsTrustedDownloadUrl(info.DownloadUrl))
             throw new InvalidDataException("Update download address is not trusted.");
+        if (info.AssetSize > MaxDownloadBytes)
+            throw new InvalidDataException("Update download is unexpectedly large.");
+        await DownloadGate.WaitAsync(ct);
+        try
+        {
+            return await DownloadCoreAsync(info, updatesDir, progress, ct);
+        }
+        finally
+        {
+            DownloadGate.Release();
+        }
+    }
+
+    private static async Task<string> DownloadCoreAsync(
+        UpdateInfo info, string updatesDir, IProgress<int>? progress,
+        CancellationToken ct)
+    {
         Directory.CreateDirectory(updatesDir);
         string finalPath = DownloadedExePath(updatesDir, info.Version);
         if (File.Exists(finalPath) && info.AssetSize > 0 &&
             new FileInfo(finalPath).Length == info.AssetSize && IsMzFile(finalPath))
         {
-            progress?.Report(100);
-            return finalPath;
+            if (info.Sha256Digest == null)
+            {
+                LogMissingDigest(info);
+                progress?.Report(100);
+                return finalPath;
+            }
+            if (Sha256MatchesFile(finalPath, info.Sha256Digest))
+            {
+                progress?.Report(100);
+                return finalPath;
+            }
+            // Cached file does not match the release digest: never
+            // install it; drop it and download a fresh copy, which
+            // must then pass the same check below.
+            ErrorLog.AppendInfo(
+                $"Cached update v{info.Version} failed SHA-256 verification; re-downloading.",
+                "UpdateDownload");
+            TryDelete(finalPath);
         }
 
         string partPath = finalPath + ".part";
-        using var client = CreateClient();
-        using var response = await client.GetAsync(info.DownloadUrl,
-            HttpCompletionOption.ResponseHeadersRead, ct);
-        response.EnsureSuccessStatusCode();
-
-        long total = response.Content?.Headers?.ContentLength ?? info.AssetSize;
-        long done = 0;
-        if (response.Content == null)
-            throw new InvalidDataException("Update download returned no content.");
-        await using (var input = await response.Content.ReadAsStreamAsync(ct))
-        await using (var output = new FileStream(partPath, FileMode.Create, FileAccess.Write,
-                                                 FileShare.None, 81920, useAsync: true))
+        bool moved = false;
+        try
         {
-            var buffer = new byte[81920];
-            int read;
-            while ((read = await input.ReadAsync(buffer, ct)) > 0)
+            using var client = CreateClient(allowRedirect: false);
+            using var response = await GetFollowingTrustedRedirectsAsync(
+                client, info.DownloadUrl, ct);
+            response.EnsureSuccessStatusCode();
+            if (response.Content == null)
+                throw new InvalidDataException("Update download returned no content.");
+
+            long limit = info.AssetSize > 0 ? info.AssetSize : MaxDownloadBytes;
+            long total = info.AssetSize > 0
+                ? info.AssetSize
+                : response.Content.Headers.ContentLength ?? 0;
+            long done = 0;
+            await using (var input = await response.Content.ReadAsStreamAsync(ct))
+            await using (var output = new FileStream(
+                             partPath, FileMode.Create, FileAccess.Write,
+                             FileShare.None, 81920, useAsync: true))
             {
-                await output.WriteAsync(buffer.AsMemory(0, read), ct);
-                done += read;
-                if (total > 0) progress?.Report((int)Math.Min(100, done * 100 / total));
+                var buffer = new byte[81920];
+                int read;
+                while ((read = await input.ReadAsync(buffer, ct)) > 0)
+                {
+                    done += read;
+                    if (done > limit)
+                        throw new InvalidDataException(
+                            "Downloaded file was larger than the release. Please try again.");
+                    await output.WriteAsync(buffer.AsMemory(0, read), ct);
+                    if (total > 0)
+                        progress?.Report((int)Math.Min(100, done * 100 / total));
+                }
             }
-        }
 
-        // AssetSize 0 = redirect fallback (size unknown): accept on
-        // MZ header + a plausible size instead of exact match.
-        long downloaded = new FileInfo(partPath).Length;
-        if ((info.AssetSize > 0 && downloaded != info.AssetSize) ||
-            downloaded < 1024 * 1024 || !IsMzFile(partPath))
-        {
-            try { File.Delete(partPath); } catch { /* ignore */ }
-            throw new InvalidDataException(
-                "Downloaded file did not match the release (size or format). Please try again.");
+            // AssetSize 0 = redirect fallback (size unknown): accept
+            // on MZ header + a plausible size instead of exact match.
+            long downloaded = new FileInfo(partPath).Length;
+            if ((info.AssetSize > 0 && downloaded != info.AssetSize) ||
+                downloaded < 1024 * 1024 || !IsMzFile(partPath))
+                throw new InvalidDataException(
+                    "Downloaded file did not match the release (size or format). Please try again.");
+            if (info.Sha256Digest != null)
+            {
+                if (!Sha256MatchesFile(partPath, info.Sha256Digest))
+                    throw new InvalidDataException(
+                        "Downloaded file failed its SHA-256 integrity check " +
+                        "and was discarded. Please try again.");
+            }
+            else
+            {
+                LogMissingDigest(info);
+            }
+            File.Move(partPath, finalPath, overwrite: true);
+            moved = true;
+            progress?.Report(100);
+            return finalPath;
         }
-        File.Move(partPath, finalPath, overwrite: true);
-        progress?.Report(100);
-        return finalPath;
+        finally
+        {
+            // Cancel/failure/mismatch never leaves a .part behind.
+            if (!moved) TryDelete(partPath);
+        }
+    }
+
+    private static void LogMissingDigest(UpdateInfo info) =>
+        ErrorLog.AppendInfo(
+            $"Update v{info.Version} has no SHA-256 digest from GitHub; " +
+            "verified by size and MZ header only.",
+            "UpdateDownload");
+
+    private static void TryDelete(string path)
+    {
+        try { if (File.Exists(path)) File.Delete(path); }
+        catch { /* startup cleanup retries stale leftovers */ }
+    }
+
+    /// <summary>GET with manually followed redirects (max 5): each
+    /// hop's target must be on the trusted-host allowlist, so a
+    /// redirect can never send the download to a foreign host.
+    /// The caller owns the returned response.</summary>
+    private static async Task<HttpResponseMessage> GetFollowingTrustedRedirectsAsync(
+        HttpClient client, string url, CancellationToken ct)
+    {
+        string current = url;
+        for (int hop = 0; ; hop++)
+        {
+            var response = await client.GetAsync(
+                current, HttpCompletionOption.ResponseHeadersRead, ct);
+            int code = (int)response.StatusCode;
+            if (code is not (301 or 302 or 303 or 307 or 308))
+                return response;
+            Uri? location = response.Headers.Location;
+            response.Dispose();
+            if (location == null || hop >= 5)
+                throw new InvalidDataException(
+                    "Update download redirected too many times.");
+            var next = new Uri(new Uri(current), location);
+            if (!IsTrustedDownloadUrl(next.ToString()))
+                throw new InvalidDataException(
+                    "Update download redirected to an untrusted address.");
+            current = next.ToString();
+        }
     }
 }

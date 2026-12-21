@@ -13,7 +13,7 @@ dark start/About panels and light surfaces alike (a navy plate with
 a white board outline vanished into dark backgrounds).
 Run: python3 tools/make_logo.py
 """
-import math, os
+import glob, math, os
 from PIL import Image, ImageDraw, ImageFont
 
 NAVY = (20, 43, 74); BLUE = (29, 95, 214); CYAN = (2, 132, 199); WHITE = (255, 255, 255)
@@ -83,9 +83,34 @@ def icon_image(size=1024):
     return img.resize((size, size), Image.LANCZOS)
 
 def font(px):
-    for p in ("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",):
-        if os.path.exists(p): return ImageFont.truetype(p, px)
-    return ImageFont.load_default()
+    """Bold sans at the requested size on every CI OS.
+
+    The old version only knew the Linux DejaVu path and silently fell
+    back to Pillow's tiny bitmap default on the Windows runner, so the
+    released logo plate had the symbol but an effectively invisible
+    wordmark. Never fall back silently: a logo without its name must
+    fail the build, not ship.
+    """
+    candidates = [
+        r"C:\Windows\Fonts\arialbd.ttf", r"C:\Windows\Fonts\segoeuib.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+        "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
+        "/usr/share/fonts/truetype/noto/NotoSans-Bold.ttf",
+        "/System/Library/Fonts/Supplemental/Arial Bold.ttf",
+    ]
+    for pattern in (r"C:\Windows\Fonts\*bd.ttf", "/usr/share/fonts/**/*Bold*.ttf",
+                    "/usr/share/fonts/**/*-Bold.ttf"):
+        candidates += sorted(glob.glob(pattern, recursive=True))
+    for path in candidates:
+        try:
+            f = ImageFont.truetype(path, px)
+        except Exception:
+            continue
+        # Prove it really scales: wordmark must be wide at this size.
+        if f.getlength("AnyInk") > px * 2.5:
+            return f
+    raise SystemExit("make_logo: no bold sans font found; refusing to "
+                     "generate a logo with a missing wordmark")
 
 def logo_image(w=1800, dark=False):
     SS = 2; W, H = w*SS, int(w*0.34)*SS
@@ -108,6 +133,13 @@ def logo_image(w=1800, dark=False):
     d.text((x, y), "Any", font=f, fill=any_c+(255,), anchor="lm")
     x += d.textlength("Any", font=f)
     d.text((x, y), "Ink", font=f, fill=(INK_DARK_BG if dark else BLUE)+(255,), anchor="lm")
+    # Guard: wordmark region must contain plenty of navy/blue pixels.
+    region = img.crop((int(sym + H*0.05), int(H*0.15), W, int(H*0.85))).convert("RGB")
+    plate = NAVY if dark else PLATE
+    ink = sum(1 for px in region.resize((400, 140)).getdata()
+              if sum(abs(a-b) for a, b in zip(px, plate)) > 120)
+    if ink < 1500:
+        raise SystemExit(f"make_logo: wordmark missing/weak ({ink} ink px); not shipping")
     return img.resize((w, int(w*0.34)), Image.LANCZOS)
 
 def svg_symbol(board, scale=1.0, ox=0.0, oy=0.0):

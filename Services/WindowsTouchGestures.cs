@@ -1,6 +1,7 @@
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Text.Json;
+using System.Windows.Interop;
 using AhsAnnotate.Models;
 using Microsoft.Win32;
 
@@ -16,6 +17,19 @@ namespace AhsAnnotate.Services;
 /// journaled to disk first, and restored exactly (value back, or
 /// deleted if it never existed) when the last holder releases, on
 /// app close, or on next start after a crash (stale journal).
+///
+/// Trial addition: Apply(hwnd)/Restore(hwnd) block OS gesture
+/// messages (WM_GESTURE: pan/zoom/rotate/two-finger-tap/
+/// press-and-tap) for one window via SetGestureConfig, capturing
+/// the window's original configuration first so Restore puts it
+/// back exactly. Callable only — nothing calls it yet, so board
+/// behaviour is unchanged until a caller wires it (e.g. window
+/// OnSourceInitialized -> Apply, close -> Restore). Honest limit:
+/// SetGestureConfig governs gesture messages to THIS window; the
+/// shell's system-wide 3/4-finger swipes (show desktop etc.) are
+/// a different path and may still fire — the registry switches
+/// below remain the tool for those. Every failure is a logged
+/// no-op, never a throw.
 ///
 /// Honest limit: some Windows builds cache these settings and only
 /// apply a registry change after sign-out, so this may not bite in
@@ -105,6 +119,195 @@ public static class WindowsTouchGestures
             }
         }
     }
+
+
+    // ----- SetGestureConfig trial (per-window OS gesture block) --
+
+    // Gesture ids / flags (winuser.h). dwID 0 = global config;
+    // GC_ALLGESTURES in dwBlock blocks every gesture message.
+    private const uint GidZoom = 3;
+    private const uint GidPan = 4;
+    private const uint GidRotate = 5;
+    private const uint GidTwoFingerTap = 6;
+    private const uint GidPressAndTap = 7;
+    private const uint GcAllGestures = 0x00000001;
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct GestureConfig
+    {
+        public uint Id;
+        public uint Want;
+        public uint Block;
+    }
+
+    // Original per-window configs captured before blocking, keyed
+    // by hwnd. A null value means capture failed: Restore then
+    // re-enables all gestures explicitly (logged).
+    private static readonly Dictionary<IntPtr, GestureConfig[]?>
+        GestureOriginals = new();
+
+    /// <summary>Block OS gesture messages for this window
+    /// (SetGestureConfig, GC_ALLGESTURES). Idempotent: a second
+    /// Apply on the same hwnd keeps the first captured originals.
+    /// Safe no-op (returns false, logged) on a zero hwnd,
+    /// non-Windows, or any API failure.</summary>
+    public static bool Apply(IntPtr hwnd, string reason = "trial")
+    {
+        lock (Gate)
+        {
+            if (hwnd == IntPtr.Zero || !OperatingSystem.IsWindows())
+            {
+                ErrorLog.AppendInfo(
+                    $"SetGestureConfig Apply skipped ({reason}): " +
+                    (hwnd == IntPtr.Zero ? "zero hwnd" : "not Windows"),
+                    "Input");
+                return false;
+            }
+            if (GestureOriginals.ContainsKey(hwnd)) return true;
+            try
+            {
+                GestureOriginals[hwnd] = CaptureGestureConfig(hwnd);
+                var block = new[]
+                {
+                    new GestureConfig
+                    {
+                        Id = 0, Want = 0, Block = GcAllGestures,
+                    },
+                };
+                bool ok = SetGestureConfig(hwnd, 0,
+                    (uint)block.Length, block,
+                    (uint)Marshal.SizeOf<GestureConfig>());
+                if (!ok)
+                {
+                    int err = Marshal.GetLastWin32Error();
+                    GestureOriginals.Remove(hwnd);
+                    ErrorLog.AppendInfo(
+                        $"SetGestureConfig Apply failed ({reason}) " +
+                        $"hwnd={hwnd} win32Error={err}; gestures " +
+                        "unchanged", "Input");
+                    return false;
+                }
+                ErrorLog.AppendInfo(
+                    $"SetGestureConfig applied ({reason}) hwnd={hwnd}: " +
+                    "all OS gesture messages blocked for this window " +
+                    "(trial; shell 3/4-finger swipes are a separate " +
+                    "path, registry switches still apply)", "Input");
+                return true;
+            }
+            catch (Exception ex)
+            {
+                // DllNotFound / EntryPointNotFound on odd builds:
+                // logged no-op, input keeps working as before.
+                GestureOriginals.Remove(hwnd);
+                ErrorLog.Append(ex, "WindowsTouchGestures.Apply");
+                return false;
+            }
+        }
+    }
+
+    /// <summary>HwndSource convenience for WPF callers:
+    /// Apply(PresentationSource.FromVisual(window) as HwndSource)
+    /// once the window has a handle. Null source = logged no-op.</summary>
+    public static bool Apply(HwndSource? source,
+                             string reason = "trial") =>
+        Apply(source?.Handle ?? IntPtr.Zero, reason);
+
+    /// <summary>Restore the window's captured gesture config
+    /// exactly. No-op (false) when Apply never succeeded for this
+    /// hwnd; failures are logged, never thrown. Call before the
+    /// window handle is destroyed.</summary>
+    public static bool Restore(IntPtr hwnd, string reason = "trial")
+    {
+        lock (Gate)
+        {
+            if (hwnd == IntPtr.Zero || !OperatingSystem.IsWindows())
+                return false;
+            if (!GestureOriginals.TryGetValue(hwnd, out var original))
+                return false;
+            GestureOriginals.Remove(hwnd);
+            try
+            {
+                // Capture failed at Apply time: explicitly re-enable
+                // every gesture id rather than leaving the block on.
+                var config = original ?? new[]
+                {
+                    new GestureConfig { Id = GidZoom, Want = 1 },
+                    new GestureConfig { Id = GidPan, Want = 1 },
+                    new GestureConfig { Id = GidRotate, Want = 1 },
+                    new GestureConfig { Id = GidTwoFingerTap, Want = 1 },
+                    new GestureConfig { Id = GidPressAndTap, Want = 1 },
+                };
+                bool ok = SetGestureConfig(hwnd, 0,
+                    (uint)config.Length, config,
+                    (uint)Marshal.SizeOf<GestureConfig>());
+                ErrorLog.AppendInfo(
+                    ok
+                        ? $"SetGestureConfig restored ({reason}) " +
+                          $"hwnd={hwnd}" +
+                          (original == null
+                              ? " (originals uncaptured: all gestures " +
+                                "re-enabled)"
+                              : " to captured originals")
+                        : $"SetGestureConfig Restore failed ({reason}) " +
+                          $"hwnd={hwnd} win32Error=" +
+                          $"{Marshal.GetLastWin32Error()}",
+                    "Input");
+                return ok;
+            }
+            catch (Exception ex)
+            {
+                ErrorLog.Append(ex, "WindowsTouchGestures.Restore");
+                return false;
+            }
+        }
+    }
+
+    /// <summary>HwndSource convenience; see Apply(HwndSource).</summary>
+    public static bool Restore(HwndSource? source,
+                               string reason = "trial") =>
+        Restore(source?.Handle ?? IntPtr.Zero, reason);
+
+    /// <summary>Read the window's current per-gesture config so
+    /// Restore can put it back exactly. Null on any failure.</summary>
+    private static GestureConfig[]? CaptureGestureConfig(IntPtr hwnd)
+    {
+        try
+        {
+            var config = new[]
+            {
+                new GestureConfig { Id = GidZoom },
+                new GestureConfig { Id = GidPan },
+                new GestureConfig { Id = GidRotate },
+                new GestureConfig { Id = GidTwoFingerTap },
+                new GestureConfig { Id = GidPressAndTap },
+            };
+            bool ok = GetGestureConfig(hwnd, 0, (uint)config.Length,
+                config, (uint)Marshal.SizeOf<GestureConfig>());
+            if (!ok)
+                ErrorLog.AppendInfo(
+                    $"GetGestureConfig failed hwnd={hwnd} " +
+                    $"win32Error={Marshal.GetLastWin32Error()}; " +
+                    "Restore will re-enable all gestures", "Input");
+            return ok ? config : null;
+        }
+        catch (Exception ex)
+        {
+            ErrorLog.Append(ex, "WindowsTouchGestures.CaptureGesture");
+            return null;
+        }
+    }
+
+    [DllImport("user32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool SetGestureConfig(
+        IntPtr hwnd, uint reserved, uint count,
+        [In] GestureConfig[] config, uint size);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetGestureConfig(
+        IntPtr hwnd, uint reserved, uint count,
+        [In, Out] GestureConfig[] config, uint size);
 
     private static void DisableLocked(string reason)
     {
