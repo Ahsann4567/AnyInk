@@ -34,7 +34,7 @@ jobs:
       - name: Generate icon assets
         shell: bash
         run: |
-          python3 -m pip install --quiet pillow
+          python3 -m pip install --quiet pillow==12.3.0
           python3 tools/make_logo.py
 
       - name: Resolve version
