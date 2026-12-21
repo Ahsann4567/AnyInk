@@ -1022,6 +1022,7 @@ public sealed partial class PageCanvas : FrameworkElement
                     _eraseSnapshot.Add(st);
                     _eraseAlive.Add(st);
                     IndexEraseStroke(st);
+                    if (_inkVisuals.ContainsKey(st)) continue;
                     var visual = RecordStrokeVisual(st);
                     _inkVisuals[st] = visual;
                     _inkVisual.Children.Add(visual);
@@ -1318,10 +1319,15 @@ public sealed partial class PageCanvas : FrameworkElement
     /// to a full rebuild (replacing one would drop its siblings).</summary>
     private void RefreshSelectedVisuals(bool supersample)
     {
+        // One replace per visual: several selected strokes can
+        // share one visual (erase pieces), and a duplicate entry
+        // must never replace the same slot twice.
+        var done = new HashSet<DrawingVisual>();
         foreach (var stroke in _selected)
         {
             if (!_inkVisuals.TryGetValue(stroke, out var old))
             { MarkInkDirty(); continue; }
+            if (!done.Add(old)) continue;
             if (_visualMembers.TryGetValue(old, out var members) &&
                 members.Count > 1)
             { MarkInkDirty(); continue; }
@@ -1330,7 +1336,16 @@ public sealed partial class PageCanvas : FrameworkElement
             if (_visualPixels.Remove(old, out long oldPixels))
                 _inkBitmapPixels -= oldPixels;
             var visual = RecordStrokeVisual(stroke, supersample);
-            _inkVisual.Children[index] = visual;
+            if (ReferenceEquals(visual, old) ||
+                VisualTreeHelper.GetParent(visual) != null)
+            { MarkInkDirty(); continue; }
+            // NEVER Children[index] = visual: the VisualCollection
+            // indexer does not disconnect the old child first and
+            // throws "Specified index is already in use" (v0.7.18
+            // board crash on select-drag). Remove, then insert at
+            // the same index so z-order is kept.
+            _inkVisual.Children.RemoveAt(index);
+            _inkVisual.Children.Insert(index, visual);
             _inkVisuals[stroke] = visual;
             if (_visualMembers.ContainsKey(old))
             {
@@ -1398,7 +1413,8 @@ public sealed partial class PageCanvas : FrameworkElement
             _liveShapeRaster.Transform = ViewTransform();
             _liveShapeKey = key;
         }
-        _liveVisual.Children.Add(_liveShapeRaster);
+        if (!_liveVisual.Children.Contains(_liveShapeRaster))
+            _liveVisual.Children.Add(_liveShapeRaster);
     }
 
     /// <summary>Page-to-screen transform for live ink visuals.</summary>

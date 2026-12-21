@@ -214,7 +214,15 @@ public partial class MainWindow
                 }
             }
             _allowAppClose = true;
-            Close();
+            // Defer the re-close: this prompt runs inside the
+            // first OnClosing (MessageBox pumps messages), and a
+            // Close() issued re-entrantly while that outer close
+            // is still on the stack is ignored by WPF — the app
+            // stayed open after No and needed a second X click.
+            // Posting to the dispatcher lets the cancelled outer
+            // close unwind first, then this close runs for real.
+            _ = Dispatcher.BeginInvoke(new Action(Close),
+                System.Windows.Threading.DispatcherPriority.Background);
         }
         catch (Exception ex)
         {
