@@ -1,4 +1,4 @@
-name: Attach release assets v0.7.17
+name: Attach release assets v1.0.0
 
 on:
   workflow_dispatch:
@@ -9,36 +9,23 @@ permissions:
 
 jobs:
   attach:
-    name: Attach Linux and Android assets to v0.7.17
+    name: Attach Linux assets to v1.0.0
     runs-on: ubuntu-latest
     steps:
-      - name: Download Linux artifact from run 50636699689
+      - name: Download Linux artifact from run 50777268998
         uses: actions/download-artifact@v4
         with:
           name: AnyInk-linux-x64
           path: linux
-          run-id: 50636699689
+          run-id: 50777268998
           github-token: ${{ github.token }}
 
-      - name: Download Android artifact from run 50642042212
-        uses: actions/download-artifact@v4
-        with:
-          name: AnyInk-android
-          path: android
-          run-id: 50642042212
-          github-token: ${{ github.token }}
-
-      - name: Attach assets to existing v0.7.17 release
+      - name: Replace Linux assets on existing v1.0.0 release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          find linux android -type f -print
-          tarball=$(find linux -name 'AnyInk-0.7.17-linux-x64.tar.gz' -print -quit)
-          appimage=$(find linux -name 'AnyInk-0.7.17-linux-x64.AppImage' -print -quit)
-          apk=$(find android -name 'AnyInk-0.7.17-android.apk' -print -quit)
-          test -n "$tarball"
-          test -n "$appimage"
-          test -n "$apk"
-          gh release upload v0.7.17 "$tarball" "$appimage" "$apk" --clobber --repo "$GITHUB_REPOSITORY"
-          gh release view v0.7.17 --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[] | "\(.name) \(.size)"'
+          ls -lh linux/
+          sha256sum linux/AnyInk-1.0.0-linux-x64.tar.gz linux/AnyInk-1.0.0-linux-x64.AppImage
+          gh release upload v1.0.0 linux/AnyInk-1.0.0-linux-x64.tar.gz linux/AnyInk-1.0.0-linux-x64.AppImage --clobber --repo "$GITHUB_REPOSITORY"
+          gh release view v1.0.0 --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[] | "\(.name) \(.size)"'
