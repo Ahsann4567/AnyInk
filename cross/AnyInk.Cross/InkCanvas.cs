@@ -25,7 +25,22 @@ public sealed class InkCanvas : Control
     public ToolKind Tool { get; set; } = ToolKind.Pen;
     public string ColorHex { get; set; } = "#FFDC2626";
     public double Thickness { get; set; } = 2.0;
+    public double ZoomFactor { get; set; } = 1.0;
+    public double PanX { get; set; }
+    public double PanY { get; set; }
+    public int LockMode { get; set; } // 0 free, 1 vertical, 2 locked
+    public string ShapeKind { get; set; } = "rectangle";
+    public string StampKind { get; set; } = "star";
+    public string OverlayKind { get; set; } = "";
     public event Action? InkChanged;
+    public event Action? ViewChanged;
+    private Point _dragStartView, _panStart;
+    private Point _shapeStart, _shapeNow;
+    private bool _shaping;
+    private readonly List<Point> _lasso = new();
+    private readonly List<Stroke> _selected = new();
+    private Point _moveLast;
+    private readonly List<(Point P, DateTime T)> _laser = new();
 
     private sealed class Ptr
     {
@@ -36,12 +51,21 @@ public sealed class InkCanvas : Control
     private Stroke? _live;
     private bool _palmErase;
 
+    public double FitWidthScale => Bounds.Width > 0 ? Bounds.Width / PageWidthPt : 1;
+    public int ZoomPercent => (int)Math.Round(FitWidthScale * ZoomFactor * 100);
     private (double Scale, double Ox, double Oy) Transform()
     {
-        double s = Math.Min(Bounds.Width / PageWidthPt, Bounds.Height / PageHeightPt);
+        double s = FitWidthScale * ZoomFactor;
         if (s <= 0 || double.IsNaN(s)) s = 1;
-        return (s, (Bounds.Width - PageWidthPt * s) / 2,
-                   (Bounds.Height - PageHeightPt * s) / 2);
+        return (s, (Bounds.Width - PageWidthPt * s) / 2 + PanX,
+                   (Bounds.Height - PageHeightPt * s) / 2 + PanY);
+    }
+    public void ResetView() { ZoomFactor = 1; PanX = PanY = 0; InvalidateVisual(); ViewChanged?.Invoke(); }
+    public void FitPage()
+    {
+        double fit = Math.Min(Bounds.Width / PageWidthPt, Bounds.Height / PageHeightPt);
+        ZoomFactor = FitWidthScale > 0 ? fit / FitWidthScale : 1;
+        PanX = PanY = 0; InvalidateVisual(); ViewChanged?.Invoke();
     }
     private Point ToPage(Point p)
     {
@@ -72,6 +96,16 @@ public sealed class InkCanvas : Control
             foreach (var p in _ptrs.Values) { p.Start = p.Now; p.Travel = 0; }
             if (_live != null && _live.Points.Count < 8) _live = null;
             else CommitLive();
+        }
+        else if (Tool == ToolKind.Pointer)
+        { _dragStartView = pos; _panStart = new Point(PanX, PanY); }
+        else if (Tool == ToolKind.Laser) { _laser.Clear(); _laser.Add((pos, DateTime.UtcNow)); }
+        else if (Tool == ToolKind.Shapes)
+        { _shaping = true; _shapeStart = _shapeNow = ToPage(pos); }
+        else if (Tool == ToolKind.Stamp) PlaceStamp(ToPage(pos));
+        else if (Tool == ToolKind.Lasso)
+        {
+            _lasso.Clear(); _lasso.Add(ToPage(pos)); _moveLast = ToPage(pos);
         }
         else if (Tool == ToolKind.Eraser) EraseAt(ToPage(pos));
         else if (Tool is ToolKind.Pen or ToolKind.Highlighter)
@@ -112,7 +146,30 @@ public sealed class InkCanvas : Control
             { _palmErase = true; EraseAt(Centroid()); }
             return;
         }
-        if (Tool == ToolKind.Eraser) EraseAt(ToPage(pos));
+        if (Tool == ToolKind.Pointer && LockMode != 2)
+        {
+            if (LockMode == 0) PanX = _panStart.X + pos.X - _dragStartView.X;
+            PanY = _panStart.Y + pos.Y - _dragStartView.Y;
+            InvalidateVisual(); ViewChanged?.Invoke();
+        }
+        else if (Tool == ToolKind.Laser)
+        { _laser.Add((pos, DateTime.UtcNow)); InvalidateVisual(); }
+        else if (Tool == ToolKind.Shapes && _shaping)
+        { _shapeNow = ToPage(pos); InvalidateVisual(); }
+        else if (Tool == ToolKind.Lasso)
+        {
+            var pp = ToPage(pos);
+            if (_selected.Count > 0 && _lasso.Count == 0)
+            {
+                double dx = pp.X - _moveLast.X, dy = pp.Y - _moveLast.Y;
+                foreach (var st in _selected)
+                    for (int i = 0; i < st.Points.Count; i++)
+                        st.Points[i] = new InkPoint(st.Points[i].X + dx, st.Points[i].Y + dy, 0.5);
+                _moveLast = pp; InvalidateVisual();
+            }
+            else { _lasso.Add(pp); InvalidateVisual(); }
+        }
+        else if (Tool == ToolKind.Eraser) EraseAt(ToPage(pos));
         else if (_live != null)
         {
             var pp = ToPage(pos);
@@ -129,6 +186,16 @@ public sealed class InkCanvas : Control
         _ptrs.Remove(e.Pointer.Id);
         if (_ptrs.Count == 0)
         {
+            if (_shaping) { _shaping = false; CommitShape(); }
+            if (Tool == ToolKind.Lasso && _lasso.Count > 2)
+            {
+                _selected.Clear();
+                _selected.AddRange(Strokes.Where(st => st.PageId == PageId &&
+                    st.Points.Count > 0 && st.Points.All(pt => InsideLasso(pt))));
+                _lasso.Clear();
+                if (_selected.Count > 0) InkChanged?.Invoke();
+            }
+            else if (Tool == ToolKind.Lasso) _lasso.Clear();
             CommitLive();
             _palmErase = false;
         }
@@ -159,6 +226,80 @@ public sealed class InkCanvas : Control
             InkChanged?.Invoke();
         }
         _live = null;
+    }
+
+    private bool InsideLasso(InkPoint pt)
+    {
+        bool inside = false;
+        for (int i = 0, j = _lasso.Count - 1; i < _lasso.Count; j = i++)
+        {
+            var a = _lasso[i]; var b = _lasso[j];
+            if ((a.Y > pt.Y) != (b.Y > pt.Y) &&
+                pt.X < (b.X - a.X) * (pt.Y - a.Y) / (b.Y - a.Y) + a.X)
+                inside = !inside;
+        }
+        return inside;
+    }
+    private List<InkPoint> ShapePoints(Point a, Point b)
+    {
+        var pts = new List<InkPoint>();
+        void Add(double x, double y) => pts.Add(new InkPoint(x, y, 0.5));
+        switch (ShapeKind)
+        {
+            case "line": Add(a.X, a.Y); Add(b.X, b.Y); break;
+            case "arrow":
+                Add(a.X, a.Y); Add(b.X, b.Y);
+                double ang = Math.Atan2(b.Y - a.Y, b.X - a.X), h = 18;
+                Add(b.X - h * Math.Cos(ang - 0.45), b.Y - h * Math.Sin(ang - 0.45));
+                Add(b.X, b.Y);
+                Add(b.X - h * Math.Cos(ang + 0.45), b.Y - h * Math.Sin(ang + 0.45));
+                break;
+            case "ellipse":
+                for (int i = 0; i <= 48; i++)
+                { double t = i * Math.PI * 2 / 48;
+                  Add((a.X + b.X) / 2 + (b.X - a.X) / 2 * Math.Cos(t),
+                      (a.Y + b.Y) / 2 + (b.Y - a.Y) / 2 * Math.Sin(t)); }
+                break;
+            case "triangle":
+                Add((a.X + b.X) / 2, a.Y); Add(b.X, b.Y); Add(a.X, b.Y);
+                Add((a.X + b.X) / 2, a.Y); break;
+            default:
+                Add(a.X, a.Y); Add(b.X, a.Y); Add(b.X, b.Y); Add(a.X, b.Y); Add(a.X, a.Y);
+                break;
+        }
+        return pts;
+    }
+    private void CommitShape()
+    {
+        var pts = ShapePoints(_shapeStart, _shapeNow);
+        if (pts.Count < 2) return;
+        Strokes.Add(new Stroke { PageId = PageId, Color = ColorHex,
+            Width = Thickness, Points = pts });
+        InkChanged?.Invoke();
+    }
+    private void PlaceStamp(Point c)
+    {
+        double r = 22; var pts = new List<InkPoint>();
+        void Add(double x, double y) => pts.Add(new InkPoint(c.X + x, c.Y + y, 0.5));
+        switch (StampKind)
+        {
+            case "check": Add(-r, 0); Add(-r * .3, r * .7); Add(r, -r * .8); break;
+            case "cross": Add(-r, -r); Add(r, r); Add(r, -r); Add(-r, r); break;
+            case "heart":
+                for (int i = 0; i <= 40; i++)
+                { double t = i * Math.PI * 2 / 40;
+                  Add(r * Math.Pow(Math.Sin(t), 3),
+                      -r * (13 * Math.Cos(t) - 5 * Math.Cos(2 * t) - 2 * Math.Cos(3 * t) - Math.Cos(4 * t)) / 16); }
+                break;
+            default:
+                for (int i = 0; i <= 10; i++)
+                { double t = -Math.PI / 2 + i * Math.PI / 5, rad = i % 2 == 0 ? r : r * .45;
+                  Add(rad * Math.Cos(t), rad * Math.Sin(t)); }
+                break;
+        }
+        Strokes.Add(new Stroke { PageId = PageId, Color = ColorHex,
+            Width = Math.Max(2.5, Thickness), Points = pts });
+        InkChanged?.Invoke(); InvalidateVisual();
     }
 
     /// <summary>Partial erase: split strokes at the erased span.</summary>
@@ -206,7 +347,8 @@ public sealed class InkCanvas : Control
     public override void Render(DrawingContext ctx)
     {
         base.Render(ctx);
-        ctx.FillRectangle(Brushes.DarkSlateGray, new Rect(Bounds.Size));
+        // Windows look: the page itself fills the screen, plain white.
+        ctx.FillRectangle(new SolidColorBrush(Parse(FillColor)), new Rect(Bounds.Size));
         var (s, ox, oy) = Transform();
         var pageRect = new Rect(ox, oy, PageWidthPt * s, PageHeightPt * s);
         ctx.FillRectangle(new SolidColorBrush(Parse(FillColor)), pageRect);
@@ -214,6 +356,64 @@ public sealed class InkCanvas : Control
         foreach (var stroke in Strokes.Where(st => st.PageId == PageId))
             DrawStroke(ctx, stroke, s);
         if (_live != null) DrawStroke(ctx, _live, s);
+        if (_shaping)
+            DrawStroke(ctx, new Stroke { Color = ColorHex, Width = Thickness,
+                Points = ShapePoints(_shapeStart, _shapeNow) }, s);
+        if (_lasso.Count > 1)
+        {
+            var geo = new StreamGeometry();
+            using (var g = geo.Open())
+            {
+                g.BeginFigure(ToView(_lasso[0].X, _lasso[0].Y), false);
+                foreach (var pt in _lasso.Skip(1)) g.LineTo(ToView(pt.X, pt.Y));
+                g.EndFigure(true);
+            }
+            ctx.DrawGeometry(null, new Pen(Brushes.DarkOrange, 2), geo);
+        }
+        foreach (var st in _selected.Where(st => st.PageId == PageId))
+            if (st.Points.Count > 0)
+            {
+                var r = new Rect(
+                    ToView(st.Points.Min(p => p.X), st.Points.Min(p => p.Y)),
+                    ToView(st.Points.Max(p => p.X), st.Points.Max(p => p.Y)));
+                ctx.DrawRectangle(null, new Pen(Brushes.MediumPurple, 1.5), r.Inflate(4));
+            }
+        _laser.RemoveAll(l => (DateTime.UtcNow - l.T).TotalSeconds > 1.2);
+        for (int i = 1; i < _laser.Count; i++)
+            ctx.DrawLine(new Pen(new SolidColorBrush(Color.Parse("#CCFF1744")), 5,
+                lineCap: PenLineCap.Round), _laser[i - 1].P, _laser[i].P);
+        if (OverlayKind == "ruler")
+        {
+            var r = new Rect(Bounds.Width * .15, Bounds.Height * .62, Bounds.Width * .7, 54);
+            ctx.FillRectangle(new SolidColorBrush(Color.Parse("#D9FDE68A")), r);
+            ctx.DrawRectangle(null, new Pen(Brushes.DarkGoldenrod, 1.5), r);
+            for (int i = 0; i <= 40; i++)
+            {
+                double x = r.X + r.Width * i / 40;
+                ctx.DrawLine(new Pen(Brushes.Black, 1), new Point(x, r.Y),
+                    new Point(x, r.Y + (i % 5 == 0 ? 22 : 12)));
+            }
+        }
+        else if (OverlayKind == "protractor")
+        {
+            var c = new Point(Bounds.Width / 2, Bounds.Height * .68);
+            var geo = new StreamGeometry();
+            using (var g = geo.Open())
+            {
+                g.BeginFigure(new Point(c.X - 220, c.Y), true);
+                g.ArcTo(new Point(c.X + 220, c.Y), new Size(220, 220), 0, false, SweepDirection.Clockwise);
+                g.EndFigure(true);
+            }
+            ctx.DrawGeometry(new SolidColorBrush(Color.Parse("#B3BFDBFE")),
+                new Pen(Brushes.SteelBlue, 2), geo);
+            for (int i = 0; i <= 18; i++)
+            {
+                double t = Math.PI * i / 18;
+                ctx.DrawLine(new Pen(Brushes.SteelBlue, 1.2),
+                    new Point(c.X + 195 * Math.Cos(t), c.Y - 195 * Math.Sin(t)),
+                    new Point(c.X + 220 * Math.Cos(t), c.Y - 220 * Math.Sin(t)));
+            }
+        }
     }
 
     private void DrawStroke(DrawingContext ctx, Stroke stroke, double scale)

@@ -30,132 +30,496 @@ public sealed class MainView : UserControl
     private byte[]? _pdfBytes;
     private string _docName = "Blank page";
     private int _pageIndex;
-    private string _color = "#FFDC2626";
-    private double _thickness = 2.0;
+    private string _color = "#FF00C853";
+    private double _thickness = 2.5;
     private ToolKind _tool = ToolKind.Pen;
-    private readonly Dictionary<string, Button> _toolButtons = new();
+    
+
+    private readonly Dictionary<ToolKind, Border> _toolChips = new();
+    private readonly TextBlock _pageLabel = new();
+    private readonly TextBlock _zoomLabel = new();
+    private readonly TextBlock _clock = new();
+    private readonly Dictionary<string, Border> _colorChips = new();
+    private readonly Dictionary<double, Border> _thickChips = new();
+    private readonly Stack<List<Stroke>> _redo = new();
+    private Border? _lockChip;
+    private Border? _toolbar;
+    private bool _fitPage;
 
     public MainView()
     {
-        _pages.Add(PageEntry.Blank(960, 540, "#FFFFFFFF"));
+        _pages.Add(PageEntry.Blank(1280, 720, "#FFFFFFFF"));
         _canvas.Strokes = _strokes;
         _canvas.InkChanged += () =>
         {
             _undo.Push(_strokes.Take(Math.Max(0, _strokes.Count - 1)).ToList());
-            _status.Text = $"{_docName} — page {_pageIndex + 1}/{_pages.Count}";
+            SyncStatus();
         };
 
-        var toolbar = new WrapPanel
+        var root = new Grid();
+        root.Children.Add(_canvas);
+        _canvas.ViewChanged += SyncZoom;
+
+        // Clock top-right, thin plain digits only (Windows look).
+        _clock.Foreground = Solid("#FF475569"); _clock.FontSize = 17;
+        _clock.HorizontalAlignment = HorizontalAlignment.Right;
+        _clock.VerticalAlignment = VerticalAlignment.Top;
+        _clock.Margin = new Thickness(0, 10, 18, 0);
+        void Tick() => _clock.Text = DateTime.Now.ToString("h:mm:ss tt");
+        Tick();
+        var timer = new Avalonia.Threading.DispatcherTimer
+            { Interval = TimeSpan.FromSeconds(1) };
+        timer.Tick += (_, _) => Tick(); timer.Start();
+        root.Children.Add(_clock);
+
+        // Long bottom-centre glass toolbar, flush, as Windows screenshot.
+        var bar = new StackPanel
         {
-            Orientation = Orientation.Horizontal,
-            Background = new SolidColorBrush(Color.Parse("#FF1E2430")),
+            Orientation = Orientation.Horizontal, Spacing = 2,
+            Margin = new Thickness(8, 5, 8, 5),
         };
-        void Add(Control c) { c.Margin = new Thickness(3); toolbar.Children.Add(c); }
+        void Sep() => bar.Children.Add(new Border
+        {
+            Width = 1, Margin = new Thickness(5, 9, 5, 9),
+            Background = Solid("#44FFFFFF"),
+        });
+        Button ToolBtn(string icon, ToolKind tool, string tip, Action<Button>? again = null)
+        {
+            var chip = new Border { CornerRadius = new CornerRadius(13), Padding = new Thickness(1.5) };
+            var btn = Chip(new ToolIcon(icon), tip);
+            btn.Click += (_, _) =>
+            {
+                if (_tool == tool && again != null) again(btn);
+                else SetTool(tool);
+            };
+            chip.Child = btn; _toolChips[tool] = chip; bar.Children.Add(chip);
+            return btn;
+        }
+        Button PlainBtn(string icon, string tip, Action act)
+        {
+            var btn = Chip(new ToolIcon(icon), tip);
+            btn.Click += (_, _) => act();
+            bar.Children.Add(btn); return btn;
+        }
+        TextBlock Label(string text, double size = 14)
+        {
+            var t = new TextBlock { Text = text, Foreground = Brushes.White,
+                FontSize = size, FontWeight = FontWeight.SemiBold,
+                VerticalAlignment = VerticalAlignment.Center,
+                HorizontalAlignment = HorizontalAlignment.Center };
+            return t;
+        }
+        Button TextBtn(string text, string tip, Action act, double w = 40)
+        {
+            var btn = new Button { Content = Label(text), Width = w, Height = 46,
+                Background = Solid("#33415580"), CornerRadius = new CornerRadius(11),
+                BorderBrush = Solid("#55FFFFFF"), BorderThickness = new Thickness(1),
+                Padding = new Thickness(2) };
+            ToolTip.SetTip(btn, tip);
+            btn.Click += (_, _) => act();
+            bar.Children.Add(btn); return btn;
+        }
 
-        Add(MakeButton("New blank", () => NewBlank()));
-        Add(MakeButton("Open PDF/.ink", async () => await OpenAsync()));
-        Add(MakeButton("◀", () => Goto(_pageIndex - 1)));
-        Add(MakeButton("▶", () => Goto(_pageIndex + 1)));
-        Add(MakeButton("+ Page", () =>
+        var grip = Chip(new ToolIcon("grip"), "File menu");
+        grip.Width = 26;
+        grip.Click += (_, _) => ShowFileMenu(grip);
+        bar.Children.Add(grip);
+        ToolBtn("pointer", ToolKind.Pointer, "Pointer (drag to pan)");
+        ToolBtn("pen", ToolKind.Pen, "Pen (tap again for options)", b => ShowToolOptions(b));
+        ToolBtn("highlighter", ToolKind.Highlighter, "Highlighter / Laser (tap again)", b => ShowToolOptions(b));
+        ToolBtn("eraser", ToolKind.Eraser, "Eraser");
+        ToolBtn("shapes", ToolKind.Shapes, "Shapes (tap again to choose)", b => ShowShapeOptions(b));
+        var geoBtn = Chip(new ToolIcon("geometry"), "Geometry box");
+        geoBtn.Click += (_, _) => ShowGeometryOptions(geoBtn);
+        bar.Children.Add(geoBtn);
+        var screenBtn = Chip(new ToolIcon("screen"), "Screen annotate");
+        screenBtn.Click += (_, _) => ShowScreenOptions(screenBtn);
+        bar.Children.Add(screenBtn);
+        ToolBtn("lasso", ToolKind.Lasso, "Lasso select (loop strokes, then drag to move)");
+        Sep();
+        foreach (string hex in new[]
+            { "#FFFFFFFF", "#FFFFFF00", "#FF00C853", "#FFFF4081", "#FF2979FF" })
+        {
+            string captured = hex;
+            var dot = new Border
+            {
+                Width = 30, Height = 30, CornerRadius = new CornerRadius(15),
+                Background = new SolidColorBrush(InkCanvas.Parse(hex)),
+                BorderBrush = Solid("#FF334155"), BorderThickness = new Thickness(1.5),
+            };
+            var chip = new Border { CornerRadius = new CornerRadius(4),
+                Padding = new Thickness(3), Child = dot,
+                VerticalAlignment = VerticalAlignment.Center };
+            var btn = new Button { Content = chip, Width = 42, Height = 46,
+                Background = Brushes.Transparent, BorderThickness = new Thickness(0),
+                Padding = new Thickness(1) };
+            ToolTip.SetTip(btn, "Colour (tap again for wheel)");
+            btn.Click += (_, _) =>
+            {
+                if (_color == captured) ShowToolOptions(btn);
+                else { _color = captured; SyncCanvas(); }
+            };
+            _colorChips[hex] = chip;
+            bar.Children.Add(btn);
+        }
+        Sep();
+        foreach (double t in new[] { 1.5, 2.0, 2.5 })
+        {
+            double captured = t;
+            double d = t == 1.5 ? 9 : t == 2.0 ? 15 : 25;
+            var dot = new Border { Width = d, Height = d,
+                CornerRadius = new CornerRadius(d / 2), Background = Solid("#FFBFEFFF"),
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center };
+            var chip = new Border { Width = 42, Height = 42,
+                CornerRadius = new CornerRadius(11), Child = dot,
+                Background = Solid("#FF155E75"),
+                BorderBrush = Solid("#6600B4D8"), BorderThickness = new Thickness(1) };
+            var btn = new Button { Content = chip, Width = 46, Height = 46,
+                Background = Brushes.Transparent, BorderThickness = new Thickness(0),
+                Padding = new Thickness(1) };
+            ToolTip.SetTip(btn, $"Thickness {t:0.0}");
+            btn.Click += (_, _) => { _thickness = captured; SyncCanvas(); };
+            _thickChips[t] = chip;
+            bar.Children.Add(btn);
+        }
+        Sep();
+        PlainBtn("undo", "Undo", Undo);
+        PlainBtn("redo", "Redo", Redo);
+        Sep();
+        var fitBtn = new Button { Content = Label("Fit"), Width = 48, Height = 46,
+            Background = Solid("#FF2563EB"), CornerRadius = new CornerRadius(11),
+            BorderBrush = Brushes.White, BorderThickness = new Thickness(1.5),
+            Padding = new Thickness(2) };
+        ToolTip.SetTip(fitBtn, "Fit Width / Fit Page");
+        fitBtn.Click += (_, _) =>
+        {
+            _fitPage = !_fitPage;
+            if (_fitPage) _canvas.FitPage(); else _canvas.ResetView();
+            SyncZoom();
+        };
+        bar.Children.Add(fitBtn);
+        TextBtn("−", "Zoom out", () => ZoomBy(0.85), 36);
+        _zoomLabel.Foreground = Solid("#FFC4B5FD"); _zoomLabel.FontSize = 14;
+        _zoomLabel.FontWeight = FontWeight.SemiBold;
+        _zoomLabel.VerticalAlignment = VerticalAlignment.Center;
+        _zoomLabel.Width = 52; _zoomLabel.TextAlignment = TextAlignment.Center;
+        bar.Children.Add(_zoomLabel);
+        TextBtn("+", "Zoom in", () => ZoomBy(1.18), 36);
+        Sep();
+        PlainBtn("first", "First page", () => Goto(0));
+        PlainBtn("last", "Last page", () => Goto(_pages.Count - 1));
+        Sep();
+        PlainBtn("prev", "Previous page", () => Goto(_pageIndex - 1));
+        _pageLabel.Foreground = Brushes.White; _pageLabel.FontSize = 14;
+        _pageLabel.FontWeight = FontWeight.SemiBold;
+        _pageLabel.VerticalAlignment = VerticalAlignment.Center;
+        _pageLabel.Width = 48; _pageLabel.TextAlignment = TextAlignment.Center;
+        bar.Children.Add(_pageLabel);
+        PlainBtn("next", "Next page", () => Goto(_pageIndex + 1));
+        TextBtn("+", "Add page", () =>
         {
             var cur = _pages[_pageIndex];
             _pages.Insert(_pageIndex + 1,
                 PageEntry.Blank(cur.WidthPt, cur.HeightPt, "#FFFFFFFF"));
             Goto(_pageIndex + 1);
-        }));
-        foreach (var (label, tool) in new[]
+        }, 38);
+        Sep();
+        _lockChip = new Border { CornerRadius = new CornerRadius(13),
+            Padding = new Thickness(1.5) };
+        var lockBtn = Chip(new ToolIcon("lock"), "Movement lock: Free / Vertical / Locked");
+        lockBtn.Click += (_, _) =>
         {
-            ("✋ Pointer", ToolKind.Pointer), ("🖊 Pen", ToolKind.Pen),
-            ("🖍 Highlighter", ToolKind.Highlighter),
-            ("🧽 Eraser", ToolKind.Eraser),
-        })
+            _canvas.LockMode = (_canvas.LockMode + 1) % 3;
+            _lockChip.Background = _canvas.LockMode == 0
+                ? (IBrush)Brushes.Transparent : Solid("#FFF59E0B");
+            _status.Text = _canvas.LockMode switch
+            { 1 => "Vertical only", 2 => "Locked", _ => "Free movement" };
+        };
+        _lockChip.Child = lockBtn;
+        bar.Children.Add(_lockChip);
+        var fsChip = new Border { CornerRadius = new CornerRadius(13),
+            Padding = new Thickness(1.5), Background = Solid("#FF6D28D9"),
+            BorderBrush = Brushes.White, BorderThickness = new Thickness(1.5) };
+        var fsBtn = Chip(new ToolIcon("fullscreen"), "Fullscreen (F11)");
+        fsBtn.Click += (_, _) => ToggleFullscreen();
+        fsChip.Child = fsBtn;
+        bar.Children.Add(fsChip);
+
+        _toolbar = new Border
         {
-            var b = MakeButton(label, () => SetTool(tool));
-            _toolButtons[label] = b; Add(b);
+            Child = bar, HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Bottom,
+            Background = Glass(), CornerRadius = new CornerRadius(18, 18, 0, 0),
+            BorderBrush = Solid("#77FFFFFF"), BorderThickness = new Thickness(1, 1, 1, 0),
+            BoxShadow = new BoxShadows(new BoxShadow
+            { Blur = 24, OffsetY = -4, Color = Color.Parse("#66000000") }),
+        };
+        root.Children.Add(_toolbar);
+        Content = root;
+
+        SizeChanged += (_, e) =>
+        {
+            double scale = Math.Clamp(e.NewSize.Width / 1500.0, 0.5, 1.0);
+            _toolbar.RenderTransform = new ScaleTransform(scale, scale);
+            _toolbar.RenderTransformOrigin = new RelativePoint(0.5, 1, RelativeUnit.Relative);
+            SyncZoom();
+        };
+        SetTool(ToolKind.Pen);
+        ShowPage();
+    }
+
+    private static SolidColorBrush Solid(string hex) =>
+        new(Color.Parse(hex));
+    private static LinearGradientBrush Glass() => new()
+    {
+        StartPoint = new RelativePoint(0, 0, RelativeUnit.Relative),
+        EndPoint = new RelativePoint(0, 1, RelativeUnit.Relative),
+        GradientStops =
+        {
+            new GradientStop(Color.Parse("#E63B4A63"), 0),
+            new GradientStop(Color.Parse("#E61B2436"), 1),
+        },
+    };
+
+    private Button Chip(Control content, string tip)
+    {
+        var b = new Button
+        {
+            Content = content, Width = 46, Height = 46,
+            Background = Brushes.Transparent, BorderThickness = new Thickness(0),
+            CornerRadius = new CornerRadius(12), Padding = new Thickness(4),
+        };
+        ToolTip.SetTip(b, tip);
+        return b;
+    }
+
+    private void ShowFileMenu(Control anchor)
+    {
+        var panel = new StackPanel { Spacing = 4, Margin = new Thickness(6) };
+        void Item(string label, Action act)
+        {
+            var b = new Button
+            {
+                Content = label, MinHeight = 44, MinWidth = 210,
+                HorizontalContentAlignment = HorizontalAlignment.Left,
+                FontSize = 15,
+            };
+            b.Click += (_, _) => act();
+            panel.Children.Add(b);
         }
-        foreach (double t in new[] { 1.5, 2.0, 2.5 })
-        {
-            double captured = t;
-            Add(MakeButton(t.ToString("0.0"), () =>
-            { _thickness = captured; SyncCanvas(); }));
-        }
+        Item("📄  New blank page", NewBlank);
+        Item("📂  Open PDF / .ink…", async () => await OpenAsync());
+        Item("💾  Save .ink…", async () => await SaveInkAsync());
+        Item("⬇  Export PDF…", async () => await ExportPdfAsync());
+        Item("🖼  Export PNG…", async () => await ExportPngAsync());
+        new Flyout { Content = panel }.ShowAt(anchor);
+    }
+
+    private void ShowToolOptions(Control anchor)
+    {
+        var panel = new StackPanel { Spacing = 10, Margin = new Thickness(8) };
+        // Front colours
+        var colors = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
         foreach (string hex in new[]
             { "#FFFFFFFF", "#FFFFFF00", "#FF00C853", "#FFFF80AB", "#FF2979FF",
               "#FF000000", "#FFDC2626" })
         {
             string captured = hex;
+            var dot = new Border
+            {
+                Width = 40, Height = 40, CornerRadius = new CornerRadius(20),
+                Background = new SolidColorBrush(InkCanvas.Parse(hex)),
+                BorderBrush = Solid("#94A3B8"), BorderThickness = new Thickness(1.5),
+            };
             var b = new Button
             {
-                Width = 34, Height = 34,
-                Background = new SolidColorBrush(InkCanvas.Parse(hex)),
-                CornerRadius = new CornerRadius(17),
+                Content = dot, Background = Brushes.Transparent,
+                BorderThickness = new Thickness(0), Padding = new Thickness(2),
             };
             b.Click += (_, _) => { _color = captured; SyncCanvas(); };
-            Add(b);
+            colors.Children.Add(b);
         }
-        var wheel = new ColorWheelControl();
-        wheel.ColorPicked += hex => { _color = hex; SyncCanvas(); };
-        var wheelBtn = MakeButton("🎨 Wheel", () =>
+        panel.Children.Add(colors);
+        // Thickness 1.5 / 2.0 / 2.5
+        var thick = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+        foreach (double t in new[] { 1.5, 2.0, 2.5 })
         {
-            wheel.SelectedHex = _color;
-            var fly = new Flyout { Content = wheel };
-            fly.ShowAt(_canvas);
-        });
-        Add(wheelBtn);
-        Add(MakeButton("↩ Undo", Undo));
-        Add(MakeButton("Save .ink", async () => await SaveInkAsync()));
-        Add(MakeButton("Export PDF", async () => await ExportPdfAsync()));
-        Add(MakeButton("Export PNG", async () => await ExportPngAsync()));
-        Add(MakeButton("⛶ Fullscreen", ToggleFullscreen));
-
-        var dock = new DockPanel();
-        DockPanel.SetDock(toolbar, Dock.Top);
-        DockPanel.SetDock(_status, Dock.Bottom);
-        dock.Children.Add(toolbar);
-        dock.Children.Add(_status);
-        dock.Children.Add(_canvas);
-        Content = dock;
-        SetTool(ToolKind.Pen);
-        ShowPage();
-    }
-
-    private Button MakeButton(string label, Action action)
-    {
-        var b = new Button
+            double captured = t;
+            var b = new Button
+            {
+                Content = t.ToString("0.0"), MinWidth = 64, MinHeight = 44,
+                FontSize = 16,
+                Background = Solid(Math.Abs(_thickness - t) < 0.01
+                    ? "#FF7C3AED" : "#FF334155"),
+                Foreground = Brushes.White, CornerRadius = new CornerRadius(12),
+            };
+            b.Click += (_, _) => { _thickness = captured; SyncCanvas(); };
+            thick.Children.Add(b);
+        }
+        var wheelBtn = new Button
         {
-            Content = label, MinHeight = 40, MinWidth = 44,
-            Foreground = Brushes.White,
-            Background = new SolidColorBrush(Color.Parse("#FF2E3A4E")),
+            Content = new ToolIcon("wheel"), Width = 52, Height = 44,
+            Background = Solid("#FF334155"), CornerRadius = new CornerRadius(12),
         };
-        b.Click += (_, _) => action();
-        return b;
+        ToolTip.SetTip(wheelBtn, "Colour wheel");
+        thick.Children.Add(wheelBtn);
+        panel.Children.Add(thick);
+        var fly = new Flyout { Content = panel, Placement = PlacementMode.Top };
+        wheelBtn.Click += (_, _) =>
+        {
+            var wheel = new ColorWheelControl { SelectedHex = _color };
+            wheel.ColorPicked += hex => { _color = hex; SyncCanvas(); };
+            fly.Hide();
+            new Flyout { Content = wheel, Placement = PlacementMode.Top }.ShowAt(anchor);
+        };
+        var laserBtn = new Button { Content = "🔴 Laser pointer", MinHeight = 44,
+            FontSize = 15, HorizontalContentAlignment = HorizontalAlignment.Left };
+        laserBtn.Click += (_, _) => { fly.Hide(); SetTool(ToolKind.Laser); };
+        panel.Children.Add(laserBtn);
+        fly.ShowAt(anchor);
     }
 
     private void SetTool(ToolKind tool)
     {
         _tool = tool; SyncCanvas();
-        foreach (var (label, b) in _toolButtons)
-            b.Background = new SolidColorBrush(Color.Parse(
-                label.Contains(tool.ToString()) ? "#FF6D28D9" : "#FF2E3A4E"));
+        foreach (var (kind, chip) in _toolChips)
+        {
+            bool sel = kind == tool;
+            chip.Background = sel
+                ? new LinearGradientBrush
+                {
+                    StartPoint = new RelativePoint(0, 0, RelativeUnit.Relative),
+                    EndPoint = new RelativePoint(0, 1, RelativeUnit.Relative),
+                    GradientStops =
+                    {
+                        new GradientStop(Color.Parse("#FF8B5CF6"), 0),
+                        new GradientStop(Color.Parse("#FF6D28D9"), 1),
+                    },
+                }
+                : (IBrush)Brushes.Transparent;
+            chip.BorderBrush = sel ? Brushes.White : Brushes.Transparent;
+            chip.BorderThickness = new Thickness(sel ? 2.5 : 0);
+        }
     }
     private void SyncCanvas()
     {
         _canvas.Tool = _tool;
         _canvas.ColorHex = _color;
         _canvas.Thickness = _thickness;
+        foreach (var (hex, chip) in _colorChips)
+        {
+            bool sel = hex == _color;
+            chip.BorderBrush = sel ? Brushes.White : Brushes.Transparent;
+            chip.BorderThickness = new Thickness(sel ? 2.5 : 0);
+        }
+        foreach (var (t, chip) in _thickChips)
+        {
+            bool sel = Math.Abs(t - _thickness) < 0.01;
+            chip.Background = Solid(sel ? "#FF0E7490" : "#FF155E75");
+            chip.BorderBrush = sel ? Brushes.White : Solid("#6600B4D8");
+            chip.BorderThickness = new Thickness(sel ? 2.5 : 1);
+            if (chip.Child is Border dot)
+                dot.Background = Solid(sel ? "#FFFFFFFF" : "#FFBFEFFF");
+        }
+    }
+    private void SyncZoom() => _zoomLabel.Text = _canvas.ZoomPercent + "%";
+    private void ZoomBy(double f)
+    {
+        _canvas.ZoomFactor = Math.Clamp(_canvas.ZoomFactor * f, 0.25, 6);
+        _canvas.InvalidateVisual(); SyncZoom();
+    }
+    private void SyncStatus()
+    {
+        _status.Text = $"{_docName} — page {_pageIndex + 1}/{_pages.Count}";
+        _pageLabel.Text = $"{_pageIndex + 1}/{_pages.Count}"; SyncZoom();
     }
     private void Undo()
     {
         if (_undo.Count == 0) return;
+        _redo.Push(_strokes.ToList());
         var prev = _undo.Pop();
         _strokes.Clear(); _strokes.AddRange(prev);
         _canvas.InvalidateVisual();
+    }
+    private void Redo()
+    {
+        if (_redo.Count == 0) return;
+        _undo.Push(_strokes.ToList());
+        var next = _redo.Pop();
+        _strokes.Clear(); _strokes.AddRange(next);
+        _canvas.InvalidateVisual();
+    }
+    private void ShowShapeOptions(Control anchor)
+    {
+        var panel = new StackPanel { Spacing = 4, Margin = new Thickness(6) };
+        void Item(string label, Action act)
+        {
+            var b = new Button { Content = label, MinHeight = 44, MinWidth = 200,
+                HorizontalContentAlignment = HorizontalAlignment.Left, FontSize = 15 };
+            b.Click += (_, _) => act();
+            panel.Children.Add(b);
+        }
+        foreach (string shape in new[] { "line", "arrow", "rectangle", "ellipse", "triangle" })
+        {
+            string captured = shape;
+            Item(char.ToUpper(shape[0]) + shape[1..],
+                () => { _canvas.ShapeKind = captured; SetTool(ToolKind.Shapes); });
+        }
+        Item("⭐ Stamp…", () => ShowStampOptions(anchor));
+        new Flyout { Content = panel, Placement = PlacementMode.Top }.ShowAt(anchor);
+    }
+    private void ShowStampOptions(Control anchor)
+    {
+        var panel = new StackPanel { Spacing = 4, Margin = new Thickness(6) };
+        foreach (string stamp in new[] { "star", "check", "cross", "heart" })
+        {
+            string captured = stamp;
+            var b = new Button { Content = char.ToUpper(stamp[0]) + stamp[1..],
+                MinHeight = 44, MinWidth = 180, FontSize = 15,
+                HorizontalContentAlignment = HorizontalAlignment.Left };
+            b.Click += (_, _) => { _canvas.StampKind = captured; SetTool(ToolKind.Stamp); };
+            panel.Children.Add(b);
+        }
+        new Flyout { Content = panel, Placement = PlacementMode.Top }.ShowAt(anchor);
+    }
+    private void ShowGeometryOptions(Control anchor)
+    {
+        var panel = new StackPanel { Spacing = 4, Margin = new Thickness(6) };
+        void Item(string label, string kind)
+        {
+            var b = new Button { Content = label, MinHeight = 44, MinWidth = 210,
+                HorizontalContentAlignment = HorizontalAlignment.Left, FontSize = 15 };
+            b.Click += (_, _) =>
+            {
+                _canvas.OverlayKind = _canvas.OverlayKind == kind ? "" : kind;
+                _canvas.InvalidateVisual();
+            };
+            panel.Children.Add(b);
+        }
+        Item("📏 Ruler (toggle)", "ruler");
+        Item("📐 Protractor (toggle)", "protractor");
+        panel.Children.Add(new TextBlock
+        { Text = "Compass / set squares: Windows version", FontSize = 12 });
+        new Flyout { Content = panel, Placement = PlacementMode.Top }.ShowAt(anchor);
+    }
+    private void ShowScreenOptions(Control anchor)
+    {
+        var panel = new StackPanel { Spacing = 4, Margin = new Thickness(6) };
+        var b = new Button { Content = "⛶ Fullscreen annotate", MinHeight = 44,
+            MinWidth = 220, FontSize = 15,
+            HorizontalContentAlignment = HorizontalAlignment.Left };
+        b.Click += (_, _) => ToggleFullscreen();
+        panel.Children.Add(b);
+        panel.Children.Add(new TextBlock
+        { Text = "Annotating over other apps: Windows version", FontSize = 12 });
+        new Flyout { Content = panel, Placement = PlacementMode.Top }.ShowAt(anchor);
     }
     private void NewBlank()
     {
         _pdfBytes = null; _docName = "Blank page";
         _pages.Clear(); _strokes.Clear(); _undo.Clear();
-        _pages.Add(PageEntry.Blank(960, 540, "#FFFFFFFF"));
+        _pages.Add(PageEntry.Blank(1280, 720, "#FFFFFFFF"));
         _pageIndex = 0; ShowPage();
     }
     private void Goto(int index)
@@ -183,7 +547,7 @@ public sealed class MainView : UserControl
             }
             catch (Exception ex) { _status.Text = "PDF render: " + ex.Message; }
         }
-        _status.Text = $"{_docName} — page {_pageIndex + 1}/{_pages.Count}";
+        SyncStatus();
         SyncCanvas();
         _canvas.InvalidateVisual();
     }
