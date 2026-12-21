@@ -39,7 +39,7 @@ jobs:
       - name: Legacy asset copy for pre-rename updater
         shell: pwsh
         run: |
-            # Installed AhsAnnotate builds match ONLY an asset named
+          # Installed AhsAnnotate builds match ONLY an asset named
           # AhsAnnotate.exe; without this copy they never see updates.
           Copy-Item publish/AnyInk.exe publish/AhsAnnotate.exe
 
@@ -47,9 +47,15 @@ jobs:
         shell: pwsh
         run: |
           $version = $env:GITHUB_REF_NAME.TrimStart('v')
-          # Pin Inno Setup 6.4.3 (no Chocolatey 6.4.3 package exists)          
-          $innoDir = "$env:RUNNER_TEMP\InnoSetup-6.4.3"; $iscc = "$innoDir\ISCC.exe"
-          if (-not (Test-Path $iscc)) { $installer = "$env:RUNNER_TEMP\innosetup-6.4.3.exe"; Invoke-WebRequest -Uri "https://github.com/jrsoftware/issrc/releases/download/is-6_4_3/innosetup-6.4.3.exe" -OutFile $installer; Start-Process $installer -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART","/SP-","/DIR=$innoDir" -Wait }; if (-not (Test-Path $iscc)) { throw "Inno Setup 6.4.3 install failed" }
+          # Pin Inno Setup 6.4.3 (no Chocolatey 6.4.3 package exists)
+          $innoDir = "$env:RUNNER_TEMP\InnoSetup-6.4.3"
+          $iscc = "$innoDir\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            $installer = "$env:RUNNER_TEMP\innosetup-6.4.3.exe"
+            Invoke-WebRequest -Uri "https://github.com/jrsoftware/issrc/releases/download/is-6_4_3/innosetup-6.4.3.exe" -OutFile $installer
+            Start-Process $installer -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART","/SP-","/DIR=$innoDir" -Wait
+          }
+          if (-not (Test-Path $iscc)) { throw "Inno Setup 6.4.3 install failed" }
           & $iscc "/DAppVersion=$version" "/DSourceExe=..\publish\AnyInk.exe" installer\AnyInk.iss
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
