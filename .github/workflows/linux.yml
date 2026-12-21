@@ -1,22 +1,6 @@
-# AnyInk cross-platform builds (Linux + Android).
-#
-# This workflow is separate from build.yml / release.yml, which build the
-# Windows (WPF) app. It never touches the Windows project: it only builds
-# the Avalonia projects under cross/ :
-#   cross/AnyInk.Cross    shared Avalonia UI/logic (library)
-#   cross/AnyInk.Linux    net8.0 desktop head (Avalonia.Desktop)
-#   cross/AnyInk.Android  net8.0-android34.0 head (Avalonia.Android)
-#
-# Everything here runs on free GitHub-hosted runners (free for public
-# repos). No store account, signing certificate purchase, or paid service
-# is involved: Linux ships as a self-contained tar.gz + AppImage, Android
-# ships as a debug-signed APK for direct sideload install from GitHub.
-#
-# Triggers:
-#   - workflow_dispatch : manual run, outputs are workflow artifacts.
-#   - push of a v* tag  : same artifacts, plus the files are attached to
-#                         the GitHub Release for that tag (created if the
-#                         Windows release workflow has not created it yet).
+# AnyInk Linux build (Avalonia cross edition under cross/).
+# Separate from release.yml/build.yml (Windows WPF). Android was
+# removed; this workflow builds Linux tar.gz + AppImage only.
 
 name: Linux
 
@@ -46,6 +30,12 @@ jobs:
         uses: actions/setup-dotnet@v4
         with:
           dotnet-version: 8.0.x
+
+      - name: Generate icon assets
+        shell: bash
+        run: |
+          python3 -m pip install --quiet pillow
+          python3 tools/make_logo.py
 
       - name: Resolve version
         id: version

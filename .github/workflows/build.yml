@@ -19,15 +19,11 @@ jobs:
         with:
           dotnet-version: 8.0.x
 
-      - name: Generate icons
+      - name: Generate icon assets
         shell: pwsh
         run: |
-          if (-not (Test-Path Assets/AnyInk.ico)) { Copy-Item Assets/AhsAnnotate.ico Assets/AnyInk.ico }
-          pip install pillow
-          # make_file_icons.py expects a Noto Sans Bold font at a Linux path; provide a Windows bold font there.
-          $fontDir = "$((Get-Location).Drive.Name):\usr\share\fonts\truetype\noto"
-          New-Item -ItemType Directory -Force -Path $fontDir | Out-Null
-          if (-not (Test-Path "$fontDir\NotoSans-Bold.ttf")) { Copy-Item "C:\Windows\Fonts\arialbd.ttf" "$fontDir\NotoSans-Bold.ttf" }
+          python -m pip install --quiet pillow
+          python tools/make_logo.py
           python tools/make_file_icons.py
 
       - name: Restore

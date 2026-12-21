@@ -20,15 +20,11 @@ jobs:
         with:
           dotnet-version: 8.0.x
 
-      - name: Generate icons
+      - name: Generate icon assets
         shell: pwsh
         run: |
-          if (-not (Test-Path Assets/AnyInk.ico)) { Copy-Item Assets/AhsAnnotate.ico Assets/AnyInk.ico }
-          pip install pillow
-          # make_file_icons.py expects a Noto Sans Bold font at a Linux path; provide a Windows bold font there.
-          $fontDir = "$((Get-Location).Drive.Name):\usr\share\fonts\truetype\noto"
-          New-Item -ItemType Directory -Force -Path $fontDir | Out-Null
-          if (-not (Test-Path "$fontDir\NotoSans-Bold.ttf")) { Copy-Item "C:\Windows\Fonts\arialbd.ttf" "$fontDir\NotoSans-Bold.ttf" }
+          python -m pip install --quiet pillow
+          python tools/make_logo.py
           python tools/make_file_icons.py
 
       - name: Publish self-contained single-file exe
@@ -40,30 +36,34 @@ jobs:
           -p:EnableCompressionInSingleFile=true
           -o publish
 
-      - name: Copy legacy updater exe
-        shell: pwsh
-        run: Copy-Item publish/AnyInk.exe publish/AhsAnnotate.exe
-
-      - name: Install Inno Setup
-        shell: pwsh
-        run: choco install innosetup -y --no-progress
-
-      - name: Build installer
+      - name: Legacy asset copy for pre-rename updater
         shell: pwsh
         run: |
-          $version = $env:GITHUB_REF_NAME -replace '^v', ''
-          & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" "/DAppVersion=$version" "/DSourceExe=..\publish\AnyInk.exe" installer\AnyInk.iss
+          # Installed AhsAnnotate builds match ONLY an asset named
+          # AhsAnnotate.exe; without this copy they never see updates.
+          Copy-Item publish/AnyInk.exe publish/AhsAnnotate.exe
+
+      - name: Build installer (Inno Setup)
+        shell: pwsh
+        run: |
+          $version = $env:GITHUB_REF_NAME.TrimStart('v')
+          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress }
+          & $iscc "/DAppVersion=$version" "/DSourceExe=..\publish\AnyInk.exe" installer\AnyInk.iss
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      - name: Create or update GitHub release
-        shell: pwsh
+      - name: Create or update GitHub Release with assets
         env:
           GH_TOKEN: ${{ github.token }}
+        shell: pwsh
         run: |
+          $assets = @('publish/AnyInk.exe', 'publish/AhsAnnotate.exe',
+                      'installer/Output/AnyInk-Setup.exe')
           gh release view $env:GITHUB_REF_NAME *> $null
           if ($LASTEXITCODE -eq 0) {
-            gh release upload $env:GITHUB_REF_NAME publish/AnyInk.exe publish/AhsAnnotate.exe installer/Output/AnyInk-Setup.exe --clobber
+            gh release upload $env:GITHUB_REF_NAME $assets --clobber
           } else {
-            gh release create $env:GITHUB_REF_NAME publish/AnyInk.exe publish/AhsAnnotate.exe installer/Output/AnyInk-Setup.exe --title "AnyInk $env:GITHUB_REF_NAME" --generate-notes
+            gh release create $env:GITHUB_REF_NAME $assets `
+              --title "AnyInk $env:GITHUB_REF_NAME" `
+              --generate-notes
           }
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
