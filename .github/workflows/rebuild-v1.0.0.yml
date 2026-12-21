@@ -15,6 +15,12 @@ jobs:
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: "8.0.x"
+      - name: Supply missing icon resources in CI workspace only (not committed)
+        shell: pwsh
+        run: |
+          if (-not (Test-Path Assets/project.ico)) { Copy-Item Assets/AnyInk.ico Assets/project.ico }
+          if (-not (Test-Path Assets/pdf-v2.ico)) { Copy-Item Assets/AnyInk.ico Assets/pdf-v2.ico }
+          Get-ChildItem Assets/*.ico | Format-Table Name, Length
       - name: Publish self-contained single-file AnyInk.exe
         shell: pwsh
         run: |
@@ -47,7 +53,7 @@ jobs:
           $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
           if (-not (Test-Path $iscc)) { $iscc = "$env:ProgramFiles\Inno Setup 6\ISCC.exe" }
           if (-not (Test-Path $iscc)) { throw "ISCC.exe not found" }
-          & $iscc "/DMyAppVersion=1.0.0" installer\AnyInk.iss
+          & $iscc "/DAppVersion=1.0.0" "/DSourceExe=..\publish\win-x64\AnyInk.exe" installer\AnyInk.iss
           if ($LASTEXITCODE -ne 0) { throw "ISCC failed with exit code $LASTEXITCODE" }
           if (-not (Test-Path installer/Output/AnyInk-Setup.exe)) { throw "installer did not produce AnyInk-Setup.exe" }
           Get-ChildItem installer/Output | Format-Table Name, Length
@@ -72,16 +78,17 @@ jobs:
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: "8.0.x"
-      - name: Publish cross-platform app (linux-x64, self-contained)
+      - name: Publish Linux head (linux-x64, self-contained)
         run: >
-          dotnet publish cross/AnyInk.Cross/AnyInk.Cross.csproj
+          dotnet publish cross/AnyInk.Linux/AnyInk.Linux.csproj
           -c Release -r linux-x64 --self-contained true
           -p:Version=1.0.0 -p:InformationalVersion=1.0.0
           -o publish/linux
       - name: Package tarball + AppImage
         run: |
-          chmod +x cross/packaging/package-linux.sh
-          cross/packaging/package-linux.sh publish/linux "1.0.0" dist
+          chmod +x cross/packaging/linux/package-linux.sh
+          cross/packaging/linux/package-linux.sh publish/linux "1.0.0" dist
+          mv dist/AnyInk-1.0.0-linux-x64.AppImage dist/AnyInk-1.0.0-x86_64.AppImage
           ls -lh dist/
       - name: Upload to existing v1.0.0 release (clobber)
         env:
