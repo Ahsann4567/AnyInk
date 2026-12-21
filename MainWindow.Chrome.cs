@@ -62,6 +62,14 @@ public partial class MainWindow
         if (ToolbarGlass != null &&
             !RenderPolicy.ToolbarShadowEnabled(Services.GraphicsInfo.Tier))
             ToolbarGlass.Effect = null;
+        // Same Tier-0 rule for popovers/panel: their uncached
+        // BlurRadius-24 shadow re-rastered on every in-popover
+        // invalidation (wheel/slider ticks) on weak PCs.
+        if (!RenderPolicy.ToolbarShadowEnabled(Services.GraphicsInfo.Tier))
+            foreach (var pop in new Border?[]
+                     { PenPop, HighlighterPop, EraserPop, ShapesPop,
+                       SelectPop, PageColourPop, ThumbsPanel })
+                if (pop != null) pop.Effect = null;
     }
 
     private void InitChrome()

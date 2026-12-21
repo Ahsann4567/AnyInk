@@ -31,7 +31,7 @@ public sealed class ColorWheel : FrameworkElement
     public void SetColor(string hex)
     {
         string? parsed = ColorMath.ParseHex(hex);
-        if (parsed == null) return;
+        if (parsed == null || parsed == _currentHex) return;
         _currentHex = parsed;
         var (_, r, g, b) = ColorMath.SplitHex(parsed);
         var (h, s, v) = ColorMath.RgbToHsv(r, g, b);
@@ -43,7 +43,9 @@ public sealed class ColorWheel : FrameworkElement
 
     public void SetBrightness(double value)
     {
-        Brightness = Math.Clamp(value, 0.02, 1);
+        double clamped = Math.Clamp(value, 0.02, 1);
+        if (Math.Abs(clamped - Brightness) < 0.0001) return;
+        Brightness = clamped;
         var (r, g, b) = ColorMath.HsvToRgb(Hue, Saturation, Brightness);
         _currentHex = ColorMath.ToHex(r, g, b);
         InvalidateVisual();

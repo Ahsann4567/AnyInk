@@ -102,6 +102,15 @@ public sealed partial class PageCanvas : FrameworkElement
     /// shapes, eraser, geometry ink): MainWindow auto-hides popovers
     /// and the slide panel so nothing covers the writing.</summary>
     public event EventHandler? WritingStarted;
+    /// <summary>Any direct press on the page (mouse, finger or
+    /// stylus, every tool incl. Pointer/Select/Laser): MainWindow
+    /// closes the thumbnail panel, same as pen writing does.
+    /// Presses inside the panel itself never reach the canvas
+    /// (the panel overlays it), so drag-reorder/multi-select in
+    /// the panel are unaffected.</summary>
+    public event EventHandler? PageInteractionStarted;
+    private void RaisePageInteraction() =>
+        PageInteractionStarted?.Invoke(this, EventArgs.Empty);
     /// <summary>Eyedropper tap resolved: sampled page colour as
     /// #AARRGGBB, or null when the tap missed the page / no bitmap.
     /// The tap never draws ink.</summary>
@@ -144,8 +153,11 @@ public sealed partial class PageCanvas : FrameworkElement
 
     public void ClearSelection()
     {
-        // Always notify + repaint, even if already empty, so selection
-        // UI (handles, Duplicate bar) can never go stale on screen.
+        // No-op when already empty (v0.7.18 tool-lag fix): every
+        // tool switch called this, and the unconditional repaint
+        // re-rendered the whole canvas (page + supersampled ink)
+        // even though nothing was selected.
+        if (_selected.Count == 0) return;
         _selected.Clear();
         SelectionChanged?.Invoke();
         InvalidateVisual();
@@ -320,7 +332,11 @@ public sealed partial class PageCanvas : FrameworkElement
     private readonly DrawingVisual _liveVisual = new();
     private readonly DrawingVisual _overlayVisual = new();
     private bool _baseDirty = true;
+    private bool _pageDirty;
     private void MarkInkDirty() => _baseDirty = true;
+    // Per-visual supersample pixels, so replacing one stroke's
+    // visual keeps the canvas budget accounting exact.
+    private readonly Dictionary<DrawingVisual, long> _visualPixels = new();
     // Pan/zoom only moves this transform; page+ink are recorded once
     // in page coordinates, never re-outlined per pan move (audit fix).
     private readonly TransformGroup _baseTransform = new()
@@ -937,6 +953,7 @@ public sealed partial class PageCanvas : FrameworkElement
             FinalizeEraseSession();
         }
         ResetTouchInput(commitLive: false); // page change: no stale contacts
+        _laser.Clear(); // screen-coord trail must not carry over
         PageImage = image;
         PageSizePt = pageSizePt;
         Strokes = strokes;
@@ -958,7 +975,10 @@ public sealed partial class PageCanvas : FrameworkElement
     {
         PageImage = image;
         PageSwapPending = false;
-        MarkInkDirty();
+        // Same page/ink: redraw ONLY the page bitmap. Marking ink
+        // dirty here rebuilt every supersampled stroke on each
+        // zoom re-render (second full rebuild per zoom).
+        _pageDirty = true;
         PageImageChanged?.Invoke(this, EventArgs.Empty);
         InvalidateVisual();
     }
@@ -1209,24 +1229,18 @@ public sealed partial class PageCanvas : FrameworkElement
         // Erase drags never dirty the base (mask preview only), so
         // this re-records page+ink only when ink/page really change.
         if (_baseDirty) DrawBaseLayer();
+        else if (_pageDirty) DrawPageLayer();
         DrawLiveLayer();
         using var odc = _overlayVisual.RenderOpen();
         DrawSelection(odc);
         DrawOverlays(odc);
     }
 
-    private void DrawBaseLayer()
+    private void DrawPageLayer()
     {
-        _baseDirty = false;
+        _pageDirty = false;
         using var dc = _baseVisual.RenderOpen();
-        if (PageSizePt.Width <= 0 || PageSizePt.Height <= 0)
-        {
-            // Document closed: drop old ink visuals/bitmaps.
-            _inkVisual.Children.Clear();
-            _inkVisuals.Clear();
-            _inkBitmapPixels = 0;
-            return;
-        }
+        if (PageSizePt.Width <= 0 || PageSizePt.Height <= 0) return;
         // Recorded in PAGE coordinates; _baseTransform applies the
         // view. Pan/zoom/selection of view never re-records ink.
         var pageRect = new Rect(0, 0, PageSizePt.Width, PageSizePt.Height);
@@ -1240,6 +1254,22 @@ public sealed partial class PageCanvas : FrameworkElement
         {
             dc.DrawRectangle(PageEmptyBrush, PageEmptyPen, pageRect);
         }
+    }
+
+    private void DrawBaseLayer()
+    {
+        _baseDirty = false;
+        if (PageSizePt.Width <= 0 || PageSizePt.Height <= 0)
+        {
+            _pageDirty = false;
+            // Document closed: drop old ink visuals/bitmaps.
+            _inkVisual.Children.Clear();
+            _inkVisuals.Clear();
+            _visualPixels.Clear();
+            _inkBitmapPixels = 0;
+            return;
+        }
+        DrawPageLayer();
         RebuildInkVisuals();
     }
 
@@ -1249,12 +1279,18 @@ public sealed partial class PageCanvas : FrameworkElement
     private double InkDisplayScale =>
         ViewScale * SupersampledInk.DpiScale(this);
 
-    private DrawingVisual RecordStrokeVisual(Stroke stroke)
+    private DrawingVisual RecordStrokeVisual(Stroke stroke,
+                                             bool supersample = true)
     {
         // Supersampled bitmap of the exact same geometry when the
         // tier and canvas budget allow; plain vector otherwise
         // (Tier 0 weak PC). Stroke data/export never change.
-        if (_inkBitmapPixels < InkSupersample.MaxCanvasPixels)
+        // Tier pre-check: TryRender records the whole stroke just
+        // to learn bounds, so on Tier 0 every stroke was outlined
+        // twice per rebuild on exactly the weak PCs it protects.
+        if (supersample &&
+            InkSupersample.FactorForTier(GraphicsInfo.Tier) > 1 &&
+            _inkBitmapPixels < InkSupersample.MaxCanvasPixels)
         {
             var raster = SupersampledInk.TryRender(
                 dc => ExportService.DrawStrokeWpf(dc, stroke, 1.0),
@@ -1262,6 +1298,7 @@ public sealed partial class PageCanvas : FrameworkElement
             if (raster != null && _inkBitmapPixels + pixels <= InkSupersample.MaxCanvasPixels)
             {
                 _inkBitmapPixels += pixels;
+                _visualPixels[raster] = pixels;
                 _inkBitmapScale = InkDisplayScale;
                 return raster;
             }
@@ -1272,9 +1309,45 @@ public sealed partial class PageCanvas : FrameworkElement
         return visual;
     }
 
+    /// <summary>Re-record ONLY the selected strokes' visuals in
+    /// place (z-order kept). Select drags/style edits used to
+    /// MarkInkDirty per move/tick, re-outlining + re-rasterising
+    /// every stroke on the page to move/recolour one shape.
+    /// Mid-drag vector is fine; drag end / style edit restores
+    /// supersampled quality. Shared erase-piece visuals fall back
+    /// to a full rebuild (replacing one would drop its siblings).</summary>
+    private void RefreshSelectedVisuals(bool supersample)
+    {
+        foreach (var stroke in _selected)
+        {
+            if (!_inkVisuals.TryGetValue(stroke, out var old))
+            { MarkInkDirty(); continue; }
+            if (_visualMembers.TryGetValue(old, out var members) &&
+                members.Count > 1)
+            { MarkInkDirty(); continue; }
+            int index = _inkVisual.Children.IndexOf(old);
+            if (index < 0) { MarkInkDirty(); continue; }
+            if (_visualPixels.Remove(old, out long oldPixels))
+                _inkBitmapPixels -= oldPixels;
+            var visual = RecordStrokeVisual(stroke, supersample);
+            _inkVisual.Children[index] = visual;
+            _inkVisuals[stroke] = visual;
+            if (_visualMembers.ContainsKey(old))
+            {
+                _visualMembers[visual] = _visualMembers[old];
+                _visualMembers.Remove(old);
+            }
+        }
+    }
+
     private void RebuildInkVisuals()
     {
         _inkBitmapPixels = 0;
+        _visualPixels.Clear();
+        // Always stamp the scale, even if zero bitmaps survived
+        // the budget: a stale scale made the settle timer rebuild
+        // all ink after every interaction burst, forever.
+        _inkBitmapScale = InkDisplayScale;
         _inkVisual.Children.Clear();
         _inkVisuals.Clear();
         _eraseMaskedVisuals.Clear();
@@ -1317,11 +1390,11 @@ public sealed partial class PageCanvas : FrameworkElement
                    ViewScale, ViewOffset.X, ViewOffset.Y);
         if (_liveShapeRaster == null || _liveShapeKey != key)
         {
-            _liveShapeRaster = SupersampledInk.TryRender(
-                dc => ExportService.DrawStrokeWpf(dc, stroke, 1.0, live: true),
-                InkDisplayScale, out _)
-                ?? VectorVisual(
-                    dc => ExportService.DrawStrokeWpf(dc, stroke, 1.0, live: true));
+            // Vector preview while dragging: supersampling here
+            // allocated/rasterised a fresh bitmap per mouse move.
+            // The committed stroke still gets supersampling.
+            _liveShapeRaster = VectorVisual(
+                dc => ExportService.DrawStrokeWpf(dc, stroke, 1.0, live: true));
             _liveShapeRaster.Transform = ViewTransform();
             _liveShapeKey = key;
         }
@@ -2001,8 +2074,12 @@ public sealed partial class PageCanvas : FrameworkElement
             dc.DrawLine(pen, _laser[i - 1].Pos, _laser[i].Pos);
         }
         var head = _laser[^1].Pos;
-        dc.DrawEllipse(new SolidColorBrush(Color.FromArgb(90, 239, 68, 68)), null, head, 11, 11);
-        dc.DrawEllipse(new SolidColorBrush(Color.FromRgb(239, 68, 68)), null, head, 5, 5);
+        double headAge = (now - _laser[^1].At).TotalMilliseconds;
+        byte headAlpha = (byte)Math.Clamp(255 * (1 - headAge / 900), 0, 255);
+        dc.DrawEllipse(new SolidColorBrush(Color.FromArgb(
+            (byte)(headAlpha * 90 / 255), 239, 68, 68)), null, head, 11, 11);
+        dc.DrawEllipse(new SolidColorBrush(Color.FromArgb(
+            headAlpha, 239, 68, 68)), null, head, 5, 5);
     }
 
     private static void DrawSmallText(DrawingContext dc, string text, Point at, Brush brush, double size)
@@ -2102,6 +2179,7 @@ public sealed partial class PageCanvas : FrameworkElement
 
     protected override void OnStylusDown(StylusDownEventArgs e)
     {
+        RaisePageInteraction();
         // Boards also report a finger as a stylus: that promoted
         // event must not end the finger stroke it belongs to
         // (dot-line-dot: middle touch moves were discarded).
@@ -2124,6 +2202,13 @@ public sealed partial class PageCanvas : FrameworkElement
         // of relying on mouse promotion, which the handled touch
         // event can suppress. A later touch event adopts this
         // stroke (PromotedFingerId), stylus moves feed it below.
+        if (!isPen && Tool == ToolKind.Laser)
+        {
+            _drag = DragMode.Laser;
+            AddLaserPoint(e.GetPosition(this));
+            e.Handled = true;
+            return;
+        }
         if (!isPen && !_touchWriting && _drag == DragMode.None &&
             !PageSwapPending && ActiveGeoTool == GeoToolKind.None &&
             Tool is ToolKind.Pen or ToolKind.Highlighter or ToolKind.Eraser)
@@ -2163,6 +2248,12 @@ public sealed partial class PageCanvas : FrameworkElement
         if (!isPenMove && InkPointerMove("stylus",
                 e.StylusDevice?.Id ?? 0, e.GetPosition(this)))
         { e.Handled = true; return; }
+        if (!isPenMove && Tool == ToolKind.Laser && _drag == DragMode.Laser)
+        {
+            AddLaserPoint(e.GetPosition(this));
+            e.Handled = true;
+            return;
+        }
         // Direct stylus path (no mouse promotion needed): finger
         // strokes started above and pen strokes whose promoted
         // mouse moves were suppressed both keep writing here.
@@ -2267,6 +2358,7 @@ public sealed partial class PageCanvas : FrameworkElement
 
     protected override void OnMouseLeftButtonDown(MouseButtonEventArgs e)
     {
+        RaisePageInteraction();
         // Finger promoted to mouse: track it. A second finger's
         // mouse-down far from the writer is palm erase; the same
         // finger's promotion aliases to one pointer (v0.7.9).
@@ -2498,6 +2590,7 @@ public sealed partial class PageCanvas : FrameworkElement
     /// <summary>Shared select-drag move (mouse + touch shape edit).</summary>
     private void SelectDragTo(Point pos)
     {
+        NoteInteraction();
         var page = ScreenToPage(pos);
         switch (_drag)
         {
@@ -2512,7 +2605,7 @@ public sealed partial class PageCanvas : FrameworkElement
                 double dx = page.X - _lastPagePos.X, dy = page.Y - _lastPagePos.Y;
                 _lastPagePos = page;
                 foreach (var stroke in _selected) ShapeGeometry.Translate(stroke, dx, dy);
-                MarkInkDirty();
+                RefreshSelectedVisuals(supersample: false); // selected only, not whole page
                 SelectionChanged?.Invoke();
                 break;
             }
@@ -2526,7 +2619,7 @@ public sealed partial class PageCanvas : FrameworkElement
                     ShapeGeometry.ScaleAbout(item.Stroke, _scaleAnchor.X, _scaleAnchor.Y, factor);
                     item.Stroke.Width = Math.Max(0.25, item.WidthBefore * factor);
                 }
-                MarkInkDirty();
+                RefreshSelectedVisuals(supersample: false); // selected only, not whole page
                 SelectionChanged?.Invoke();
                 break;
             }
@@ -2539,7 +2632,7 @@ public sealed partial class PageCanvas : FrameworkElement
                 _rotatePrevAngle = angle;
                 foreach (var stroke in _selected)
                     ShapeGeometry.RotateAbout(stroke, _rotateCentre.X, _rotateCentre.Y, delta);
-                MarkInkDirty();
+                RefreshSelectedVisuals(supersample: false); // selected only, not whole page
                 SelectionChanged?.Invoke();
                 break;
             }
@@ -2582,6 +2675,7 @@ public sealed partial class PageCanvas : FrameworkElement
                                 pair.First.Y != pair.Second.Y))
                 .ToList();
             if (items.Count > 0) SelectionTransformed?.Invoke(items);
+            else RefreshSelectedVisuals(supersample: true); // click, no move: restore quality
             _transformBefore = null;
         }
         _drag = DragMode.None;
@@ -2680,7 +2774,7 @@ public sealed partial class PageCanvas : FrameworkElement
                     beforeColor, stroke.Color));
         }
         if (items.Count == 0) return null;
-        MarkInkDirty();
+        RefreshSelectedVisuals(supersample: true);
         InvalidateVisual();
         return items;
     }
@@ -2783,7 +2877,7 @@ public sealed partial class PageCanvas : FrameworkElement
                 _rotatePrevAngle = angle;
                 foreach (var stroke in _selected)
                     ShapeGeometry.RotateAbout(stroke, _rotateCentre.X, _rotateCentre.Y, delta);
-                MarkInkDirty();
+                RefreshSelectedVisuals(supersample: false); // selected only, not whole page
                 SelectionChanged?.Invoke();
                 InvalidateVisual();
                 return;
@@ -2794,7 +2888,7 @@ public sealed partial class PageCanvas : FrameworkElement
                 double dx = page.X - _lastPagePos.X, dy = page.Y - _lastPagePos.Y;
                 _lastPagePos = page;
                 foreach (var s in _selected) ShapeGeometry.Translate(s, dx, dy);
-                MarkInkDirty();
+                RefreshSelectedVisuals(supersample: false); // selected only, not whole page
                 SelectionChanged?.Invoke(); // action icons follow the shape
                 InvalidateVisual();
                 return;
@@ -2810,7 +2904,7 @@ public sealed partial class PageCanvas : FrameworkElement
                     ShapeGeometry.ScaleAbout(item.Stroke, _scaleAnchor.X, _scaleAnchor.Y, factor);
                     item.Stroke.Width = Math.Max(0.25, item.WidthBefore * factor);
                 }
-                MarkInkDirty();
+                RefreshSelectedVisuals(supersample: false); // selected only, not whole page
                 SelectionChanged?.Invoke();
                 InvalidateVisual();
                 return;
@@ -3044,6 +3138,7 @@ public sealed partial class PageCanvas : FrameworkElement
                                                                       pair.First.Y != pair.Second.Y))
                         .ToList();
                     if (items.Count > 0) SelectionTransformed?.Invoke(items);
+                    else RefreshSelectedVisuals(supersample: true);
                     _transformBefore = null;
                 }
                 InvalidateVisual();
@@ -3117,6 +3212,7 @@ public sealed partial class PageCanvas : FrameworkElement
         base.OnMouseDown(e);
         if (e.ChangedButton == MouseButton.Middle)
         {
+            RaisePageInteraction();
             _drag = DragMode.MiddlePan;
             _pointerMoved = true;
             _downPos = e.GetPosition(this);
@@ -3336,6 +3432,7 @@ public sealed partial class PageCanvas : FrameworkElement
 
     protected override void OnTouchDown(TouchEventArgs e)
     {
+        RaisePageInteraction();
         // Always track contacts, even while the stylus is down: if the
         // stylus lifts mid-rub the hand is already known. Handled=true
         // prevents mouse promotion; finger ink is handled explicitly
@@ -3482,6 +3579,10 @@ public sealed partial class PageCanvas : FrameworkElement
         // Resting palm/fingers while the stylus writes: track only.
         // No ink, no pan, no erase — the writing hand is safe.
         if (StylusWriting) return;
+        // Laser: extra resting finger must not kill the first
+        // finger's trail (it cleared _touchId and never resumed).
+        if (Tool == ToolKind.Laser && _touchId != null &&
+            e.TouchDevice.Id != _touchId) return;
 
         // Decisive rule (v0.7.8): a second contact with an ink
         // tool is palm erase at once (TryStartPalmErase commits
@@ -3534,13 +3635,21 @@ public sealed partial class PageCanvas : FrameworkElement
             _touchId = e.TouchDevice.Id;
             return;
         }
+        if (action == FingerAction.Laser)
+        {
+            // Finger laser (v0.7.18): was falling through to pan,
+            // so on the board the laser never showed.
+            _touchId = e.TouchDevice.Id;
+            AddLaserPoint(pos);
+            return;
+        }
         if (action == FingerAction.Ink &&
             ActiveGeoTool == GeoToolKind.None)
         {
             BeginTouchInk(pos, contactSize, e.TouchDevice.Id);
             return;
         }
-        // Pointer (and shapes/laser): one finger pans/swipes.
+        // Pointer (and shapes): one finger pans/swipes.
         _touchId = e.TouchDevice.Id;
         _touchLast = pos;
         _touchStart = pos;
@@ -3624,6 +3733,11 @@ public sealed partial class PageCanvas : FrameworkElement
                 MoveTouchInk(pos, contactSize);
             return;
         }
+        if (Tool == ToolKind.Laser)
+        {
+            if (e.TouchDevice.Id == _touchId) AddLaserPoint(pos);
+            return;
+        }
         if (TryStartPalmErase()) return;
         if ((_palm.IsCandidate || _contacts.Count > 1)
             && _touches.Count != 1) return; // rub forming
@@ -3694,6 +3808,12 @@ public sealed partial class PageCanvas : FrameworkElement
         {
             LogInput($"touch resume remaining id={id}", force: true);
             BeginTouchInk(contact.Pos, contact.Size, id);
+            return;
+        }
+        if (Tool == ToolKind.Laser)
+        {
+            _touchId = id;
+            AddLaserPoint(contact.Pos);
             return;
         }
         if (Tool == ToolKind.Pointer)
@@ -3943,7 +4063,17 @@ public sealed partial class PageCanvas : FrameworkElement
 
     private void AddLaserPoint(Point pos)
     {
+        NoteInteraction(); // Linear page scaling while trail paints
+        // Cap + spacing: a 1000 Hz mouse queued ~900 points per
+        // trail, each repaint allocating a pen+brush per segment.
+        if (_laser.Count > 0)
+        {
+            var last = _laser[^1].Pos;
+            double dx = pos.X - last.X, dy = pos.Y - last.Y;
+            if (dx * dx + dy * dy < 4) return; // < 2 DIP apart
+        }
         _laser.Add((pos, DateTime.UtcNow));
+        if (_laser.Count > 240) _laser.RemoveRange(0, _laser.Count - 240);
         if (!_laserTimer.IsEnabled) _laserTimer.Start();
         InvalidateVisual();
     }

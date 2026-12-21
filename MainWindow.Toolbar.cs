@@ -127,6 +127,7 @@ public partial class MainWindow
         { Interval = TimeSpan.FromMilliseconds(450) };
         _inkSaveTimer.Tick += (_, _) => { _inkSaveTimer.Stop(); SaveInkSettings(); };
 
+        InstallGlossyToolIcons();
         for (int slot = 0; slot < InkPalette.SlotCount; slot++)
             ColorPanel?.Children.Add(MakeFrontDot(slot));
         BuildSlotGrid(PenSlotPanel);
@@ -241,7 +242,17 @@ public partial class MainWindow
             };
 
         if (StampSizeSlider != null)
-            StampSizeSlider.Value = _stampSize; // handler wired once at build
+        {
+            StampSizeSlider.Value = _stampSize;
+            // Wired once here (was only wired inside Reset Colours,
+            // so the stamp-size slider did nothing until a reset).
+            StampSizeSlider.ValueChanged += (_, e) =>
+            {
+                _stampSize = InkPalette.ClampStampSize(e.NewValue);
+                if (Canvas != null) Canvas.StampHalfSize = _stampSize;
+                ScheduleInkSave();
+            };
+        }
 
         if (Canvas != null)
         {
@@ -522,8 +533,7 @@ public partial class MainWindow
             // Selected colour: white ring + white button rim +
             // scale-up, same language as the selected tool.
             button.Background = active
-                ? FrozenBrush(new SolidColorBrush(
-                    Color.FromArgb(90, 255, 255, 255)))
+                ? BrushOf("#5AFFFFFF") // cached, no per-switch alloc
                 : Brushes.Transparent;
             button.BorderBrush = active
                 ? Brushes.White : Brushes.Transparent;
@@ -543,7 +553,7 @@ public partial class MainWindow
             swatch.BorderBrush = editing
                 ? BrushOf("#FFF59E0B")
                 : active ? Brushes.White
-                : new SolidColorBrush(Color.FromRgb(51, 65, 85));
+                : BrushOf("#FF334155");
             swatch.BorderThickness = new Thickness(editing || active ? 2.5 : 1);
         }
         foreach (var (_, swatch) in _customButtons)
@@ -552,7 +562,7 @@ public partial class MainWindow
                 ? _customHighlighterColor : _customColor);
             swatch.BorderBrush = ActiveCustom
                 ? Brushes.White
-                : new SolidColorBrush(Color.FromRgb(51, 65, 85));
+                : BrushOf("#FF334155");
             swatch.BorderThickness = new Thickness(ActiveCustom ? 2.5 : 1);
         }
         // Pen tray accents + preview dots follow the ink colour.
@@ -574,16 +584,10 @@ public partial class MainWindow
         _penCustom = _highlighterCustom = false;
         _color = _palette[_penSlot];
         _highlighterColor = _palette[_highlighterSlot];
+        // Handler wired once at build; re-subscribing here stacked
+        // a duplicate handler on every Reset Colours click.
         if (StampSizeSlider != null)
-        {
             StampSizeSlider.Value = _stampSize;
-            StampSizeSlider.ValueChanged += (_, e) =>
-            {
-                _stampSize = InkPalette.ClampStampSize(e.NewValue);
-                if (Canvas != null) Canvas.StampHalfSize = _stampSize;
-                ScheduleInkSave();
-            };
-        }
 
         if (Canvas != null)
         {
@@ -701,7 +705,8 @@ public partial class MainWindow
             if (Canvas.ApplySelectionStyle(null, _thickness) is { } items)
             {
                 PushUndo(new UndoEntry(new(), new(), items));
-                RefreshCanvasStrokes();
+                // Canvas already re-recorded the selected visuals;
+                // a full RefreshCanvasStrokes rebuilt all ink.
                 ScheduleAutosave();
             }
         }
@@ -731,7 +736,8 @@ public partial class MainWindow
                 Canvas.ApplySelectionStyle(null, _shapeThickness, shapesOnly: true) is { } items)
             {
                 PushUndo(new UndoEntry(new(), new(), items));
-                RefreshCanvasStrokes();
+                // Canvas already re-recorded the selected visuals;
+                // a full RefreshCanvasStrokes rebuilt all ink.
                 ScheduleAutosave();
             }
         }
@@ -798,11 +804,9 @@ public partial class MainWindow
             // itself; unselected dots stay quiet cyan.
             dot.Fill = index == active
                 ? Brushes.White
-                : FrozenBrush(new SolidColorBrush(
-                    Color.FromRgb(165, 243, 252)));
+                : BrushOf("#FFA5F3FC"); // cached
             dot.Stroke = index == active
-                ? FrozenBrush(new SolidColorBrush(
-                    Color.FromRgb(8, 47, 73)))
+                ? BrushOf("#FF082F49") // cached
                 : Brushes.Transparent;
             dot.StrokeThickness = index == active ? 2 : 0;
         }
@@ -1144,6 +1148,138 @@ public partial class MainWindow
         return button;
     }
 
+
+    // ----- Filled glossy 3D toolbar icons (v0.7.18) -----
+    // No thin stroke outlines: solid filled shapes, gradient +
+    // gloss highlight + soft shadow, each tool a distinct colour
+    // and silhouette so it reads at a glance on the board.
+    // Brushes cached/frozen: built once, zero per-switch cost.
+    private static readonly Dictionary<string, Brush> _glossCache = new();
+    private static Brush Gloss(string key, Color top, Color bottom)
+    {
+        if (_glossCache.TryGetValue(key, out var b)) return b;
+        var g = new LinearGradientBrush(top, bottom, 90);
+        g.Freeze();
+        return _glossCache[key] = g;
+    }
+    private static Brush Solid(string hex) =>
+        _glossCache.TryGetValue(hex, out var b) ? b
+        : _glossCache[hex] = FrozenBrush(new SolidColorBrush(
+            (Color)ColorConverter.ConvertFromString(hex)));
+
+    private System.Windows.Controls.Canvas IconCanvas()
+    {
+        var c = new System.Windows.Controls.Canvas { Width = 26, Height = 26 };
+        var shadow = new Ellipse
+        {
+            Width = 18, Height = 5,
+            Fill = Solid("#55000000")
+        };
+        Place(c, shadow, 4, 21);
+        return c;
+    }
+    private static void GlossStripe(System.Windows.Controls.Canvas c,
+                                    double x, double y, double w)
+    {
+        var s = new Ellipse { Width = w, Height = 4, Fill = Solid("#88FFFFFF") };
+        Place(c, s, x, y);
+    }
+
+    private void InstallGlossyToolIcons()
+    {
+        if (PointerBtn != null)
+        {
+            var c = IconCanvas();
+            Place(c, Poly("6,2 20,13 13,14.5 16,22 12.5,23.5 9.5,16 5,20",
+                Gloss("ptr", Color.FromRgb(224,242,254), Color.FromRgb(56,189,248)),
+                Solid("#075985")), 0, 0);
+            GlossStripe(c, 7, 4, 7);
+            PointerBtn.Content = c;
+        }
+        if (PenBtn != null)
+        {
+            var c = IconCanvas();
+            Place(c, Poly("17,2 23,8 11,20 5,21 6,15",
+                Gloss("pen", Color.FromRgb(196,181,253), Color.FromRgb(124,58,237)),
+                Solid("#4C1D95")), 0, 0);
+            Place(c, Poly("6,15 11,20 5,21", Solid("#F59E0B")), 0, 0);
+            Place(c, Poly("17,2 20,5 14,11 11,8", Solid("#EDE9FE")), 0, 0);
+            PenBtn.Content = c;
+        }
+        if (HighlighterBtn != null)
+        {
+            var c = IconCanvas();
+            Place(c, Poly("14,2 23,11 13,21 4,21 4,12",
+                Gloss("hl", Color.FromRgb(254,240,138), Color.FromRgb(234,179,8)),
+                Solid("#854D0E")), 0, 0);
+            Place(c, Poly("14,2 17,5 8,14 4,12", Solid("#FFF7CC")), 0, 0);
+            Place(c, Rect(10, 4, Solid("#F97316"), 1), 5, 17);
+            HighlighterBtn.Content = c;
+        }
+        if (EraserBtn != null)
+        {
+            var c = IconCanvas();
+            Place(c, Poly("15,3 23,11 14,20 6,20 3,17 3,14",
+                Gloss("era", Color.FromRgb(251,207,232), Color.FromRgb(236,72,153)),
+                Solid("#831843")), 0, 0);
+            Place(c, Poly("15,3 18,6 9,15 6,12", Solid("#FFFFFF")), 0, 0);
+            Place(c, Rect(19, 3, Solid("#38BDF8"), 1.5), 3, 20);
+            EraserBtn.Content = c;
+        }
+        if (ShapesBtn != null)
+        {
+            var c = IconCanvas();
+            Place(c, Poly("3,21 10,8 17,21",
+                Gloss("tri", Color.FromRgb(153,246,228), Color.FromRgb(13,148,136)),
+                Solid("#134E4A")), 0, 0);
+            var circle = new Ellipse { Width = 12, Height = 12,
+                Fill = Gloss("cir", Color.FromRgb(254,215,170), Color.FromRgb(249,115,22)),
+                Stroke = Solid("#7C2D12"), StrokeThickness = 1 };
+            Place(c, circle, 13, 3);
+            Place(c, Rect(9, 9, Gloss("sq", Color.FromRgb(221,214,254),
+                Color.FromRgb(139,92,246)), 2), 14, 13);
+            GlossStripe(c, 15, 4, 6);
+            ShapesBtn.Content = c;
+        }
+        if (ScreenToolbarBtn != null)
+        {
+            var c = IconCanvas();
+            Place(c, Rect(22, 15, Gloss("scr", Color.FromRgb(187,247,208),
+                Color.FromRgb(22,163,74)), 3), 2, 3);
+            Place(c, Rect(18, 11, Solid("#052E16"), 2), 4, 5);
+            Place(c, Poly("7,13 12,7 15,11 18,8 18,14 7,14", Solid("#4ADE80")), 0, 0);
+            Place(c, Rect(8, 3, Solid("#166534"), 1), 9, 19);
+            ScreenToolbarBtn.Content = c;
+        }
+        if (SelectBtn != null)
+        {
+            var c = IconCanvas();
+            var ring = new Ellipse { Width = 19, Height = 17,
+                Fill = Solid("#33FB923C"), Stroke = Solid("#F97316"),
+                StrokeThickness = 3.5, StrokeDashArray = new DoubleCollection { 2, 1.2 } };
+            Place(c, ring, 3, 3);
+            Place(c, Poly("12,9 18,15 14.5,15.5 16,19 13.5,20 12,16.5 10,18",
+                Solid("#FFFFFF"), Solid("#9A3412")), 0, 0);
+            SelectBtn.Content = c;
+        }
+        if (UndoBtn != null)
+        {
+            var c = IconCanvas();
+            Place(c, Poly("10,4 4,10 10,16 10,12 17,12 20,15 20,8 14,5 10,5",
+                Gloss("undo", Color.FromRgb(191,219,254), Color.FromRgb(37,99,235)),
+                Solid("#1E3A8A")), 0, 2);
+            UndoBtn.Content = c;
+        }
+        if (RedoBtn != null)
+        {
+            var c = IconCanvas();
+            Place(c, Poly("16,4 22,10 16,16 16,12 9,12 6,15 6,8 12,5 16,5",
+                Gloss("redo", Color.FromRgb(153,246,228), Color.FromRgb(13,148,136)),
+                Solid("#134E4A")), 0, 2);
+            RedoBtn.Content = c;
+        }
+    }
+
     private void UpdatePenTypeButtons()
     {
         foreach (var (button, type) in _penTypeButtons)
@@ -1178,15 +1314,24 @@ public partial class MainWindow
                 ToolKind.Eraser => EraserPop,
                 _ => ShapesPop
             };
-            if (pop is not null && (pop == PenPop || pop == HighlighterPop
-                    || pop == ShapesPop))
-            {
-                SyncColorUi();
-                SyncThicknessUi();
-                UpdateShapeButtons();
-            }
-            if (tool == ToolKind.Eraser) UpdateEraserModeButtons();
             bool wasOpen = pop?.Visibility == Visibility.Visible;
+            if (!wasOpen && pop is not null)
+            {
+                // Sync only what this popover shows, and never on
+                // close (closing paid the full sync before).
+                if (pop == PenPop || pop == HighlighterPop)
+                {
+                    SyncColorUi();
+                    SyncThicknessUi();
+                }
+                else if (pop == ShapesPop)
+                {
+                    SyncThicknessUi();
+                    UpdateShapeButtons();
+                }
+                else if (tool == ToolKind.Eraser)
+                    UpdateEraserModeButtons();
+            }
             ClosePopovers();
             if (pop != null)
                 pop.Visibility = wasOpen ? Visibility.Collapsed : Visibility.Visible;
@@ -1222,7 +1367,7 @@ public partial class MainWindow
         }
         SetToolButtonActive(PointerBtn, tool == ToolKind.Pointer);
         SetToolButtonActive(PenBtn, tool == ToolKind.Pen);
-        SetToolButtonActive(HighlighterBtn, tool == ToolKind.Highlighter);
+        SetToolButtonActive(HighlighterBtn, tool is ToolKind.Highlighter or ToolKind.Laser);
         SetToolButtonActive(EraserBtn, tool == ToolKind.Eraser);
         // One Select button for Lasso (priority) + Rectangle.
         SetToolButtonActive(SelectBtn,
@@ -1238,7 +1383,11 @@ public partial class MainWindow
         if (!keepPopover) ClosePopovers();
         UpdateColorDots();      // selected slot is per tool
         UpdateThicknessButtons(); // circles show the active tool's size
-        UpdatePenTypeButtons(); // tray highlight (highlighter vs laser)
+        // Tray highlight lives inside the pen/highlighter popovers:
+        // only touch it when one is open (syncs on open anyway).
+        if (PenPop?.Visibility == Visibility.Visible
+            || HighlighterPop?.Visibility == Visibility.Visible)
+            UpdatePenTypeButtons();
     }
 
     // ----- Colourful 3D toolbar + unmistakable selection (v0.7.7) -----
@@ -1289,7 +1438,20 @@ public partial class MainWindow
         return brush;
     }
 
+    private static readonly Dictionary<(Color, bool), Brush> _chipCache = new();
+
     private static Brush ChipBrush(Color hue, bool active)
+    {
+        // Cached (v0.7.18): tool switches rebuilt every gradient
+        // brush for every button, forcing layout/render churn.
+        if (_chipCache.TryGetValue((hue, active), out var cached))
+            return cached;
+        var made = MakeChipBrush(hue, active);
+        _chipCache[(hue, active)] = made;
+        return made;
+    }
+
+    private static Brush MakeChipBrush(Color hue, bool active)
     {
         var gradient = new LinearGradientBrush
         {
@@ -1314,9 +1476,17 @@ public partial class MainWindow
         return FrozenBrush(gradient);
     }
 
+    private static readonly Dictionary<Button, bool> _toolBtnState = new();
+
     internal static void SetToolButtonActive(Button? button, bool active)
     {
         if (button == null) return;
+        // Unchanged buttons are not touched (v0.7.18): rewriting
+        // background/border/transform on all of them every switch
+        // invalidated toolbar layout each time.
+        if (_toolBtnState.TryGetValue(button, out var was) && was == active)
+            return;
+        _toolBtnState[button] = active;
         var hue = HueFor(button);
         button.Background = ChipBrush(hue, active);
         button.Foreground = active
@@ -1338,10 +1508,17 @@ public partial class MainWindow
     /// <summary>Picker cells (pen tray, stamps, eraser/select/
     /// shape modes): selected = saturated gradient + thick white
     /// ring + scale + bold label; unselected = quiet panel.</summary>
+    private static readonly Dictionary<Button, bool> _pickerBtnState = new();
     internal static void SetPickerButtonActive(Button? button,
                                                bool active)
     {
         if (button == null) return;
+        // Unchanged cells untouched (same guard as tool buttons):
+        // rewriting transform/background on ~15 cells per sync
+        // render-invalidated all of them for nothing.
+        if (_pickerBtnState.TryGetValue(button, out var was) && was == active)
+            return;
+        _pickerBtnState[button] = active;
         var hue = Color.FromRgb(99, 102, 241); // indigo accent
         button.Background = active
             ? ChipBrush(hue, true)
@@ -1556,7 +1733,6 @@ public partial class MainWindow
         if (Canvas?.ApplySelectionStyle(parsed, null) is { } styleItems)
         {
             PushUndo(new UndoEntry(new(), new(), styleItems));
-            RefreshCanvasStrokes();
             ScheduleAutosave();
         }
         if (pushRecent)

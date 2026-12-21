@@ -472,6 +472,9 @@ public partial class MainWindow
                 _thumbsLoaded = false;
                 if (ThumbsPanel.Visibility == Visibility.Visible)
                     _ = LoadThumbnailsAsync();
+                // Neighbours are prefetched: drop the stale bitmap
+                // even when the recoloured page is not current.
+                _pageCache.Remove(_pageColourTarget);
                 if (_pageColourTarget == _page)
                 {
                     ClearRenderCache();
@@ -545,7 +548,8 @@ public partial class MainWindow
 
     private void PasteSelection()
     {
-        if (_clipboard.Count == 0 || CurrentEntry == null) return;
+        if (_clipboard.Count == 0 || CurrentEntry == null ||
+            Canvas.PageSwapPending) return;
         _pasteCount++;
         AddCopies(_clipboard, 18.0 * _pasteCount);
     }

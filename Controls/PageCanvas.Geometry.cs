@@ -91,6 +91,12 @@ public sealed partial class PageCanvas
 
     public void SetGeoTool(GeoToolKind kind)
     {
+        // No-op when unchanged: SelectTool calls SetGeoTool(None)
+        // on every Pointer/Eraser/Select/Laser switch, and the
+        // unconditional InvalidateVisual repainted the whole
+        // canvas (tool-dependent switch lag). Re-arming an
+        // instrument goes through ToggleGeoTool (kind differs).
+        if (kind == ActiveGeoTool && kind == GeoToolKind.None) return;
         ActiveGeoTool = kind;
         _geoDrag = GeoDrag.None;
         if (kind == GeoToolKind.None)

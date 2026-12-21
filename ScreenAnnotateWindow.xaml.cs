@@ -73,6 +73,7 @@ public partial class ScreenAnnotateWindow : Window
     private readonly Stack<(List<Stroke> Added, List<Stroke> Removed)> _undo = new();
 
     private bool _drawing;
+    private bool _laserActive;
     private bool _touchDrawing;
     private int? _touchDrawingId;
     private bool _touchResumeGap;
@@ -769,6 +770,7 @@ public partial class ScreenAnnotateWindow : Window
                 EraseAt(pos, 22);
                 break;
             case OvTool.Laser:
+                _laserActive = true;
                 AddLaser(pos);
                 break;
         }
@@ -793,7 +795,9 @@ public partial class ScreenAnnotateWindow : Window
         {
             EraseAt(pos, 22);
         }
-        else if (_tool == OvTool.Laser && Mouse.LeftButton == MouseButtonState.Pressed)
+        // Explicit active flag, not Mouse.LeftButton: touch/stylus
+        // suppress mouse promotion, so finger laser drew one dot.
+        else if (_tool == OvTool.Laser && _laserActive)
         {
             AddLaser(pos);
         }
@@ -815,6 +819,7 @@ public partial class ScreenAnnotateWindow : Window
         Ink.DusterCentre = null; // gone on lift
         _drawing = false;
         _erasing = false;
+        _laserActive = false;
         Ink.InvalidateVisual();
     }
 

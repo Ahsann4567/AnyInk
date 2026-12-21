@@ -87,7 +87,9 @@ public enum FingerAction
     /// <summary>Pointer tool: pan / swipe slides.</summary>
     Pan,
     /// <summary>Select/lasso shape editing with one finger.</summary>
-    Edit
+    Edit,
+    /// <summary>Laser pointer: fading trail, never pan/ink.</summary>
+    Laser
 }
 
 /// <summary>
@@ -113,7 +115,8 @@ public static class FingerLogic
             ToolKind.Pointer => FingerAction.Pan,
             ToolKind.Select or ToolKind.Lasso
                 => pageSwapPending ? FingerAction.Pan : FingerAction.Edit,
-            // Shapes/laser keep finger pan (drag-box shapes need a
+            ToolKind.Laser => FingerAction.Laser,
+            // Shapes keep finger pan (drag-box shapes need a
             // precise start; the stylus/mouse draws them).
             _ => FingerAction.Pan
         };

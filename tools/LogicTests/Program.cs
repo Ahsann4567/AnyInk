@@ -423,6 +423,8 @@ Check(InkPalette.PreviewDotDiameter(0.8) >= 3 &&
           FingerAction.TrackOnly, "no finger ink during slide swap");
     Check(FingerLogic.Decide(ToolKind.Lasso, 1, false, false) ==
           FingerAction.Edit, "lasso + finger edits");
+Check(FingerLogic.Decide(ToolKind.Laser, 1, false, false) ==
+          FingerAction.Laser, "laser + one finger lasers, never pans");
 }
 
 // Palm erase (v0.7.12): second finger inert, third finger erases,

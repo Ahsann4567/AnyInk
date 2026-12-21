@@ -61,6 +61,9 @@ public partial class MainWindow : Window
     private readonly DispatcherTimer _autosaveTimer;
     private CancellationTokenSource? _thumbCts;
     private bool _thumbsLoaded;
+    private bool _thumbsLoading;
+    private OpenDocument? _thumbsDoc;
+    private DateTime _lastStyleUndoUtc;
     private bool _suppressThumbSelection;
     /// <summary>True once the window starts closing (incl. update restart):
     /// timers and async continuations must not touch UI after this.</summary>
@@ -240,8 +243,14 @@ public partial class MainWindow : Window
         {
         Canvas.ViewChanged += (_, _) =>
         {
-            if (ZoomLabel != null) ZoomLabel.Text = Canvas.ZoomPercent + "%";
-            if (!_applyingFit && _doc != null)
+            // Fires on EVERY pan move: touch UI only on real change,
+            // rewriting label/buttons per move churned layout (lag).
+            if (ZoomLabel != null)
+            {
+                string zoom = Canvas.ZoomPercent + "%";
+                if (ZoomLabel.Text != zoom) ZoomLabel.Text = zoom;
+            }
+            if (!_applyingFit && _doc != null && _mode != ViewMode.Free)
             {
                 _mode = ViewMode.Free;
                 UpdateSegButtons();
@@ -311,6 +320,15 @@ public partial class MainWindow : Window
             if (ThumbsPanel != null)
                 ThumbsPanel.Visibility = Visibility.Collapsed;
         };
+        // Any tool pressing the page (Pointer/Select/Laser too,
+        // mouse/finger/stylus) closes the thumbnail panel, exactly
+        // like pen writing. Panel-internal presses never reach the
+        // canvas, so reorder/multi-select inside it keep working.
+        Canvas.PageInteractionStarted += (_, _) =>
+        {
+            if (ThumbsPanel?.Visibility == Visibility.Visible)
+                ThumbsPanel.Visibility = Visibility.Collapsed;
+        };
         }
 
         if (Stage != null) Stage.SizeChanged += (_, _) =>
@@ -353,7 +371,14 @@ public partial class MainWindow : Window
             ? PageSequence.StrokesFor(_strokes, entry)
             : new List<Stroke>();
 
-    private void RefreshCanvasStrokes() => Canvas.SetStrokes(CurrentPageStrokes());
+    private void RefreshCanvasStrokes()
+    {
+        // Swap pending: old slide+ink stay displayed; pushing the
+        // target page's ink now would flash it over the old slide.
+        // SwapToPage sets the correct strokes at swap time.
+        if (Canvas.PageSwapPending) return;
+        Canvas.SetStrokes(CurrentPageStrokes());
+    }
 
     /// <summary>Slide changer move. entryDirection is the landing:
     /// +1 flush at the new page's top, -1 flush at its bottom
@@ -376,7 +401,18 @@ public partial class MainWindow : Window
         // is ready, then they swap instantly — no white, no effect.
         if (!ReferenceEquals(_displayedDoc, _doc) ||
             _displayedPageId != CurrentEntry?.Id)
+        {
             Canvas.PageSwapPending = true;
+            Canvas.ClearSelection(); // old page selection must not act
+        }
+        else
+        {
+            // Navigated away and back before the render landed:
+            // displayed page already matches, so pending must clear
+            // here or ink stays blocked on the displayed page.
+            Canvas.PageSwapPending = false;
+            _pendingEntryDirection = 0;
+        }
         UpdatePageUi();
         ScheduleSessionSave();
         _ = RenderCurrentPageAsync();
@@ -392,7 +428,8 @@ public partial class MainWindow : Window
         PageSlider.Maximum = Math.Max(1, LivePageCount);
         PageSlider.Value = _page + 1;
         _suppressSlider = false;
-        if (_page >= 0 && ThumbsList.Items.Count > _page)
+        if (_page >= 0 && ThumbsList.Items.Count > _page &&
+            ThumbsPanel?.Visibility == Visibility.Visible)
         {
             _suppressThumbSelection = true;
             ThumbsList.SelectedIndex = _page;
@@ -410,7 +447,7 @@ public partial class MainWindow : Window
         // Slide count toggles the thumbnail list (with slider + go-to box).
         bool show = ThumbsPanel.Visibility != Visibility.Visible;
         ThumbsPanel.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
-        if (show) _ = LoadThumbnailsAsync();
+        if (show) { UpdatePageUi(); _ = LoadThumbnailsAsync(); }
     }
 
     private void ThumbsList_SelectionChanged(object sender, SelectionChangedEventArgs e)
@@ -488,6 +525,11 @@ public partial class MainWindow : Window
                 SwapToPage(doc, page, cached);
             else if (!ReferenceEquals(Canvas.PageImage, cached))
                 Canvas.SetPageImage(cached);
+            else
+            {
+                Canvas.PageSwapPending = false;
+                _pendingEntryDirection = 0;
+            }
             PruneCache(doc);
             _ = PrefetchNeighborsAsync(doc, dpi);
             return true;
@@ -599,8 +641,11 @@ public partial class MainWindow : Window
             var entry = _pages[page];
             try
             {
-                var image = await Task.Run(() => DocumentService.RenderEntry(doc, entry, dpi), token);
-                if (token.IsCancellationRequested || !ReferenceEquals(_cacheDoc, doc) ||
+                var image = await Task.Run(() =>
+                    token.IsCancellationRequested
+                        ? null
+                        : DocumentService.RenderEntry(doc, entry, dpi), token);
+                if (image == null || token.IsCancellationRequested || !ReferenceEquals(_cacheDoc, doc) ||
                     _cacheDpi != dpi || !ReferenceEquals(doc, _doc))
                     return;
                 _pageCache[page] = image;
@@ -624,6 +669,16 @@ public partial class MainWindow : Window
 
     private void BuildThumbnails()
     {
+        // Preserve rendered bitmaps by PageId across rebuilds of
+        // the SAME document (add/delete/move/recolour used to
+        // blank + re-render every thumbnail). orig:{index} ids
+        // collide across documents, so key on doc identity too.
+        var keep = ReferenceEquals(_thumbsDoc, _doc)
+            ? _thumbs.Where(t => t.Thumbnail != null)
+                     .GroupBy(t => t.PageId)
+                     .ToDictionary(g => g.Key, g => g.First().Thumbnail)
+            : new Dictionary<string, BitmapSource?>();
+        _thumbsDoc = _doc;
         _thumbs.Clear();
         if (_doc == null)
         {
@@ -649,7 +704,8 @@ public partial class MainWindow : Window
                     ? new SolidColorBrush(ParseHexColor(entry.FillColor))
                     : Brushes.White,
                 SwatchBrush = new SolidColorBrush(ParseHexColor(
-                    entry.IsBlank ? entry.FillColor : _stickyPageColor ?? "#FFFFFFFF"))
+                    entry.IsBlank ? entry.FillColor : _stickyPageColor ?? "#FFFFFFFF")),
+                Thumbnail = keep.TryGetValue(entry.Id, out var bmp) ? bmp : null
             });
         }
         if (ThumbsList != null) ThumbsList.ItemsSource = _thumbs;
@@ -659,8 +715,8 @@ public partial class MainWindow : Window
 
     private async Task LoadThumbnailsAsync()
     {
-        if (_doc == null || _thumbsLoaded) return;
-        _thumbsLoaded = true;
+        if (_doc == null || _thumbsLoaded || _thumbsLoading) return;
+        _thumbsLoading = true;
         _thumbCts?.Cancel();
         _thumbCts = new CancellationTokenSource();
         var token = _thumbCts.Token;
@@ -675,15 +731,42 @@ public partial class MainWindow : Window
             foreach (int page in order)
             {
                 if (token.IsCancellationRequested) return;
+                // Panel closed mid-load: stop rendering hundreds of
+                // thumbnails in the background competing with ink.
+                // Reopen resumes (already-loaded thumbs are kept).
+                if (ThumbsPanel?.Visibility != Visibility.Visible)
+                {
+                    _thumbsLoaded = false;
+                    return;
+                }
                 var entry = pages[page];
+                if (page < _thumbs.Count &&
+                    _thumbs[page].PageId == entry.Id &&
+                    _thumbs[page].Thumbnail != null)
+                    continue; // resume: already rendered
                 int dpi = (int)Math.Clamp(260.0 / entry.WidthPt * 72, 24, 150);
-                var image = await Task.Run(() => DocumentService.RenderEntry(doc, entry, dpi), token);
-                if (token.IsCancellationRequested || !ReferenceEquals(doc, _doc)) return;
-                if (page < _thumbs.Count) _thumbs[page].Thumbnail = image;
+                BitmapSource? image;
+                try
+                {
+                    image = await Task.Run(() =>
+                        token.IsCancellationRequested
+                            ? null
+                            : DocumentService.RenderEntry(doc, entry, dpi), token);
+                }
+                catch (OperationCanceledException) { return; }
+                catch { continue; } // one bad page must not kill the rest
+                if (image == null || token.IsCancellationRequested ||
+                    !ReferenceEquals(doc, _doc)) return;
+                // Pages may have moved/been deleted during the load:
+                // never stamp a thumbnail onto the wrong slide.
+                if (page < _thumbs.Count && _thumbs[page].PageId == entry.Id)
+                    _thumbs[page].Thumbnail = image;
             }
+            _thumbsLoaded = true; // only on completion: reopen retries
         }
         catch (OperationCanceledException) { }
         catch { /* thumbnails are decorative */ }
+        finally { _thumbsLoading = false; }
     }
 
     // ----- Add page / delete page (live sequence, undoable) -----
@@ -1228,6 +1311,38 @@ public partial class MainWindow : Window
 
     private void PushUndo(UndoEntry entry)
     {
+        // Coalesce continuous style gestures (colour wheel drag,
+        // brightness/thickness slider ticks on a selection): one
+        // undo step per gesture, not dozens evicting real history.
+        static bool StyleOnly(UndoEntry e) =>
+            e.Added.Count == 0 && e.Removed.Count == 0 &&
+            e.Page == null && e.Pages == null && e.Move == null &&
+            e.Transforms is { Count: > 0 } ts &&
+            ts.All(t => t.Before.Count == t.After.Count &&
+                        t.Before.Zip(t.After).All(p =>
+                            p.First.X == p.Second.X &&
+                            p.First.Y == p.Second.Y));
+        if (StyleOnly(entry) && _undo.Count > 0 &&
+            StyleOnly(_undo.Peek()) &&
+            (DateTime.UtcNow - _lastStyleUndoUtc).TotalMilliseconds < 1500 &&
+            _undo.Peek().Transforms!.Select(t => t.Stroke)
+                .SequenceEqual(entry.Transforms!.Select(t => t.Stroke)))
+        {
+            var top = _undo.Pop();
+            var merged = top.Transforms!.Zip(entry.Transforms!)
+                .Select(pair => pair.First with
+                {
+                    After = pair.Second.After,
+                    WidthAfter = pair.Second.WidthAfter,
+                    ColorAfter = pair.Second.ColorAfter
+                }).ToList();
+            _undo.Push(top with { Transforms = merged });
+            _lastStyleUndoUtc = DateTime.UtcNow;
+            _redo.Clear();
+            UpdateUndoButtons();
+            return;
+        }
+        if (StyleOnly(entry)) _lastStyleUndoUtc = DateTime.UtcNow;
         _undo.Push(entry);
         // Cap history (audit: unbounded undo retained every stroke
         // clone forever). 100 actions is plenty for a lesson.
@@ -1239,6 +1354,20 @@ public partial class MainWindow : Window
         }
         _redo.Clear();
         UpdateUndoButtons();
+    }
+
+    /// <summary>Undo/redo of ink on another slide: go there so the
+    /// teacher sees what changed (invisible undo invites a second
+    /// press that undoes something else).</summary>
+    private void NavigateToUndoPage(UndoEntry entry)
+    {
+        string? pageId = entry.Added.FirstOrDefault()?.PageId
+            ?? entry.Removed.FirstOrDefault()?.PageId
+            ?? entry.Transforms?.FirstOrDefault()?.Stroke.PageId;
+        if (string.IsNullOrEmpty(pageId) ||
+            pageId == CurrentEntry?.Id) return;
+        int index = _pages.FindIndex(pg => pg.Id == pageId);
+        if (index >= 0) GoToPage(index);
     }
 
     private void Undo_Click(object sender, RoutedEventArgs e)
@@ -1280,6 +1409,7 @@ public partial class MainWindow : Window
             }
         _redo.Push(entry);
         RefreshCanvasStrokes();
+        NavigateToUndoPage(entry);
         UpdateUndoButtons();
         ScheduleAutosave();
     }
@@ -1323,6 +1453,7 @@ public partial class MainWindow : Window
             }
         _undo.Push(entry);
         RefreshCanvasStrokes();
+        NavigateToUndoPage(entry);
         UpdateUndoButtons();
         ScheduleAutosave();
     }
