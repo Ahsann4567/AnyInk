@@ -42,7 +42,7 @@
                 <DropShadowEffect BlurRadius="30" ShadowDepth="7" Opacity="0.62" Color="Black"/>
             </Border.Effect>
             <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                <Border x:Name="OverlayGrip" Cursor="Hand" Padding="9,12" Background="Transparent"
+                <Border x:Name="OverlayGrip" Cursor="Hand" Padding="16,16" Background="Transparent"
                         ToolTip="Drag to move · tap to collapse to the round bubble">
                     <UniformGrid Columns="2" Rows="3">
                         <Ellipse Width="4" Height="4" Margin="1.5" Fill="#FFFFFF"/>

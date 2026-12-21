@@ -575,21 +575,7 @@ public partial class ScreenAnnotateWindow : Window
         OverlayGrip.MouseMove += (_, e) =>
         {
             if (!_toolbarDragging) return;
-            var pos = e.GetPosition(this);
-            // Scaled on-screen size via transform bounds (never
-            // ActualWidth, whose relation to LayoutTransform made
-            // the clamp — and so the dock — drift between showings).
-            double tw = OverlayToolbar.DesiredSize.Width -
-                        OverlayToolbar.Margin.Left -
-                        OverlayToolbar.Margin.Right;
-            double th = OverlayToolbar.DesiredSize.Height -
-                        OverlayToolbar.Margin.Top -
-                        OverlayToolbar.Margin.Bottom;
-            var (x, y) = ChromeLogic.ClampPosition(
-                _toolbarStartPos.X + pos.X - _toolbarDragStart.X,
-                _toolbarStartPos.Y + pos.Y - _toolbarDragStart.Y,
-                tw, th, ActualWidth, ActualHeight);
-            OverlayToolbar.Margin = new Thickness(x, y, 0, 0);
+            GripDragTo(e.GetPosition(this));
         };
         OverlayGrip.MouseLeftButtonUp += (_, e) =>
         {
@@ -684,10 +670,13 @@ public partial class ScreenAnnotateWindow : Window
     }
     private void GripDragTo(Point pos)
     {
-        double tw = OverlayToolbar.DesiredSize.Width -
-                    OverlayToolbar.Margin.Left - OverlayToolbar.Margin.Right;
-        double th = OverlayToolbar.DesiredSize.Height -
-                    OverlayToolbar.Margin.Top - OverlayToolbar.Margin.Bottom;
+        // Real on-screen size from transform bounds. DesiredSize
+        // includes the (large, alignment) margin and goes stale
+        // after Margin changes, which clamped the drag wrong and
+        // left the toolbar feeling fixed in place.
+        var bounds = OverlayToolbar.TransformToAncestor(this)
+            .TransformBounds(new Rect(OverlayToolbar.RenderSize));
+        double tw = bounds.Width, th = bounds.Height;
         var (x, y) = ChromeLogic.ClampPosition(
             _toolbarStartPos.X + pos.X - _toolbarDragStart.X,
             _toolbarStartPos.Y + pos.Y - _toolbarDragStart.Y,

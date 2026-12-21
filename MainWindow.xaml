@@ -784,9 +784,10 @@
                             </Border>
                             <Button x:Name="IntelligentToggleBtn" Style="{StaticResource LabelButton}"
                                     MinHeight="46" Margin="0,8,0,0" FontSize="13"
+                                    HorizontalContentAlignment="Center" VerticalContentAlignment="Center"
                                     Click="IntelligentToggle_Click"
                                     ToolTip="On: draw a rough circle, rectangle, triangle, line or arrow and it snaps perfect. Off: pick a shape and drag it out.">
-                                <TextBlock x:Name="IntelligentToggleText" Text="Intelligent identification: On"/>
+                                <TextBlock x:Name="IntelligentToggleText" Text="Intelligent identification: On" TextAlignment="Center" HorizontalAlignment="Center"/>
                             </Button>
                             <TextBlock x:Name="ShapeHintText"
                                        Text="Draw a rough shape freehand — it snaps perfect."

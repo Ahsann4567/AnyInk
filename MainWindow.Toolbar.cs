@@ -167,6 +167,8 @@ public partial class MainWindow
         {
             Style = (Style)Application.Current.Resources["LabelButton"],
             Content = MakeIcon("IconIntelligent", null, 26),
+            HorizontalContentAlignment = HorizontalAlignment.Center,
+            VerticalContentAlignment = VerticalAlignment.Center,
             MinHeight = 52,
             Margin = new Thickness(3),
             ToolTip = "Intelligent identification — draw a rough circle, " +

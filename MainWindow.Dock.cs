@@ -295,12 +295,29 @@ public partial class MainWindow
         return item.Label;
     }
 
+    /// <summary>Live centre of a dock button in DockOverlay space,
+    /// measured from the actual layout at show time. The cached
+    /// CenterX can be stale (collected before layout / after a
+    /// UiScale change), which put Highlighter/Eraser labels over
+    /// Pointer/Pen. Falls back to the cache if not connected.</summary>
+    private double LiveCenterX(DockItem item)
+    {
+        try
+        {
+            if (DockOverlay != null && item.Element.ActualWidth > 0)
+                return item.Element.TransformToAncestor(DockOverlay)
+                    .Transform(new Point(item.Element.ActualWidth / 2, 0)).X;
+        }
+        catch (InvalidOperationException) { }
+        return item.CenterX;
+    }
+
     private void ShowDockLabelFor(DockItem item, bool transient = false)
     {
         // Disabled buttons show no label (hover, touch, keyboard).
         if (item.Element is Button { IsEnabled: false }) return;
         _dockLabelOwner = item.Element;
-        ShowDockLabel(DockLabelFor(item), item.CenterX, transient);
+        ShowDockLabel(DockLabelFor(item), LiveCenterX(item), transient);
     }
 
     /// <summary>Press feedback label: thickness shows its pt value
@@ -458,7 +475,7 @@ public partial class MainWindow
         if (nearest != null && DockGlow != null && ToolbarContent != null
             && nearest.Element is not Button { IsEnabled: false })
         {
-            System.Windows.Controls.Canvas.SetLeft(DockGlow, nearest.CenterX - DockGlow.Width / 2);
+            System.Windows.Controls.Canvas.SetLeft(DockGlow, LiveCenterX(nearest) - DockGlow.Width / 2);
             System.Windows.Controls.Canvas.SetTop(DockGlow, ToolbarContent.ActualHeight - 14);
             DockGlow.Opacity = 0.55;
         }
@@ -559,7 +576,7 @@ public partial class MainWindow
                 tool is ToolKind.Pen or ToolKind.Stamp or ToolKind.Shapes
                     ? DockLabelFor(item)
                     : DockLogic.ToolLabel(tool),
-                item.CenterX, transient: true);
+                LiveCenterX(item), transient: true);
         }
     }
 
@@ -586,7 +603,7 @@ public partial class MainWindow
             return;
         }
         DockActiveDot.Visibility = Visibility.Visible;
-        System.Windows.Controls.Canvas.SetLeft(DockActiveDot, item.CenterX - 3);
+        System.Windows.Controls.Canvas.SetLeft(DockActiveDot, LiveCenterX(item) - 3);
         System.Windows.Controls.Canvas.SetTop(DockActiveDot, ToolbarContent.ActualHeight + 1);
     }
 }
