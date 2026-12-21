@@ -7,17 +7,69 @@ a glance and as AnyInk by style. Project icon: same page/gradient
 with an "INK" ribbon. Run: python3 tools/make_file_icons.py
 """
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
-import math, os
+import glob, math, os
 
 S = 1024
 FONT_CANDIDATES = [
     "/usr/share/fonts/truetype/noto/NotoSans-Bold.ttf",
     "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+    "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
+    "/usr/share/fonts/truetype/freefont/FreeSansBold.ttf",
     r"C:\Windows\Fonts\arialbd.ttf",
     r"C:\Windows\Fonts\segoeuib.ttf",
+    "/System/Library/Fonts/Supplemental/Arial Bold.ttf",
+    "/Library/Fonts/Arial Bold.ttf",
 ]
-FONT = next((f for f in FONT_CANDIDATES if os.path.exists(f)), None)
+# Last-resort search for any bold sans font installed on the runner. The
+# explicit candidates above keep the normal result deterministic; this only
+# matters on images whose font layout differs from the usual ones.
+FONT_GLOBS = [
+    "/usr/share/fonts/**/*Sans*Bold*.ttf",
+    "/usr/share/fonts/**/*sans*bold*.ttf",
+    "/usr/share/fonts/**/*Bold*.ttf",
+    "/usr/share/fonts/**/*.ttf",
+    r"C:\Windows\Fonts\*bd.ttf",
+    r"C:\Windows\Fonts\*.ttf",
+]
 ROOT = os.path.join(os.path.dirname(__file__), "..", "Assets")
+
+
+def _font_paths():
+    """Yield candidate font paths once each, best first."""
+    seen = set()
+    for path in FONT_CANDIDATES:
+        if path not in seen:
+            seen.add(path)
+            yield path
+    for pattern in FONT_GLOBS:
+        for path in sorted(glob.glob(pattern, recursive=True)):
+            if path not in seen:
+                seen.add(path)
+                yield path
+
+
+def load_font(size):
+    """Load a bold font at ``size`` on any runner, never raising.
+
+    A path merely existing is not enough: CI images can carry broken or
+    unreadable font files, and older Pillow versions reject the ``size``
+    argument to ``load_default``. Try every candidate, then Pillow's
+    scalable built-in font, then its plain built-in font.
+    """
+    size = max(1, int(size))
+    for path in _font_paths():
+        if not os.path.isfile(path):
+            continue
+        try:
+            return ImageFont.truetype(path, size)
+        except Exception:
+            continue
+    try:
+        return ImageFont.load_default(size=size)
+    except Exception:
+        return ImageFont.load_default()
+
+
 SIZES = [(16, 16), (24, 24), (32, 32), (48, 48), (64, 64),
          (128, 128), (256, 256)]
 
@@ -99,7 +151,7 @@ def swoosh(img, px0, py1, px1):
 
 def ribbon(img, text, color):
     d = ImageDraw.Draw(img, "RGBA")
-    font = ImageFont.truetype(FONT, 310) if FONT else ImageFont.load_default(size=310)
+    font = load_font(310)
     bbox = d.textbbox((0, 0), text, font=font)
     tw, th = bbox[2] - bbox[0], bbox[3] - bbox[1]
     rx0, ry0 = (S - tw) // 2 - 56, S - 430
@@ -126,6 +178,11 @@ def make(text, color, out):
     print(out, "written")
 
 
-os.makedirs(ROOT, exist_ok=True)
-make("PDF", (220, 38, 38, 255), "pdf-v2.ico")
-make("INK", (79, 70, 229, 255), "project.ico")
+def main():
+    os.makedirs(ROOT, exist_ok=True)
+    make("PDF", (220, 38, 38, 255), "pdf-v2.ico")
+    make("INK", (79, 70, 229, 255), "project.ico")
+
+
+if __name__ == "__main__":
+    main()
