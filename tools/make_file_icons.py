@@ -10,7 +10,13 @@ from PIL import Image, ImageDraw, ImageFilter, ImageFont
 import math, os
 
 S = 1024
-FONT = "/usr/share/fonts/truetype/noto/NotoSans-Bold.ttf"
+FONT_CANDIDATES = [
+    "/usr/share/fonts/truetype/noto/NotoSans-Bold.ttf",
+    "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+    r"C:\Windows\Fonts\arialbd.ttf",
+    r"C:\Windows\Fonts\segoeuib.ttf",
+]
+FONT = next((f for f in FONT_CANDIDATES if os.path.exists(f)), None)
 ROOT = os.path.join(os.path.dirname(__file__), "..", "Assets")
 SIZES = [(16, 16), (24, 24), (32, 32), (48, 48), (64, 64),
          (128, 128), (256, 256)]
@@ -93,7 +99,7 @@ def swoosh(img, px0, py1, px1):
 
 def ribbon(img, text, color):
     d = ImageDraw.Draw(img, "RGBA")
-    font = ImageFont.truetype(FONT, 310)
+    font = ImageFont.truetype(FONT, 310) if FONT else ImageFont.load_default(size=310)
     bbox = d.textbbox((0, 0), text, font=font)
     tw, th = bbox[2] - bbox[0], bbox[3] - bbox[1]
     rx0, ry0 = (S - tw) // 2 - 56, S - 430
