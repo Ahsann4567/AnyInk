@@ -25,7 +25,7 @@ jobs:
           python -m pip install --disable-pip-version-check pillow==11.3.0
           python tools/make_logo.py
           python tools/make_file_icons.py
-          if (-not (Test-Path Assets/anyink.ico)) { throw 'anyink.ico was not generated' }
+          if (-not (Test-Path Assets/AnyInk.ico)) { throw 'AnyInk.ico was not generated' }
           if (-not (Test-Path Assets/project.ico)) { throw 'project.ico was not generated' }
           Get-ChildItem Assets/*.ico | Select-Object Name, Length
       - name: Publish single-file exe
@@ -75,8 +75,8 @@ jobs:
         run: |
           python3 -m pip install --disable-pip-version-check pillow==11.3.0
           python3 tools/make_logo.py
-          test -f Assets/anyink.png
-          ls -lh Assets/anyink.png
+          test -f Assets/icon.png
+          ls -lh Assets/icon.png
       - name: Publish Linux build
         run: |
           dotnet publish cross/AnyInk.Linux/AnyInk.Linux.csproj -c Release -r linux-x64 --self-contained true -p:PublishSingleFile=false -o publish/linux
