@@ -42,6 +42,7 @@ jobs:
           # Installed AhsAnnotate builds match ONLY an asset named
           # AhsAnnotate.exe; without this copy they never see updates.
           Copy-Item publish/AnyInk.exe publish/AhsAnnotate.exe
+          Copy-Item publish/AnyInk.exe publish/AnyInk-Portable.exe
 
       - name: Build installer (Inno Setup)
         shell: pwsh
@@ -64,7 +65,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         shell: pwsh
         run: |
-          $assets = @('publish/AnyInk.exe', 'publish/AhsAnnotate.exe',
+          $assets = @('publish/AnyInk-Portable.exe', 'publish/AnyInk.exe', 'publish/AhsAnnotate.exe',
                       'installer/Output/AnyInk-Setup.exe')
           gh release view $env:GITHUB_REF_NAME *> $null
           if ($LASTEXITCODE -eq 0) {
