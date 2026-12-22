@@ -11,9 +11,9 @@
 
     <AssemblyName>AnyInk</AssemblyName>
     <RootNamespace>AhsAnnotate</RootNamespace>
-    <Version>1.0.2</Version>
-    <AssemblyVersion>1.0.2.0</AssemblyVersion>
-    <FileVersion>1.0.2.0</FileVersion>
+    <Version>1.0.3</Version>
+    <AssemblyVersion>1.0.3.0</AssemblyVersion>
+    <FileVersion>1.0.3.0</FileVersion>
     <Product>AnyInk</Product>
     <Title>AnyInk — Annotate PDFs, your way</Title>
     <Description>Free open-source PDF annotation for Windows. Your page. Your zoom. Your ink.</Description>

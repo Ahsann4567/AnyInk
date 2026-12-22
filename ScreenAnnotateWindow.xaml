@@ -30,7 +30,7 @@
              Glass padding/radius match the main toolbar glass. -->
         <Border x:Name="OverlayToolbar" HorizontalAlignment="Center" VerticalAlignment="Bottom"
                 Margin="0" BorderBrush="#B8FFFFFF" BorderThickness="1"
-                CornerRadius="24,24,0,0" Padding="10,8,10,7">
+                CornerRadius="24" Padding="10,8,10,7">
             <Border.Background>
                 <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
                     <GradientStop Color="#8C465A7D" Offset="0"/>
@@ -43,7 +43,7 @@
             </Border.Effect>
             <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                 <Border x:Name="OverlayGrip" Cursor="Hand" Padding="16,16" Background="Transparent"
-                        ToolTip="Drag to move · tap to collapse to the round bubble">
+                        ToolTip="Drag toolbar to move · tap dots to collapse to bubble">
                     <UniformGrid Columns="2" Rows="3">
                         <Ellipse Width="4" Height="4" Margin="1.5" Fill="#FFFFFF"/>
                         <Ellipse Width="4" Height="4" Margin="1.5" Fill="#FFFFFF"/>

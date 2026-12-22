@@ -228,6 +228,15 @@ Check(DockLogic.LabelFor("UndoBtn", null, "Undo (Ctrl+Z)") == "Undo",
       "undo name label");
 Check(DockLogic.LabelFor("RedoBtn", null, "Redo (Ctrl+Y)") == "Redo",
       "redo name label");
+// Middle-aligned pill: centre exactly over icon centre.
+Check(DockLogic.LabelLeft(200, 110, 900) == 145,
+      "label pill centre == icon centre (Highlighter)");
+Check(DockLogic.LabelLeft(244, 70, 900) == 209,
+      "label pill centre == icon centre (Eraser)");
+Check(DockLogic.LabelLeft(20, 110, 900) == 0,
+      "label pill clamps at dock left edge");
+Check(DockLogic.LabelLeft(890, 110, 900) == 790,
+      "label pill clamps at dock right edge");
 
 
 // ----- Exact slide background colour + sticky page colour -----
@@ -2765,6 +2774,25 @@ Check(PinchZoomLogic.Factor(200,400)==1.22, "pinch factor clamped");
         try { Directory.Delete(dir, recursive: true); } catch { }
     }
 }
+
+// ----- Perf trial: direct vector live ink, deferred polish -----
+Check(!PerfPolicy.LiveInkUsesBitmap(2)
+      && !PerfPolicy.LiveInkUsesBitmap(1)
+      && !PerfPolicy.LiveInkUsesBitmap(0),
+      "perf: live ink is direct vector on every tier, no per-frame bitmap");
+Check(PerfPolicy.CanUpgradeSupersample(false, false, 1)
+      && !PerfPolicy.CanUpgradeSupersample(true, false, 1)
+      && !PerfPolicy.CanUpgradeSupersample(false, true, 1)
+      && !PerfPolicy.CanUpgradeSupersample(false, false, 0),
+      "perf: supersample polish only when hand idle and work pending");
+Check(PerfPolicy.SupersampleUpgradeDelayMs >= 250
+      && PerfPolicy.SupersampleUpgradeBatch is >= 1 and <= 8
+      && PerfPolicy.SupersampleUpgradeBatchDelayMs > 0,
+      "perf: polish deferred and batched, never one long hitch");
+Check(PerfPolicy.ToolSelectIsNoOp(true, false)
+      && !PerfPolicy.ToolSelectIsNoOp(true, true)
+      && !PerfPolicy.ToolSelectIsNoOp(false, false),
+      "perf: re-selecting active tool is no-op unless popover intent");
 
 Console.WriteLine(failures == 0 ? "ALL PASS" : $"{failures} FAILURES");
 return failures == 0 ? 0 : 1;

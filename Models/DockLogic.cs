@@ -129,6 +129,18 @@ public static class DockLogic
         return "Tool";
     }
 
+    /// <summary>Left edge for the floating name pill so its centre
+    /// sits EXACTLY over the icon centre (middle-aligned), clamped
+    /// only at the dock edges. Pure + tested: the board report was
+    /// Highlighter/Eraser names landing over Pointer/Pen.</summary>
+    public static double LabelLeft(double iconCentreX, double labelWidth,
+                                   double dockWidth)
+    {
+        if (labelWidth <= 0) return iconCentreX;
+        double maxLeft = Math.Max(0, dockWidth - labelWidth);
+        return Math.Clamp(iconCentreX - labelWidth / 2.0, 0, maxLeft);
+    }
+
     /// <summary>Label shown when a tool becomes active.</summary>
     public static string ToolLabel(ToolKind tool) => tool switch
     {

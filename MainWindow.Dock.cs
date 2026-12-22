@@ -128,7 +128,7 @@ public partial class MainWindow
     private FrameworkElement? _dockLabelOwner;
     private DateTime _dockTouchAt = DateTime.MinValue;
     private DispatcherTimer? _dockLabelTimer;
-    private readonly Dictionary<string, double> _dockLabelWidths = new();
+    private FrameworkElement? _dockLabelAnchor;
 
     private void InitDock()
     {
@@ -152,6 +152,7 @@ public partial class MainWindow
         {
             RefreshDockItems();
             PositionDockIndicator();
+            PositionDockLabel(); // label stays middle-aligned
         };
         // No LayoutUpdated tree-walk per layout pass (latency):
         // SizeChanged + tool-select refresh centres instead.
@@ -300,16 +301,25 @@ public partial class MainWindow
     /// CenterX can be stale (collected before layout / after a
     /// UiScale change), which put Highlighter/Eraser labels over
     /// Pointer/Pen. Falls back to the cache if not connected.</summary>
-    private double LiveCenterX(DockItem item)
+    private double LiveCenterX(DockItem item) =>
+        LiveCenterX(item.Element, item.CenterX);
+
+    private double LiveCenterX(FrameworkElement element, double fallback = 0)
     {
         try
         {
-            if (DockOverlay != null && item.Element.ActualWidth > 0)
-                return item.Element.TransformToAncestor(DockOverlay)
-                    .Transform(new Point(item.Element.ActualWidth / 2, 0)).X;
+            if (DockOverlay != null && element.ActualWidth > 0)
+                // DockOverlay is a SIBLING of ToolbarContent, not an
+                // ancestor of the buttons: TransformToAncestor threw
+                // every time and the fallback 0 pinned every label
+                // pill to the dock's left edge (board video). 
+                // TransformToVisual works across siblings.
+                return element.TransformToVisual(DockOverlay)
+                    .Transform(new Point(element.ActualWidth / 2,
+                                         element.ActualHeight / 2)).X;
         }
         catch (InvalidOperationException) { }
-        return item.CenterX;
+        return fallback;
     }
 
     private void ShowDockLabelFor(DockItem item, bool transient = false)
@@ -317,7 +327,7 @@ public partial class MainWindow
         // Disabled buttons show no label (hover, touch, keyboard).
         if (item.Element is Button { IsEnabled: false }) return;
         _dockLabelOwner = item.Element;
-        ShowDockLabel(DockLabelFor(item), LiveCenterX(item), transient);
+        ShowDockLabel(DockLabelFor(item), item.Element, transient);
     }
 
     /// <summary>Press feedback label: thickness shows its pt value
@@ -498,30 +508,28 @@ public partial class MainWindow
 
     // ----- Floating label + active dot -----
 
-    private void ShowDockLabel(string text, double centerX,
+    private void ShowDockLabel(string text, FrameworkElement? anchor,
                                bool transient = false)
     {
         if (DockLabel == null || DockLabelText == null
             || ToolbarContent == null)
             return;
-        if (string.IsNullOrEmpty(text))
+        if (string.IsNullOrEmpty(text) || anchor == null)
         {
             HideDockLabel(); // colour buttons: no name label, ever
             return;
         }
+        _dockLabelAnchor = anchor;
         if (DockLabelText.Text != text) DockLabelText.Text = text;
         DockLabel.Visibility = Visibility.Visible;
-        if (!_dockLabelWidths.TryGetValue(text, out double w))
-        {
-            DockLabel.Measure(new Size(double.PositiveInfinity,
-                                       double.PositiveInfinity));
-            w = DockLabel.DesiredSize.Width;
-            _dockLabelWidths[text] = w;
-        }
-        double maxLeft = Math.Max(0, ToolbarContent.ActualWidth - w);
-        System.Windows.Controls.Canvas.SetLeft(DockLabel,
-            Math.Clamp(centerX - w / 2, 0, maxLeft));
-        System.Windows.Controls.Canvas.SetTop(DockLabel, -42);
+        PositionDockLabel();
+        // Re-centre AFTER layout with the pill's real ActualWidth.
+        // The old width cache was measured once (DesiredSize, which
+        // includes the UiScale LayoutTransform) and reused in
+        // design units, so on the scaled board the pill centre
+        // drifted off its icon (Highlighter/Eraser over Pointer/Pen).
+        Dispatcher.BeginInvoke(DispatcherPriority.Loaded,
+            new Action(PositionDockLabel));
         if (DockAnimated)
         {
             DockLabel.BeginAnimation(OpacityProperty,
@@ -536,9 +544,35 @@ public partial class MainWindow
         }
     }
 
+    /// <summary>Centre the name pill exactly over its icon
+    /// (middle-aligned), measured live from layout every time.</summary>
+    private void PositionDockLabel()
+    {
+        if (DockLabel == null || _dockLabelAnchor == null
+            || DockLabel.Visibility != Visibility.Visible)
+            return;
+        double w = DockLabel.ActualWidth;
+        if (w <= 0)
+        {
+            DockLabel.Measure(new Size(double.PositiveInfinity,
+                                       double.PositiveInfinity));
+            // DesiredSize includes the UiScale LayoutTransform;
+            // convert back to design units for Canvas coordinates.
+            double scale = _uiScale > 0 ? _uiScale : 1;
+            w = DockLabel.DesiredSize.Width / scale;
+        }
+        double dockW = DockOverlay?.ActualWidth > 0
+            ? DockOverlay.ActualWidth
+            : ToolbarContent?.ActualWidth ?? 0;
+        System.Windows.Controls.Canvas.SetLeft(DockLabel,
+            DockLogic.LabelLeft(LiveCenterX(_dockLabelAnchor), w, dockW));
+        System.Windows.Controls.Canvas.SetTop(DockLabel, -42);
+    }
+
     private void HideDockLabel()
     {
         _dockLabelOwner = null;
+        _dockLabelAnchor = null;
         if (DockLabel == null) return;
         if (DockAnimated && DockLabel.Visibility == Visibility.Visible)
         {
@@ -576,7 +610,7 @@ public partial class MainWindow
                 tool is ToolKind.Pen or ToolKind.Stamp or ToolKind.Shapes
                     ? DockLabelFor(item)
                     : DockLogic.ToolLabel(tool),
-                LiveCenterX(item), transient: true);
+                item.Element, transient: true);
         }
     }
 

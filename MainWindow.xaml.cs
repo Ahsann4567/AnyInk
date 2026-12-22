@@ -245,6 +245,7 @@ public partial class MainWindow : Window
 
         BuildToolbar();
         WireZoomHoldButtons();
+        WireScreenPress();
         SelectTool(ToolKind.Pen);
         UpdateSegButtons();
         UpdateUndoButtons();

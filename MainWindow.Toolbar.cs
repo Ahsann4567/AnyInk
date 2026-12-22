@@ -51,6 +51,7 @@ public partial class MainWindow
     private double _stampSize = InkPalette.StampSizeDefault;
     private bool _selectionLasso = true; // Lasso is the priority
     private ToolKind _tool = ToolKind.Pen;
+    private bool _toolUiSynced; // first SelectTool always syncs
 
     private int SelectedSlot
     {
@@ -1501,6 +1502,13 @@ public partial class MainWindow
 
     private void SelectTool(ToolKind tool, bool keepPopover = false)
     {
+        // Fast path (perf trial): re-selecting the active tool
+        // with no popover intent changes nothing; skip the whole
+        // UI sync so repeated taps/keys never queue layout work
+        // ahead of the next stroke. First call always syncs.
+        if (_toolUiSynced &&
+            PerfPolicy.ToolSelectIsNoOp(tool == _tool, keepPopover))
+            return;
         _tool = tool;
         DisarmEyedropper();
         // Geometry instruments stay while choosing ink/shapes, and are
@@ -1548,6 +1556,7 @@ public partial class MainWindow
         // popover (and its tray sync above) is closed. Sig-guarded.
         UpdateToolbarSubtypeIcons();
         OnDockToolSelected(tool); // label pill + active dot
+        _toolUiSynced = true;
     }
 
     // ----- Colourful 3D toolbar + unmistakable selection (v0.7.7) -----

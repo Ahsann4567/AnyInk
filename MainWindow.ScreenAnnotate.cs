@@ -35,9 +35,45 @@ public partial class MainWindow
     private void ScreenAnnotate_Click(object sender, RoutedEventArgs e) =>
         EnterScreenAnnotateMode();
 
+    private bool _screenPressWired;
+
+    /// <summary>Enter on PRESS, not only Click: on the board a tap
+    /// that moves a hair never raises Click, so Screen felt dead
+    /// (fullscreen blank-page video: label showed, click did
+    /// nothing). Handled=true stops the later Click double-firing;
+    /// keyboard Click remains. The overlay ignores its Screen
+    /// button for 500 ms after showing, so the same press's
+    /// release/promoted click cannot instantly return.</summary>
+    internal void WireScreenPress()
+    {
+        if (_screenPressWired || ScreenToolbarBtn == null) return;
+        _screenPressWired = true;
+        ScreenToolbarBtn.PreviewMouseLeftButtonDown += (_, e) =>
+        { EnterScreenAnnotateMode(); e.Handled = true; };
+        ScreenToolbarBtn.PreviewTouchDown += (_, e) =>
+        { EnterScreenAnnotateMode(); e.Handled = true; };
+        ScreenToolbarBtn.PreviewStylusDown += (_, e) =>
+        { EnterScreenAnnotateMode(); e.Handled = true; };
+    }
+
     internal void EnterScreenAnnotateMode()
     {
-        if (_screenAnnotateMode) return;
+        if (_screenAnnotateMode)
+        {
+            // Self-heal a stuck flag: main visible again but neither
+            // overlay nor bubble showing means a previous enter
+            // died midway; without this every later Screen click
+            // silently did nothing forever.
+            bool overlayUp = _overlay is { IsVisible: true };
+            bool bubbleUp = _bubble is { IsVisible: true };
+            if (IsVisible && !overlayUp && !bubbleUp)
+            {
+                Services.ErrorLog.AppendInfo(
+                    "screen annotate flag stuck; resetting", "Screen");
+                _screenAnnotateMode = false;
+            }
+            else return;
+        }
         try
         {
             // Remember the exact place to return to. Fullscreen is
@@ -70,8 +106,13 @@ public partial class MainWindow
             // Straight to the overlay (Screen button in the same
             // place with the same icon) instead of only the bubble:
             // the teacher clicked Screen to write on the screen.
-            Hide();
+            // Show overlay BEFORE hiding main: if showing fails,
+            // the teacher is never stranded with no window, and a
+            // visible overlay is verified before main disappears.
             ShowOverlay();
+            if (_overlay is { IsVisible: true }) Hide();
+            else throw new InvalidOperationException(
+                "overlay window did not become visible");
         }
         catch (Exception ex)
         {

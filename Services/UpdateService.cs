@@ -125,6 +125,10 @@ public static class UpdateService
     public const string LatestReleasePageUrl =
         "https://github.com/Ahsann4567/AnyInk/releases/latest";
     public const string AssetName = "AnyInk.exe";
+    /// <summary>Portable asset name (user request 2026-12-22). This
+    /// build prefers it; releases keep AnyInk.exe too until every
+    /// installed updater understands the portable name.</summary>
+    public const string PortableAssetName = "AnyInk-Portable.exe";
     /// <summary>Pre-rename asset name. Installed AhsAnnotate builds
     /// match ONLY this exact name, so every AnyInk release must also
     /// upload a copy of the exe as AhsAnnotate.exe or old installs
@@ -238,16 +242,22 @@ public static class UpdateService
             if (root.TryGetProperty("assets", out var assets) &&
                 assets.ValueKind == JsonValueKind.Array)
             {
-                // Prefer AnyInk.exe; fall back to the legacy copy.
+                // Prefer the portable name, then AnyInk.exe, then the
+                // legacy copy.
                 var ordered = assets.EnumerateArray()
                     .OrderByDescending(a =>
+                        a.TryGetProperty("name", out var n) &&
+                        string.Equals(n.GetString(), PortableAssetName,
+                                      StringComparison.OrdinalIgnoreCase))
+                    .ThenByDescending(a =>
                         a.TryGetProperty("name", out var n) &&
                         string.Equals(n.GetString(), AssetName,
                                       StringComparison.OrdinalIgnoreCase));
                 foreach (var asset in ordered)
                 {
                     string? name = asset.TryGetProperty("name", out var n) ? n.GetString() : null;
-                    if (!string.Equals(name, AssetName, StringComparison.OrdinalIgnoreCase) &&
+                    if (!string.Equals(name, PortableAssetName, StringComparison.OrdinalIgnoreCase) &&
+                        !string.Equals(name, AssetName, StringComparison.OrdinalIgnoreCase) &&
                         !string.Equals(name, LegacyAssetName, StringComparison.OrdinalIgnoreCase)) continue;
                     string? url = asset.TryGetProperty("browser_download_url", out var u)
                         ? u.GetString() : null;

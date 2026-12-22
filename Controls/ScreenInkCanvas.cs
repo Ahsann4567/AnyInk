@@ -35,13 +35,14 @@ public sealed class ScreenInkCanvas : FrameworkElement
     // Supersampled ink bitmaps (v0.7.16), same policy as page ink:
     // exact geometry rasterised 2-3x, Fant downscale, Tier 0 vector.
     private long _inkBitmapPixels;
-    private DrawingVisual? _liveRaster;
-    private (Stroke? Stroke, int Points, double LastX, double LastY,
-             double Dpi) _liveRasterKey;
+    private readonly HashSet<Stroke> _pendingSupersample = new();
+    private System.Windows.Threading.DispatcherTimer? _supersampleTimer;
 
-    private DrawingVisual RecordStrokeVisual(Stroke stroke)
+    private DrawingVisual RecordStrokeVisual(Stroke stroke,
+                                             bool supersample = true)
     {
-        if (_inkBitmapPixels < InkSupersample.MaxCanvasPixels)
+        if (supersample &&
+            _inkBitmapPixels < InkSupersample.MaxCanvasPixels)
         {
             var raster = SupersampledInk.TryRender(
                 dc => DrawStroke(dc, stroke),
@@ -58,29 +59,65 @@ public sealed class ScreenInkCanvas : FrameworkElement
         return visual;
     }
 
-    /// <summary>Live overlay stroke, supersampled like committed
-    /// ink and cached by (stroke, point count, tip, DPI): laser and
-    /// duster repaints reuse the bitmap, only new ink re-rasterises.
-    /// Null on Tier 0 / degenerate bounds: caller draws vector.</summary>
-    private DrawingVisual? LiveRaster()
+    /// <summary>Deferred supersample polish (perf trial, same
+    /// policy as PageCanvas): commit is vector-instant, bitmap
+    /// upgrade runs on idle in small batches.</summary>
+    private void QueueSupersampleUpgrade(Stroke stroke)
     {
-        var current = Current;
-        if (current == null || current.Points.Count == 0)
+        _pendingSupersample.Add(stroke);
+        _supersampleTimer ??=
+            new System.Windows.Threading.DispatcherTimer();
+        _supersampleTimer.Stop();
+        _supersampleTimer.Interval = TimeSpan.FromMilliseconds(
+            PerfPolicy.SupersampleUpgradeDelayMs);
+        _supersampleTimer.Tick -= SupersampleUpgradeTick;
+        _supersampleTimer.Tick += SupersampleUpgradeTick;
+        _supersampleTimer.Start();
+    }
+
+    private void SupersampleUpgradeTick(object? sender, EventArgs e)
+    {
+        _supersampleTimer?.Stop();
+        if (!PerfPolicy.CanUpgradeSupersample(
+                dragActive: Current != null,
+                eraseActive: false,
+                pendingCount: _pendingSupersample.Count))
         {
-            _liveRaster = null;
-            _liveRasterKey = default;
-            return null;
+            if (_pendingSupersample.Count > 0)
+            {
+                _supersampleTimer!.Interval = TimeSpan.FromMilliseconds(
+                    PerfPolicy.SupersampleUpgradeDelayMs);
+                _supersampleTimer.Start();
+            }
+            return;
         }
-        var last = current.Points[^1];
-        double dpi = SupersampledInk.DpiScale(this);
-        var key = (current, current.Points.Count, last.X, last.Y, dpi);
-        if (_liveRaster != null && _liveRasterKey == key)
-            return _liveRaster;
-        var points = InkSmoothing.SmoothLive(current.Points);
-        _liveRaster = SupersampledInk.TryRender(
-            dc => DrawStroke(dc, current, points), dpi, out _);
-        _liveRasterKey = key;
-        return _liveRaster;
+        var batch = _pendingSupersample
+            .Take(PerfPolicy.SupersampleUpgradeBatch).ToList();
+        foreach (var st in batch) _pendingSupersample.Remove(st);
+        foreach (var st in batch)
+        {
+            if (!_strokeVisuals.TryGetValue(st, out var old)) continue;
+            if (_visualMembers.TryGetValue(old, out var m) &&
+                m.Count > 1) continue; // shared erase visual
+            int index = _committedVisual.Children.IndexOf(old);
+            if (index < 0) continue;
+            var visual = RecordStrokeVisual(st, supersample: true);
+            _committedVisual.Children.RemoveAt(index);
+            _committedVisual.Children.Insert(index, visual);
+            _strokeVisuals[st] = visual;
+            if (_visualMembers.ContainsKey(old))
+            {
+                _visualMembers[visual] = _visualMembers[old];
+                _visualMembers.Remove(old);
+            }
+        }
+        InvalidateVisual();
+        if (_pendingSupersample.Count > 0)
+        {
+            _supersampleTimer!.Interval = TimeSpan.FromMilliseconds(
+                PerfPolicy.SupersampleUpgradeBatchDelayMs);
+            _supersampleTimer.Start();
+        }
     }
 
     private void SyncCommittedKey()
@@ -656,11 +693,13 @@ public sealed class ScreenInkCanvas : FrameworkElement
         // that only smooths after lift.
         if (Current != null)
         {
-            if (LiveRaster() is { } live)
-                dc.DrawDrawing(live.Drawing);
-            else
-                DrawStroke(dc, Current,
-                    InkSmoothing.SmoothLive(Current.Points));
+            // Direct vector live ink (perf trial): the old path
+            // re-rasterised the WHOLE current stroke into a fresh
+            // bitmap on every point (O(n^2) bitmap work over a
+            // long overlay stroke). Same fill-only ribbon
+            // geometry, GPU anti-aliased, no per-frame bitmap.
+            DrawStroke(dc, Current,
+                InkSmoothing.SmoothLive(Current.Points));
         }
 
         // Laser: fading red glow dots, newest brightest.
@@ -691,7 +730,13 @@ public sealed class ScreenInkCanvas : FrameworkElement
         var key = (Strokes.Count, 0, hash, ActualWidth, ActualHeight);
         if (key == _committedKey) return;
         _committedKey = key;
-        _inkBitmapPixels = 0;
+        // Incremental (perf trial): reuse visuals of strokes
+        // already recorded instead of re-rasterising every
+        // committed stroke on each lift (the overlay hitch grew
+        // with stroke count). Children.Clear disconnects them;
+        // survivors are re-added below in order.
+        var reusable = new Dictionary<Stroke, DrawingVisual>(
+            _strokeVisuals);
         _committedVisual.Children.Clear();
         // Near-invisible full-canvas rect: committed bounds are
         // exactly the canvas, so the erase-preview mask aligns.
@@ -709,9 +754,19 @@ public sealed class ScreenInkCanvas : FrameworkElement
         _eraseDirtyVisualSet.Clear();
         foreach (var stroke in Strokes)
         {
-            var visual = RecordStrokeVisual(stroke);
+            if (reusable.TryGetValue(stroke, out var kept) &&
+                VisualTreeHelper.GetParent(kept) == null)
+            {
+                _strokeVisuals[stroke] = kept;
+                _committedVisual.Children.Add(kept);
+                continue;
+            }
+            // New ink: vector now, supersample polish on idle.
+            var visual = RecordStrokeVisual(stroke,
+                                            supersample: false);
             _strokeVisuals[stroke] = visual;
             _committedVisual.Children.Add(visual);
+            QueueSupersampleUpgrade(stroke);
         }
     }
 

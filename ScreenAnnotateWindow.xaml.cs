@@ -72,8 +72,11 @@ public partial class ScreenAnnotateWindow : Window
         OverlayToolbar.VerticalAlignment = VerticalAlignment.Top;
         if (screenButtonCentre is not { } centre)
         {
+            // Floating, not flush-fixed: lifted off the bottom edge
+            // with fully rounded corners; drag anywhere on the bar.
             OverlayToolbar.HorizontalAlignment = HorizontalAlignment.Center;
             OverlayToolbar.VerticalAlignment = VerticalAlignment.Bottom;
+            OverlayToolbar.Margin = new Thickness(0, 0, 0, 18 * uiScale);
             return;
         }
         // Measure in DESIGN units (no LayoutTransform), then scale
@@ -102,7 +105,8 @@ public partial class ScreenAnnotateWindow : Window
             centre.X, centre.Y, btnCx, btnCy,
             designSize.Width * uiScale, designSize.Height * uiScale,
             stageW, stageH);
-        OverlayToolbar.Margin = new Thickness(x, y, 0, 0);
+        // Pop up floating: lift off the flush bottom position.
+        OverlayToolbar.Margin = new Thickness(x, Math.Max(8, y - 18 * uiScale), 0, 0);
     }
 
     protected override void OnClosing(System.ComponentModel.CancelEventArgs e)
@@ -452,6 +456,8 @@ public partial class ScreenAnnotateWindow : Window
     private Point _toolbarDragStart;
     private Point _toolbarStartPos;
     private Point _gripTouchStart;
+    private bool _dragFromGrip;
+    private string? _dragKind;
 
     public ScreenAnnotateWindow()
     {
@@ -557,87 +563,81 @@ public partial class ScreenAnnotateWindow : Window
         Ink.LostTouchCapture += (_, e) =>
         { if (_contacts.Contains(e.TouchDevice.Id)) OnTouchUp(Ink, e); };
         Ink.StylusLeave += (_, _) => { _stylusDown = false; };
+        IsVisibleChanged += (_, _) =>
+        { if (IsVisible) _shownAt = DateTime.UtcNow; };
         InitOverlayGuard(); // before touch-reset: logs contacts
         Deactivated += (_, _) => ResetTouchInput();
 
-        OverlayGrip.MouseLeftButtonDown += (_, e) =>
+        // Drag the WHOLE toolbar (not only the six dots): on the
+        // board the teacher grabs the bar itself; grip-only drag
+        // read as "fixed, does not float". Buttons keep their
+        // clicks; a tap on the dots still collapses to the bubble.
+        // Mouse / touch / finger-as-stylus all take the same path,
+        // with a kind guard so promoted mouse events cannot restart
+        // (and freeze) a touch/stylus drag mid-move.
+        OverlayToolbar.PreviewMouseLeftButtonDown += (_, e) =>
         {
-            _toolbarDragging = true;
-            _toolbarDragStart = e.GetPosition(this);
-            var pos = OverlayToolbar.TransformToAncestor(this).Transform(new Point(0, 0));
-            _toolbarStartPos = pos;
-            OverlayToolbar.HorizontalAlignment = HorizontalAlignment.Left;
-            OverlayToolbar.VerticalAlignment = VerticalAlignment.Top;
-            OverlayToolbar.Margin = new Thickness(pos.X, pos.Y, 0, 0);
-            OverlayGrip.CaptureMouse();
+            if (IsInButton(e.OriginalSource)) return;
+            if (!BeginGripDrag(e.GetPosition(this),
+                    IsInGrip(e.OriginalSource), "mouse")) return;
+            OverlayToolbar.CaptureMouse();
             e.Handled = true;
         };
-        OverlayGrip.MouseMove += (_, e) =>
+        OverlayToolbar.PreviewMouseMove += (_, e) =>
         {
-            if (!_toolbarDragging) return;
-            GripDragTo(e.GetPosition(this));
+            if (_toolbarDragging && _dragKind == "mouse")
+                GripDragTo(e.GetPosition(this));
         };
-        OverlayGrip.MouseLeftButtonUp += (_, e) =>
+        OverlayToolbar.PreviewMouseLeftButtonUp += (_, e) =>
         {
-            bool wasDragging = _toolbarDragging;
-            _toolbarDragging = false;
-            OverlayGrip.ReleaseMouseCapture();
+            if (!_toolbarDragging || _dragKind != "mouse") return;
+            EndGripDrag(e.GetPosition(this));
+            OverlayToolbar.ReleaseMouseCapture();
             e.Handled = true;
-            // Tap (no drag) on the six dots collapses the toolbar
-            // into the round corner bubble, like the main window;
-            // tapping that bubble reopens the overlay in place.
-            var pos = e.GetPosition(this);
-            if (wasDragging && ChromeLogic.IsTap(
-                    pos.X - _toolbarDragStart.X, pos.Y - _toolbarDragStart.Y))
-                MinimizeToBubbleRequested?.Invoke();
         };
-        // Touch/stylus grip: drag floats the overlay toolbar (mouse
-        // already could); a tap still collapses to the bubble.
-        OverlayGrip.TouchDown += (_, e) =>
+        OverlayToolbar.PreviewTouchDown += (_, e) =>
         {
+            if (IsInButton(e.OriginalSource)) return;
             _gripTouchStart = e.GetTouchPoint(this).Position;
-            BeginGripDrag(_gripTouchStart);
-            OverlayGrip.CaptureTouch(e.TouchDevice);
+            if (!BeginGripDrag(_gripTouchStart,
+                    IsInGrip(e.OriginalSource), "touch")) return;
+            OverlayToolbar.CaptureTouch(e.TouchDevice);
             e.Handled = true;
         };
-        OverlayGrip.TouchMove += (_, e) =>
+        OverlayToolbar.PreviewTouchMove += (_, e) =>
         {
-            if (_toolbarDragging) GripDragTo(e.GetTouchPoint(this).Position);
+            if (_toolbarDragging && _dragKind == "touch")
+                GripDragTo(e.GetTouchPoint(this).Position);
+            if (_dragKind == "touch") e.Handled = true;
+        };
+        OverlayToolbar.PreviewTouchUp += (_, e) =>
+        {
+            if (!_toolbarDragging || _dragKind != "touch") return;
+            EndGripDrag(e.GetTouchPoint(this).Position);
+            OverlayToolbar.ReleaseTouchCapture(e.TouchDevice);
             e.Handled = true;
         };
-        OverlayGrip.TouchUp += (_, e) =>
+        OverlayToolbar.PreviewStylusDown += (_, e) =>
         {
-            var pos = e.GetTouchPoint(this).Position;
-            bool wasDragging = _toolbarDragging;
-            _toolbarDragging = false;
-            OverlayGrip.ReleaseTouchCapture(e.TouchDevice);
-            e.Handled = true;
-            if (wasDragging && ChromeLogic.IsTap(pos.X - _gripTouchStart.X,
-                                  pos.Y - _gripTouchStart.Y))
-                MinimizeToBubbleRequested?.Invoke();
-        };
-        OverlayGrip.StylusDown += (_, e) =>
-        {
+            if (IsInButton(e.OriginalSource)) return;
             _gripTouchStart = e.GetPosition(this);
-            BeginGripDrag(_gripTouchStart);
-            OverlayGrip.CaptureStylus();
+            if (!BeginGripDrag(_gripTouchStart,
+                    IsInGrip(e.OriginalSource), "stylus")) return;
+            OverlayToolbar.CaptureStylus();
             e.Handled = true;
         };
-        OverlayGrip.StylusMove += (_, e) =>
+        OverlayToolbar.PreviewStylusMove += (_, e) =>
         {
-            if (_toolbarDragging) GripDragTo(e.GetPosition(this));
-            e.Handled = true;
+            if (_toolbarDragging && _dragKind == "stylus")
+                GripDragTo(e.GetPosition(this));
+            if (_dragKind == "stylus") e.Handled = true;
         };
-        OverlayGrip.StylusUp += (_, e) =>
+        OverlayToolbar.PreviewStylusUp += (_, e) =>
         {
-            var pos = e.GetPosition(this);
-            bool wasDragging = _toolbarDragging;
-            _toolbarDragging = false;
-            OverlayGrip.ReleaseStylusCapture();
+            if (!_toolbarDragging || _dragKind != "stylus") return;
+            EndGripDrag(e.GetPosition(this));
+            OverlayToolbar.ReleaseStylusCapture();
             e.Handled = true;
-            if (wasDragging && ChromeLogic.IsTap(pos.X - _gripTouchStart.X,
-                                  pos.Y - _gripTouchStart.Y))
-                MinimizeToBubbleRequested?.Invoke();
         };
 
         _laserTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(50) };
@@ -658,15 +658,56 @@ public partial class ScreenAnnotateWindow : Window
         };
     }
 
-    private void BeginGripDrag(Point start)
+    private bool IsInButton(object? source) => IsIn(source, typeof(Button));
+    private bool IsInGrip(object? source)
     {
+        var el = source as DependencyObject;
+        while (el != null && el != OverlayToolbar)
+        {
+            if (el == OverlayGrip) return true;
+            el = VisualTreeHelper.GetParent(el);
+        }
+        return false;
+    }
+    private bool IsIn(object? source, Type type)
+    {
+        var el = source as DependencyObject;
+        while (el != null && el != OverlayToolbar)
+        {
+            if (type.IsInstanceOfType(el)) return true;
+            el = VisualTreeHelper.GetParent(el);
+        }
+        return false;
+    }
+
+    private bool BeginGripDrag(Point start, bool fromGrip, string kind)
+    {
+        if (_toolbarDragging) return false; // promoted duplicate
         _toolbarDragging = true;
+        _dragFromGrip = fromGrip;
+        _dragKind = kind;
         _toolbarDragStart = start;
+        _gripTouchStart = start;
         var pos = OverlayToolbar.TransformToAncestor(this).Transform(new Point(0, 0));
         _toolbarStartPos = pos;
         OverlayToolbar.HorizontalAlignment = HorizontalAlignment.Left;
         OverlayToolbar.VerticalAlignment = VerticalAlignment.Top;
         OverlayToolbar.Margin = new Thickness(pos.X, pos.Y, 0, 0);
+        return true;
+    }
+
+    private void EndGripDrag(Point pos)
+    {
+        bool wasDragging = _toolbarDragging;
+        bool fromGrip = _dragFromGrip;
+        _toolbarDragging = false;
+        _dragKind = null;
+        _dragFromGrip = false;
+        // Tap on the dots collapses to the round bubble; a tap
+        // elsewhere on the bar does nothing (it is a drag handle).
+        if (wasDragging && fromGrip && ChromeLogic.IsTap(
+                pos.X - _gripTouchStart.X, pos.Y - _gripTouchStart.Y))
+            MinimizeToBubbleRequested?.Invoke();
     }
     private void GripDragTo(Point pos)
     {
@@ -813,8 +854,18 @@ public partial class ScreenAnnotateWindow : Window
     private void OvHighlighter_Click(object sender, RoutedEventArgs e) => SelectTool(OvTool.Highlighter);
     private void OvEraser_Click(object sender, RoutedEventArgs e) => SelectTool(OvTool.Eraser);
     private void OvLaser_Click(object sender, RoutedEventArgs e) => SelectTool(OvTool.Laser);
-    private void OvScreen_Click(object sender, RoutedEventArgs e) =>
+    private DateTime _shownAt = DateTime.MinValue;
+
+    private void OvScreen_Click(object sender, RoutedEventArgs e)
+    {
+        // Ignore the entering press's release/promoted click: the
+        // overlay Screen button sits exactly under the finger that
+        // just pressed main Screen, so an immediate click here is
+        // that same press, not a deliberate return.
+        if ((DateTime.UtcNow - _shownAt).TotalMilliseconds < 500)
+            return;
         CloseToAppRequested?.Invoke(); // Screen toggle off: return as-was
+    }
     private void OvBubble_Click(object sender, RoutedEventArgs e) => MinimizeToBubbleRequested?.Invoke();
     private void OvClose_Click(object sender, RoutedEventArgs e) => CloseToAppRequested?.Invoke();
 

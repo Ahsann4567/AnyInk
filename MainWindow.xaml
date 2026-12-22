@@ -1693,7 +1693,8 @@
                             Padding="12,5" Opacity="0" Visibility="Collapsed"
                             Background="#E6111826" BorderBrush="#59FFFFFF"
                             BorderThickness="1">
-                        <TextBlock x:Name="DockLabelText" Text="Pen"
+                        <TextBlock x:Name="DockLabelText" Text="Pen" TextAlignment="Center"
+                                   HorizontalAlignment="Center"
                                    Foreground="White" FontSize="12.5"
                                    FontWeight="SemiBold"/>
                     </Border>

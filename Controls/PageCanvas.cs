@@ -1383,9 +1383,11 @@ public sealed partial class PageCanvas : FrameworkElement
                     _eraseAlive.Add(st);
                     IndexEraseStroke(st);
                     if (_inkVisuals.ContainsKey(st)) continue;
-                    var visual = RecordStrokeVisual(st);
+                    var visual = RecordStrokeVisual(
+                        st, supersample: false);
                     _inkVisuals[st] = visual;
                     _inkVisual.Children.Add(visual);
+                    QueueSupersampleUpgrade(st);
                 }
                 InvalidateVisual();
                 return;
@@ -1428,9 +1430,12 @@ public sealed partial class PageCanvas : FrameworkElement
             for (int i = old.Count; i < strokes.Count; i++)
             {
                 if (_inkVisuals.ContainsKey(strokes[i])) continue;
-                var visual = RecordStrokeVisual(strokes[i]);
+                // Vector now (no lift hitch), supersample on idle.
+                var visual = RecordStrokeVisual(
+                    strokes[i], supersample: false);
                 _inkVisuals[strokes[i]] = visual;
                 _inkVisual.Children.Add(visual);
+                QueueSupersampleUpgrade(strokes[i]);
             }
             Strokes = strokes;
             return true;
@@ -1461,6 +1466,69 @@ public sealed partial class PageCanvas : FrameworkElement
     }
 
     public void RefreshInk() { MarkInkDirty(); InvalidateVisual(); }
+
+    // ----- Deferred supersample polish (perf trial) -----
+    // Stroke lift used to rasterise a 3x bitmap synchronously:
+    // the hitch landed exactly when the hand lifts, delaying the
+    // next stroke and the next tool tap. Now commit records plain
+    // vector instantly (same geometry, GPU AA) and the bitmap
+    // upgrade runs on idle in small batches (PerfPolicy). Polish
+    // never competes with the hand.
+    private readonly HashSet<Stroke> _pendingSupersample = new();
+    private DispatcherTimer? _supersampleTimer;
+
+    private void QueueSupersampleUpgrade(Stroke stroke)
+    {
+        if (InkSupersample.FactorForTier(GraphicsInfo.Tier) <= 1)
+            return; // Tier 0: vector is the final quality
+        _pendingSupersample.Add(stroke);
+        _supersampleTimer ??= new DispatcherTimer();
+        _supersampleTimer.Stop();
+        _supersampleTimer.Interval = TimeSpan.FromMilliseconds(
+            PerfPolicy.SupersampleUpgradeDelayMs);
+        _supersampleTimer.Tick -= SupersampleUpgradeTick;
+        _supersampleTimer.Tick += SupersampleUpgradeTick;
+        _supersampleTimer.Start();
+    }
+
+    private void SupersampleUpgradeTick(object? sender, EventArgs e)
+    {
+        _supersampleTimer?.Stop();
+        if (!PerfPolicy.CanUpgradeSupersample(
+                dragActive: _drag != DragMode.None,
+                eraseActive: _eraseSnapshot != null,
+                pendingCount: _pendingSupersample.Count))
+        {
+            if (_pendingSupersample.Count > 0)
+            {
+                _supersampleTimer!.Interval = TimeSpan.FromMilliseconds(
+                    PerfPolicy.SupersampleUpgradeDelayMs);
+                _supersampleTimer.Start();
+            }
+            return;
+        }
+        var batch = _pendingSupersample
+            .Take(PerfPolicy.SupersampleUpgradeBatch).ToList();
+        foreach (var st in batch) _pendingSupersample.Remove(st);
+        // Only strokes still on the page with a sole visual:
+        // shared erase visuals keep vector until a full rebuild
+        // (replacing one would drop its siblings).
+        var ready = batch.Where(st =>
+            _inkVisuals.TryGetValue(st, out var v) &&
+            (!_visualMembers.TryGetValue(v, out var m) ||
+             m.Count <= 1)).ToList();
+        if (ready.Count > 0)
+        {
+            RefreshStrokeVisuals(ready, supersample: true);
+            InvalidateVisual();
+        }
+        if (_pendingSupersample.Count > 0)
+        {
+            _supersampleTimer!.Interval = TimeSpan.FromMilliseconds(
+                PerfPolicy.SupersampleUpgradeBatchDelayMs);
+            _supersampleTimer.Start();
+        }
+    }
 
     // ----- View transform (user-controlled only) -----
 
@@ -1811,6 +1879,8 @@ public sealed partial class PageCanvas : FrameworkElement
 
     private void RebuildInkVisuals()
     {
+        _pendingSupersample.Clear();
+        _supersampleTimer?.Stop();
         _inkBitmapPixels = 0;
         _visualPixels.Clear();
         // Always stamp the scale, even if zero bitmaps survived
@@ -2293,24 +2363,26 @@ public sealed partial class PageCanvas : FrameworkElement
             endCap: (end.X, end.Y, endHalf)));
     }
 
-    /// <summary>Shows the live tip supersampled like committed ink
-    /// (v0.7.16): the tip is what the eye follows while writing, so
-    /// it gets the same sharp smooth edge, never a stair-stepped
-    /// preview that only smooths on lift. Tier 0 stays vector.</summary>
+    /// <summary>Live tip + emitted slices: DIRECT VECTOR ink
+    /// (perf trial, Note 3 RawTouchEngine idea in own code).
+    /// v0.7.16 supersampled every live frame into a fresh
+    /// RenderTargetBitmap: a synchronous raster + GPU upload on
+    /// the UI thread per frame, felt as touch lag on the board
+    /// iGPU. The ribbon geometry is identical fill-only smooth
+    /// curve either way; WPF GPU anti-aliases it with zero
+    /// per-frame allocation. Committed ink still receives the
+    /// full supersampled polish, deferred to idle (below), so
+    /// resting ink quality is unchanged.</summary>
     private void ShowTipVisual(Action<DrawingContext> draw)
     {
-        var visual = SupersampledInk.TryRender(draw, InkDisplayScale, out _)
-                     ?? VectorVisual(draw);
+        var visual = VectorVisual(draw);
         visual.Transform = ViewTransform();
         _predictedVisual.Children.Add(visual);
     }
 
     private void AddLiveVisual(Action<DrawingContext> draw)
     {
-        // Each emitted slice supersampled (v0.7.16): small bounds,
-        // so the bitmap is tiny and writing stays O(1) per sample.
-        var visual = SupersampledInk.TryRender(draw, InkDisplayScale, out _)
-                     ?? VectorVisual(draw);
+        var visual = VectorVisual(draw);
         visual.Transform = ViewTransform();
         _liveInkVisual.Children.Add(visual);
     }
@@ -5714,6 +5786,11 @@ public sealed partial class PageCanvas : FrameworkElement
         foreach (var st in final)
             if (!snapshotSet.Contains(st)) replacements.Add(st);
         Strokes = final;
+        foreach (var piece in replacements)
+            if (_inkVisuals.TryGetValue(piece, out var pv) &&
+                (!_visualMembers.TryGetValue(pv, out var pm) ||
+                 pm.Count <= 1))
+                QueueSupersampleUpgrade(piece);
         _eraseSnapshot = null;
         _eraseAlive.Clear(); _erasePieces.Clear();
         _eraseBounds.Clear(); _eraseGrid.Clear(); _eraseSeen.Clear();

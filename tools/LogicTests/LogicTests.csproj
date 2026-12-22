@@ -34,6 +34,7 @@
     <Compile Include="..\..\Models\DockLogic.cs" Link="DockLogic.cs" />
     <Compile Include="..\..\Models\PinchZoomLogic.cs" Link="PinchZoomLogic.cs" />
     <Compile Include="..\..\Models\InkSupersample.cs" Link="InkSupersample.cs" />
+    <Compile Include="..\..\Models\PerfPolicy.cs" Link="PerfPolicy.cs" />
     <Compile Include="..\..\Models\PointerOwnership.cs" Link="PointerOwnership.cs" />
     <Compile Include="..\..\Models\InkPointerTracker.cs" Link="InkPointerTracker.cs" />
     <Compile Include="..\..\Models\TouchGestureLogic.cs" Link="TouchGestureLogic.cs" />
