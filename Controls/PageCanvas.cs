@@ -1786,6 +1786,18 @@ public sealed partial class PageCanvas : FrameworkElement
             _inkVisuals.Clear();
             _visualPixels.Clear();
             _inkBitmapPixels = 0;
+            // Drop every visual/stroke reference the closed document
+            // left in the erase/supersample bookkeeping: these maps
+            // otherwise keep the old page's visuals and strokes alive
+            // until the next rebuild.
+            _inkVisual.OpacityMask = null;
+            _eraseMaskedVisuals.Clear();
+            _eraseDirtyVisuals.Clear();
+            _eraseDirtyVisualSet.Clear();
+            _visualMembers.Clear();
+            _pendingSupersample.Clear();
+            _supersampleTimer?.Stop();
+            _eraseMaskShown = false;
             return;
         }
         DrawPageLayer();
@@ -1813,7 +1825,8 @@ public sealed partial class PageCanvas : FrameworkElement
         {
             var raster = SupersampledInk.TryRender(
                 dc => ExportService.DrawStrokeWpf(dc, stroke, 1.0),
-                InkDisplayScale, out long pixels);
+                InkDisplayScale, out long pixels,
+                budgetPixels: InkSupersample.MaxCanvasPixels - _inkBitmapPixels);
             if (raster != null && _inkBitmapPixels + pixels <= InkSupersample.MaxCanvasPixels)
             {
                 _inkBitmapPixels += pixels;
@@ -5234,6 +5247,11 @@ public sealed partial class PageCanvas : FrameworkElement
         if (_eraseDirtyVisuals.Count == 0) return;
         foreach (var visual in _eraseDirtyVisuals)
         {
+            // Re-recording replaces a supersampled bitmap visual with
+            // fresh content: release its pixel budget so a long erase
+            // session does not permanently shrink the canvas budget.
+            if (_visualPixels.Remove(visual, out long oldPixels))
+                _inkBitmapPixels -= oldPixels;
             using var dc = visual.RenderOpen();
             if (_visualMembers.TryGetValue(visual, out var members))
                 foreach (var member in members)

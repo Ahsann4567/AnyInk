@@ -210,24 +210,33 @@ public sealed class Stroke
     /// <summary>Deep copy, optionally offset in page points (duplicate /
     /// paste beside the original). Page identity is copied; the caller
     /// reassigns it when pasting onto another page.</summary>
-    public Stroke Clone(double dx = 0, double dy = 0) => new()
+    public Stroke Clone(double dx = 0, double dy = 0)
     {
-        Page = Page,
-        PageId = PageId,
-        Kind = Kind,
-        Color = Color,
-        Width = Width,
-        Opacity = Opacity,
-        IsHighlighter = IsHighlighter,
-        PressureSensitive = PressureSensitive,
-        Pen = Pen,
-        Stamp = Stamp,
-        TableRows = TableRows,
-        TableCols = TableCols,
-        TableRowPositions = new List<double>(TableRowPositions),
-        TableColPositions = new List<double>(TableColPositions),
-        Points = Points.Select(pt => new InkPoint(pt.X + dx, pt.Y + dy, pt.P)).ToList()
-    };
+        var points = new List<InkPoint>(Points.Count);
+        for (int i = 0; i < Points.Count; i++)
+        {
+            var pt = Points[i];
+            points.Add(new InkPoint(pt.X + dx, pt.Y + dy, pt.P));
+        }
+        return new Stroke
+        {
+            Page = Page,
+            PageId = PageId,
+            Kind = Kind,
+            Color = Color,
+            Width = Width,
+            Opacity = Opacity,
+            IsHighlighter = IsHighlighter,
+            PressureSensitive = PressureSensitive,
+            Pen = Pen,
+            Stamp = Stamp,
+            TableRows = TableRows,
+            TableCols = TableCols,
+            TableRowPositions = new List<double>(TableRowPositions),
+            TableColPositions = new List<double>(TableColPositions),
+            Points = points
+        };
+    }
 
     /// <summary>Copy of every field EXCEPT the points (empty
     /// list). The eraser cutter builds surviving pieces this way:

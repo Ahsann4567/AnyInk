@@ -571,19 +571,21 @@ public partial class MainWindow
                     Strokes = strokes,
                     PageImages = images,
                 });
+                // Later edits must autosave against the new project
+                // too, so reopening it restores post-save ink (not just
+                // the ink embedded at save time). Write it here on the
+                // worker with the already-cloned snapshot: the old code
+                // re-cloned and re-wrote everything synchronously on the
+                // UI thread right after this task returned.
+                try
+                {
+                    AnnotationStore.Save(path, strokes,
+                        pages, doc.PageCount);
+                }
+                catch (Exception ex) { ErrorLog.Append(ex, "SaveProjectAutosave"); }
                 return missing;
             });
             tab.ProjectPath = path;
-            // Later edits must autosave against the new project too,
-            // so reopening it restores post-save ink (not just the
-            // ink embedded at save time).
-            try
-            {
-                AnnotationStore.Save(path,
-                    strokes.Select(s => s.Clone()).ToList(),
-                    pages.Select(p => p.Clone()).ToList(), doc.PageCount);
-            }
-            catch (Exception ex) { ErrorLog.Append(ex, "SaveProjectAutosave"); }
             if (string.IsNullOrWhiteSpace(tab.SourceName))
                 tab.SourceName = doc.DisplayName;
             RefreshTabBar();

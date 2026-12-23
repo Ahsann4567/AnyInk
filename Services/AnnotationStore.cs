@@ -278,7 +278,22 @@ public static class AnnotationStore
             if (s == null) continue;
             s.Color = string.IsNullOrWhiteSpace(s.Color) ? "#FFDC2626" : s.Color;
             s.PageId ??= "";
-            s.Points = (s.Points ?? new List<InkPoint>()).Where(p => p != null).ToList();
+            var pts = s.Points;
+            if (pts == null)
+            {
+                s.Points = new List<InkPoint>();
+            }
+            else
+            {
+                // Hot path: autosave/project saves hand Sanitize already
+                // clean clones, so only rebuild the list when a null
+                // point (hand-edited/partial JSON) really needs dropping
+                // instead of copying every point again on each save.
+                bool hasNull = false;
+                for (int i = 0; i < pts.Count; i++)
+                    if (pts[i] == null) { hasNull = true; break; }
+                if (hasNull) s.Points = pts.Where(p => p != null).ToList();
+            }
             clean.Add(s);
         }
         return clean;

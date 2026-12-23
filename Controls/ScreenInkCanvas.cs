@@ -46,7 +46,8 @@ public sealed class ScreenInkCanvas : FrameworkElement
         {
             var raster = SupersampledInk.TryRender(
                 dc => DrawStroke(dc, stroke),
-                SupersampledInk.DpiScale(this), out long pixels);
+                SupersampledInk.DpiScale(this), out long pixels,
+                budgetPixels: InkSupersample.MaxCanvasPixels - _inkBitmapPixels);
             if (raster != null)
             {
                 _inkBitmapPixels += pixels;

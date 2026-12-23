@@ -202,7 +202,7 @@ public static class ProjectFile
         string full = Path.GetFullPath(path);
         string dir = Path.GetDirectoryName(full) ?? ".";
         Directory.CreateDirectory(dir);
-        string tmp = full + ".tmp";
+        string tmp = full + "." + Guid.NewGuid().ToString("N") + ".tmp";
         try
         {
             using (var stream = File.Create(tmp))
