@@ -22,12 +22,15 @@ jobs:
       - name: Generate icon assets
         shell: pwsh
         run: |
-          python -m pip install --quiet pillow==12.3.0
+          python -m pip install --quiet "pillow==12.3.0"
           python tools/make_logo.py
           python tools/make_file_icons.py
 
       - name: Restore
         run: dotnet restore AnyInk.csproj
+
+      - name: Logic tests
+        run: dotnet run --project tools/LogicTests -c Release
 
       - name: Build (Release)
         run: dotnet build AnyInk.csproj -c Release --no-restore

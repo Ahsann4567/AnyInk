@@ -23,7 +23,7 @@ jobs:
       - name: Generate icon assets
         shell: pwsh
         run: |
-          python -m pip install --quiet pillow==12.3.0
+          python -m pip install --quiet "pillow==12.3.0"
           python tools/make_logo.py
           python tools/make_file_icons.py
 
@@ -36,7 +36,7 @@ jobs:
           -p:EnableCompressionInSingleFile=true
           -o publish
 
-      - name: Publish 32-bit win-x86
+      - name: Publish 32-bit (win-x86) single-file exe
         run: >
           dotnet publish AnyInk.csproj -c Release -r win-x86
           --self-contained true
@@ -58,18 +58,11 @@ jobs:
         shell: pwsh
         run: |
           $version = $env:GITHUB_REF_NAME.TrimStart('v')
-          # Pin Inno Setup 6.4.3 (no Chocolatey 6.4.3 package exists)
-          $innoDir = "$env:RUNNER_TEMP\InnoSetup-6.4.3"
-          $iscc = "$innoDir\ISCC.exe"
-          if (-not (Test-Path $iscc)) {
-            $installer = "$env:RUNNER_TEMP\innosetup-6.4.3.exe"
-            Invoke-WebRequest -Uri "https://github.com/jrsoftware/issrc/releases/download/is-6_4_3/innosetup-6.4.3.exe" -OutFile $installer
-            Start-Process $installer -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART","/SP-","/DIR=$innoDir" -Wait
-          }
-          if (-not (Test-Path $iscc)) { throw "Inno Setup 6.4.3 install failed" }
-          & $iscc "/DAppVersion=$version" "/DSourceExe=..\publish\AnyInk.exe" installer\AnyInk.iss
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          & $iscc "/DAppVersion=$version" "/DArch=x86" "/DSourceExe=..\publish-x86\AnyInk.exe" installer\AnyInk.iss
+          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup --version=6.4.3 -y --no-progress }
+          # One combined installer: detects 32/64-bit and installs
+          # the matching build (replaces separate Setup/Setup-x86).
+          & $iscc "/DAppVersion=$version" "/DCombined=1" "/DSourceExeX64=..\publish\AnyInk.exe" "/DSourceExeX86=..\publish-x86\AnyInk.exe" installer\AnyInk.iss
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Create or update GitHub Release with assets
@@ -78,8 +71,8 @@ jobs:
         shell: pwsh
         run: |
           $assets = @('publish/AnyInk-Portable.exe', 'publish/AnyInk.exe', 'publish/AhsAnnotate.exe',
-                      'publish/AnyInk-Portable-x86.exe', 'installer/Output/AnyInk-Setup.exe',
-            'installer/Output/AnyInk-Setup-x86.exe')
+                      'publish/AnyInk-Portable-x86.exe',
+                      'installer/Output/AnyInk-Setup.exe')
           gh release view $env:GITHUB_REF_NAME *> $null
           if ($LASTEXITCODE -eq 0) {
             gh release upload $env:GITHUB_REF_NAME $assets --clobber
@@ -88,4 +81,3 @@ jobs:
               --title "AnyInk $env:GITHUB_REF_NAME" `
               --generate-notes
           }
-          
