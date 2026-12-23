@@ -15,6 +15,7 @@
     <Compile Include="..\..\Services\ProjectFile.cs" Link="Core\ProjectFile.cs" />
     <Compile Include="..\..\Services\AnnotationStore.cs" Link="Core\AnnotationStore.cs" />
     <Compile Include="..\..\Services\ErrorLog.cs" Link="Core\ErrorLog.cs" />
+    <Compile Include="..\..\Services\DiagnosticsLog.cs" Link="Core\DiagnosticsLog.cs" />
     <Compile Include="..\..\Services\UpdateService.cs" Link="Core\UpdateService.cs" />
   </ItemGroup>
   <ItemGroup>
