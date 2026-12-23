@@ -1648,11 +1648,82 @@ Check(new InkSettings { StampSize = 999 }.Normalized().StampSize ==
     double lifted = EraseBudgetPolicy.BudgetMs(60, true, 16.7);
     double slowBoard = EraseBudgetPolicy.BudgetMs(60, true, 33);
     double fastBoard = EraseBudgetPolicy.BudgetMs(60, true, 8.3);
-    Check(calm >= 4 && calm <= 5 && backlog > calm &&
-          lifted >= backlog && lifted <= 10,
-          "budget grows with backlog and after lift");
-    Check(slowBoard <= 10 && fastBoard < lifted && fastBoard >= 2.5,
+    Check(calm >= 3 && calm <= 4 && backlog > calm &&
+          lifted >= backlog && lifted <= 5,
+          "budget grows with backlog and after lift, ceiling 5ms");
+    Check(slowBoard <= 5 && fastBoard < lifted && fastBoard >= 2.5,
           "budget capped by measured frame interval");
+    Check(ViewGeometry.CacheWindow(5, 53, 2).Count == 5
+          && ViewGeometry.CacheWindow(0, 53, 2).Count == 3
+          && ViewGeometry.CacheWindow(5, 53).Count == 3,
+          "pptx: landscape cache window keeps two neighbours");
+    Check(PalmLogic.EraseRadius(400, 40) == PalmLogic.MaxEraseRadiusDip
+          && PalmLogic.MaxEraseRadiusDip <= 96
+          && PalmLogic.TwoFingerEraseRadiusDip <= 52,
+          "palm: far fingers cannot make a huge centroid eraser");
+
+    // Background erase engine: sequential chunk cuts, pieces
+    // feed later chunks, whole-stroke mode, adopt, clear-all,
+    // final expansion + undo bookkeeping — same semantics as
+    // the old UI-thread session, off the UI frame.
+    {
+        Stroke Line(double y, int n = 201) => new()
+        {
+            Kind = ShapeKind.Freehand, Width = 4,
+            Points = Enumerable.Range(0, n)
+                .Select(i => new InkPoint(i * 2.0, y)).ToList()
+        };
+        var l1 = Line(100); var l2 = Line(300);
+        var engine = new EraseSessionEngine(new[] { l1, l2 });
+        var chunk = new EraseWorkQueue.Chunk(
+            200, 60, 200, 140, Radius: 15, Partial: true);
+        var reps = engine.CutChunk(chunk);
+        Check(reps.Count == 1 && reps[0].Old == l1
+              && reps[0].Pieces.Count == 2
+              && engine.IsAlive(l2),
+              "erase engine: partial chunk cuts one stroke to pieces");
+        // Second chunk cuts a surviving piece (sequential).
+        var reps2 = engine.CutChunk(new EraseWorkQueue.Chunk(
+            80, 60, 80, 140, Radius: 15, Partial: true));
+        Check(reps2.Count == 1 && reps2[0].Pieces.Count == 2,
+              "erase engine: later chunk cuts surviving piece");
+        var (final, originals, replacements) = engine.ExpandFinal();
+        Check(final.Count == 4 && originals.Count == 1
+              && originals[0] == l1 && replacements.Count == 3
+              && final.Contains(l2),
+              "erase engine: final expansion + undo bookkeeping");
+        // Whole-stroke mode removes the touched stroke only.
+        var engine2 = new EraseSessionEngine(new[] { Line(100), Line(300) });
+        var whole = engine2.CutChunk(new EraseWorkQueue.Chunk(
+            200, 290, 200, 310, Radius: 12, Partial: false));
+        Check(whole.Count == 1 && whole[0].Pieces.Count == 0
+              && engine2.AliveCount == 1,
+              "erase engine: whole-stroke chunk removes touched only");
+        // Adopted ink is not cut by earlier chunks, is by later.
+        var engine3 = new EraseSessionEngine(new[] { Line(100) });
+        engine3.CutChunk(chunk);
+        var adopted = Line(100);
+        engine3.Adopt(adopted);
+        var reps3 = engine3.CutChunk(new EraseWorkQueue.Chunk(
+            320, 60, 320, 140, Radius: 15, Partial: true));
+        Check(engine3.ExpandFinal().Final.Contains(adopted) == false
+              && reps3.Any(r => r.Old == adopted),
+              "erase engine: adopted ink cut by later chunks only");
+        // Clear-all empties, originals = snapshot.
+        var engine4 = new EraseSessionEngine(new[] { Line(100), Line(300) });
+        var cleared = engine4.ClearAll();
+        var (final4, originals4, _) = engine4.ExpandFinal();
+        Check(cleared.Count == 2 && final4.Count == 0
+              && originals4.Count == 2,
+              "erase engine: clear-all removes every stroke");
+        // Untouched chunk changes nothing.
+        var engine5 = new EraseSessionEngine(new[] { Line(100) });
+        Check(engine5.CutChunk(new EraseWorkQueue.Chunk(
+                  200, 500, 260, 500, Radius: 15, Partial: true))
+                  .Count == 0
+              && engine5.AliveCount == 1,
+              "erase engine: untouched chunk is a no-op");
+    }
 
     // Frame gate: many moves in one frame share one budget;
     // the next window (or explicit frame) refills it.
@@ -3048,7 +3119,7 @@ Check(PerfPolicy.ToolSelectIsNoOp(true, false)
           && weak.PageRenderDpi(595, 842, fit, 1.0) == 250,
           "page DPI fit-width A4: strong 275, weak 250");
     Check(strong.PageRenderDpi(595, 842, 10, 1.0) == 400
-          && weak.PageRenderDpi(595, 842, 10, 1.0) <= 275
+          && weak.PageRenderDpi(595, 842, 10, 1.0) <= 250
           && weak.PageRenderDpi(595, 842, 10, 1.0)
              < strong.PageRenderDpi(595, 842, 10, 1.0),
           "page DPI deep zoom: weak capped well below strong");
@@ -3201,9 +3272,9 @@ Check(PerfPolicy.ToolSelectIsNoOp(true, false)
           && k1 != OpenSpeedLogic.PptxCacheName(@"C:\Decks\A.pptx", 101, 5, false)
           && k1 != OpenSpeedLogic.PptxCacheName(@"C:\Decks\A.pptx", 100, 6, false)
           && k1 != OpenSpeedLogic.PptxCacheName(@"C:\Decks\A.pptx", 100, 5, true)
-          && k1.EndsWith(".pdf") && k1.StartsWith("pptx4-"),
+          && k1.EndsWith(".pdf") && k1.StartsWith("pptx7-"),
           "fast open: PPTX cache key stable, edit/profile reconverts");
-    // pptx4: decks cached blank/white by older converters are
+    // pptx5: decks cached blank/white by older converters are
     // orphaned by the version bump, and a blank/failed conversion
     // is never cached in the first place.
     Check(OpenSpeedLogic.PptxCacheable(3, failedSlides: 0, blankSlides: 1)
@@ -3212,6 +3283,26 @@ Check(PerfPolicy.ToolSelectIsNoOp(true, false)
           && !OpenSpeedLogic.PptxCacheable(1, failedSlides: 0, blankSlides: 1)
           && !OpenSpeedLogic.PptxCacheable(0, failedSlides: 0, blankSlides: 0),
           "pptx white: blank/failed conversion never cached");
+}
+
+// ----- Slider drag: finger x -> value -----
+{
+    Check(SliderLogic.ValueFromPosition(15, 315, 1, 53, true, 1) == 1
+          && SliderLogic.ValueFromPosition(300, 315, 1, 53, true, 1) == 53
+          && SliderLogic.ValueFromPosition(157.5, 315, 1, 53, true, 1) == 27
+          && SliderLogic.ValueFromPosition(-50, 315, 1, 53, true, 1) == 1
+          && SliderLogic.ValueFromPosition(999, 315, 1, 53, true, 1) == 53,
+          "slider: drag position maps/clamps/snaps across track");
+    double a = SliderLogic.ValueFromPosition(100, 315, 0.5, 24, false, 0);
+    double b = SliderLogic.ValueFromPosition(200, 315, 0.5, 24, false, 0);
+    Check(b > a && a > 0.5 && b < 24,
+          "slider: continuous drag moves value monotonically");
+    var stats = new DiagnosticsStats();
+    stats.SliderDragStart(); stats.SliderMove(); stats.SliderMove();
+    stats.SliderCommit();
+    Check(stats.SummaryLine().Contains(
+              "slider drags=1 moves=2 commits=1"),
+          "slider: diagnostics summary carries drag/move/commit");
 }
 
 // ----- PPTX alignment: autofit/baseline policy -----
@@ -3241,6 +3332,61 @@ Check(PerfPolicy.ToolSelectIsNoOp(true, false)
           && PptxLogic.AlignOffset("r", 100, 10, 40) == 50
           && PptxLogic.AlignOffset("l", 100, 10, 40) == 0,
           "pptx align: centred overflow even both sides");
+    // Negative scale (flipped group) / negative ext maps to the
+    // same positive box, never a vanishing negative size.
+    var flipped = new PptxLogic.PptxTransform(-2, 1, 300, 0)
+        .MapRect(new PptxLogic.PptxRect(10, 5, 50, 20));
+    Check(flipped == new PptxLogic.PptxRect(180, 5, 100, 20),
+          "pptx align: flipped transform maps to positive box");
+    var negExt = PptxLogic.PptxTransform.Identity
+        .MapRect(new PptxLogic.PptxRect(100, 50, -40, -10));
+    Check(negExt == new PptxLogic.PptxRect(60, 40, 40, 10),
+          "pptx align: negative ext normalised, not vanished");
+    // Group flip mirrors child position inside the group box.
+    var grp = PptxLogic.PptxTransform.Identity.ComposeGroup(
+        new PptxLogic.PptxRect(0, 0, 200, 100),
+        new PptxLogic.PptxRect(0, 0, 200, 100), flipH: true);
+    Check(grp.MapRect(new PptxLogic.PptxRect(0, 0, 50, 100))
+              == new PptxLogic.PptxRect(150, 0, 50, 100),
+          "pptx align: flipped group mirrors child position");
+    // srcRect crop: surviving region fills the frame exactly.
+    var cropDest = PptxLogic.CroppedImageDest(
+        new PptxLogic.PptxRect(100, 50, 200, 100), 0.25, 0, 0.25, 0.5);
+    Check(cropDest == new PptxLogic.PptxRect(0, 50, 400, 200),
+          "pptx align: srcRect crop dest expands, clip fills frame");
+    Check(PptxLogic.CroppedImageDest(
+              new PptxLogic.PptxRect(0, 0, 10, 10), 0.9, 0, 0.9, 0)
+              == new PptxLogic.PptxRect(0, 0, 10, 10),
+          "pptx align: degenerate crop falls back to frame");
+    // custGeom path point scaling + flip.
+    var cp = PptxLogic.CustomPathPoint(
+        500, 250, 1000, 1000, new PptxLogic.PptxRect(10, 20, 200, 100),
+        flipH: false, flipV: false);
+    var cpf = PptxLogic.CustomPathPoint(
+        500, 250, 1000, 1000, new PptxLogic.PptxRect(10, 20, 200, 100),
+        flipH: true, flipV: true);
+    Check(cp == (110.0, 45.0) && cpf == (110.0, 95.0),
+          "pptx align: custGeom point scaled and flipped");
+    // Image resolution: full-slide weak keeps 3840 (was flat
+    // 1600 blur), half-slide scales with display size, small
+    // originals untouched, tall images pixel-guarded.
+    Check(PptxLogic.ImageTargetWidth(6000, 3000, 960, 960, weakPc: true)
+              == 3840
+          && PptxLogic.ImageTargetWidth(6000, 3000, 480, 960, weakPc: true)
+              == 1920
+          && PptxLogic.ImageTargetWidth(1200, 800, 960, 960, weakPc: true)
+              == 1200
+          && PptxLogic.ImageTargetWidth(6000, 3000, 960, 960, weakPc: false)
+              == 6000,
+          "pptx image: display-size target, original kept when fit");
+    int tall = PptxLogic.ImageTargetWidth(2000, 20000, 960, 960,
+                                          weakPc: true);
+    Check(tall < 2000
+          && (long)tall * (20000.0 * tall / 2000) <= 8_100_000,
+          "pptx image: tall image held by pixel memory guard");
+    Check(PptxLogic.ImageTargetWidth(8000, 1000, 960, 960, weakPc: true)
+              == 3840,
+          "pptx image: wide banner capped by slide budget");
 }
 
 // ----- PPTX animation final state / count -----
@@ -3554,7 +3700,8 @@ Check(PerfPolicy.ToolSelectIsNoOp(true, false)
         "</p:spPr><p:txBody><a:bodyPr/><a:lstStyle/>" +
         Para(text) + "</p:txBody></p:sp>";
     byte[] Deck(string timing, string? shapes = null,
-                string? slideXml = null)
+                string? slideXml = null, string? slideRels = null,
+                Dictionary<string, byte[]>? extraParts = null)
     {
         using var ms = new MemoryStream();
         using (var zip = new ZipArchive(ms, ZipArchiveMode.Create, true))
@@ -3578,8 +3725,18 @@ Check(PerfPolicy.ToolSelectIsNoOp(true, false)
                 "<Relationship Id=\"rId1\" Type=\"http://schemas." +
                 "openxmlformats.org/officeDocument/2006/relationships" +
                 "/slide\" Target=\"slides/slide1.xml\"/></Relationships>");
+            if (slideRels != null)
+                Entry("ppt/slides/_rels/slide1.xml.rels", slideRels);
+            if (extraParts != null)
+                foreach (var (name, data) in extraParts)
+                {
+                    using var entryStream = zip.CreateEntry(name).Open();
+                    entryStream.Write(data, 0, data.Length);
+                }
             Entry("ppt/slides/slide1.xml", slideXml ??
-                ($"<p:sld xmlns:p=\"{pns}\" xmlns:a=\"{ans}\"><p:cSld>" +
+                ($"<p:sld xmlns:p=\"{pns}\" xmlns:a=\"{ans}\" " +
+                 "xmlns:r=\"http://schemas.openxmlformats.org/" +
+                 "officeDocument/2006/relationships\"><p:cSld>" +
                 "<p:spTree>" + (shapes ??
                     FullShape(2, "Keep this text", 914400) +
                     FullShape(3, "Exited shape with plenty of text to " +
@@ -3710,6 +3867,163 @@ Check(PerfPolicy.ToolSelectIsNoOp(true, false)
           && !empty.Cacheable
           && empty.Slides[0].ShapesTotal == 0,
           "pptx white: empty deck blank and uncacheable, not failed");
+
+    // Empty paragraph (trailing <a:p/> / bare <a:br/>) used to
+    // throw on the empty line and fail the whole shape: fill
+    // painted, text vanished, counted failed. Now drawn.
+    string emptyParaShape =
+        "<p:sp><p:nvSpPr><p:cNvPr id=\"2\" name=\"S2\"/>" +
+        "<p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm>" +
+        "<a:off x=\"914400\" y=\"914400\"/><a:ext cx=\"4572000\" " +
+        "cy=\"1828800\"/></a:xfrm><a:prstGeom prst=\"rect\"/>" +
+        "<a:solidFill><a:srgbClr val=\"00FF00\"/></a:solidFill>" +
+        "</p:spPr><p:txBody><a:bodyPr/><a:lstStyle/>" +
+        "<a:p><a:endParaRPr/></a:p>" +
+        Para("Text after empty paragraph") +
+        "<a:p><a:br/></a:p><a:p/></p:txBody></p:sp>";
+    var emptyPara = PptxService.ConvertToPdf(
+        new MemoryStream(Deck("", shapes: emptyParaShape)),
+        weakPc: false, "synthetic");
+    Check(emptyPara.Slides[0].ShapesDrawn == 1
+          && emptyPara.Slides[0].ShapesFailed == 0,
+          "pptx shape: empty paragraph does not fail the shape");
+    // custGeom freeform draws its path instead of vanishing /
+    // bounding-rectangle fallback.
+    string custShape =
+        "<p:sp><p:nvSpPr><p:cNvPr id=\"2\" name=\"Free\"/>" +
+        "<p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm>" +
+        "<a:off x=\"914400\" y=\"914400\"/><a:ext cx=\"4572000\" " +
+        "cy=\"2743200\"/></a:xfrm><a:custGeom><a:pathLst>" +
+        "<a:path w=\"1000\" h=\"1000\">" +
+        "<a:moveTo><a:pt x=\"0\" y=\"1000\"/></a:moveTo>" +
+        "<a:lnTo><a:pt x=\"500\" y=\"0\"/></a:lnTo>" +
+        "<a:cubicBezTo><a:pt x=\"700\" y=\"300\"/>" +
+        "<a:pt x=\"800\" y=\"600\"/><a:pt x=\"1000\" y=\"1000\"/>" +
+        "</a:cubicBezTo><a:close/></a:path></a:pathLst></a:custGeom>" +
+        "<a:solidFill><a:srgbClr val=\"0000FF\"/></a:solidFill>" +
+        "</p:spPr></p:sp>";
+    var cust = PptxService.ConvertToPdf(
+        new MemoryStream(Deck("", shapes: custShape)),
+        weakPc: false, "synthetic");
+    Check(cust.Slides[0].ShapesDrawn == 1
+          && cust.Slides[0].ShapesFailed == 0
+          && cust.PdfBytes.Length > 1000,
+          "pptx shape: custGeom freeform drawn, not vanished");
+    // Rotated group: children drawn (rotation applied to the
+    // layout), not failed.
+    string rotGroup =
+        "<p:grpSp><p:nvGrpSpPr><p:cNvPr id=\"10\" name=\"G\"/>" +
+        "<p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm " +
+        "rot=\"2700000\" flipH=\"1\">" +
+        "<a:off x=\"914400\" y=\"914400\"/><a:ext cx=\"4572000\" " +
+        "cy=\"2743200\"/><a:chOff x=\"914400\" y=\"914400\"/>" +
+        "<a:chExt cx=\"4572000\" cy=\"2743200\"/></a:xfrm>" +
+        "</p:grpSpPr>" + FullShape(11, "Rotated grouped", 914400) +
+        "</p:grpSp>";
+    var rotDeck = PptxService.ConvertToPdf(
+        new MemoryStream(Deck("", shapes: rotGroup)),
+        weakPc: false, "synthetic");
+    Check(rotDeck.Slides[0].ShapesDrawn == 1
+          && rotDeck.Slides[0].ShapesFailed == 0,
+          "pptx shape: rotated/flipped group child drawn");
+    // No-geometry shape counts failed with a reason, not drawn.
+    var noGeo = PptxService.ConvertToPdf(
+        new MemoryStream(Deck("", shapes: Shape(2) +
+            FullShape(3, "Real content", 914400))),
+        weakPc: false, "synthetic");
+    Check(noGeo.Slides[0].ShapesDrawn == 1
+          && noGeo.Slides[0].ShapesFailed == 1
+          && noGeo.Slides[0].FailedReasons.Count > 0,
+          "pptx shape: no-geometry shape failed with reason");
+
+    // Image resolution end-to-end: 4000px full-slide picture
+    // on weak PC stores at 3840 (not the old flat 1600);
+    // a small picture keeps its original width untouched.
+    // Pure-C# solid PNG (Skia native is absent on the Linux
+    // test host; the header probe must work without it).
+    byte[] PngBytes(int w, int h)
+    {
+        static uint Crc(byte[] data)
+        {
+            uint crc = 0xFFFFFFFF;
+            foreach (byte by in data)
+            {
+                crc ^= by;
+                for (int k = 0; k < 8; k++)
+                    crc = (crc & 1) != 0
+                        ? 0xEDB88320 ^ (crc >> 1) : crc >> 1;
+            }
+            return crc ^ 0xFFFFFFFF;
+        }
+        static byte[] Chunk(string type, byte[] data)
+        {
+            using var ms = new MemoryStream();
+            void BE(int v) => ms.Write(new[]
+                { (byte)(v >> 24), (byte)(v >> 16),
+                  (byte)(v >> 8), (byte)v });
+            BE(data.Length);
+            byte[] typeBytes = System.Text.Encoding.ASCII.GetBytes(type);
+            ms.Write(typeBytes); ms.Write(data);
+            BE((int)Crc(typeBytes.Concat(data).ToArray()));
+            return ms.ToArray();
+        }
+        var ihdr = new byte[13];
+        ihdr[0] = (byte)(w >> 24); ihdr[1] = (byte)(w >> 16);
+        ihdr[2] = (byte)(w >> 8); ihdr[3] = (byte)w;
+        ihdr[4] = (byte)(h >> 24); ihdr[5] = (byte)(h >> 16);
+        ihdr[6] = (byte)(h >> 8); ihdr[7] = (byte)h;
+        ihdr[8] = 8; ihdr[9] = 2; // 8-bit RGB
+        byte[] raw = new byte[h * (1 + w * 3)];
+        for (int y = 0; y < h; y++)
+            for (int x = 0; x < w; x++)
+            {
+                int o = y * (1 + w * 3) + 1 + x * 3;
+                raw[o] = 100; raw[o + 1] = 149; raw[o + 2] = 237;
+            }
+        using var idatMs = new MemoryStream();
+        using (var zlib = new System.IO.Compression.ZLibStream(
+                   idatMs, System.IO.Compression.CompressionLevel.Optimal,
+                   leaveOpen: true))
+            zlib.Write(raw, 0, raw.Length);
+        return new byte[] { 137, 80, 78, 71, 13, 10, 26, 10 }
+            .Concat(Chunk("IHDR", ihdr))
+            .Concat(Chunk("IDAT", idatMs.ToArray()))
+            .Concat(Chunk("IEND", Array.Empty<byte>())).ToArray();
+    }
+    string PicShape(int id, long extCx) =>
+        $"<p:pic><p:nvPicPr><p:cNvPr id=\"{id}\" name=\"Pic{id}\"/>" +
+        "<p:cNvPicPr/><p:nvPr/></p:nvPicPr>" +
+        "<p:blipFill><a:blip r:embed=\"rId2\"/><a:stretch>" +
+        "<a:fillRect/></a:stretch></p:blipFill><p:spPr><a:xfrm>" +
+        $"<a:off x=\"0\" y=\"0\"/><a:ext cx=\"{extCx}\" " +
+        "cy=\"6858000\"/></a:xfrm></p:spPr></p:pic>";
+    string picRels =
+        "<Relationships xmlns=\"http://schemas.openxmlformats.org/" +
+        "package/2006/relationships\"><Relationship Id=\"rId2\" " +
+        "Type=\"http://schemas.openxmlformats.org/officeDocument/" +
+        "2006/relationships/image\" Target=\"../media/image1.png\"/>" +
+        "</Relationships>";
+    var bigPic = PptxService.ConvertToPdf(
+        new MemoryStream(Deck("", shapes: PicShape(2, 12192000),
+            slideRels: picRels,
+            extraParts: new() { ["ppt/media/image1.png"] =
+                PngBytes(4000, 1000) })),
+        weakPc: true, "synthetic");
+    Check(bigPic.Slides[0].ShapesDrawn == 1
+          && bigPic.Slides[0].Images == 1
+          && bigPic.Slides[0].ImageMaxSourceWidth == 4000
+          && bigPic.Slides[0].ImageMaxStoredWidth == 3840
+          && bigPic.Slides[0].ImagesDownscaled == 1,
+          "pptx image: weak full-slide 4000px stores 3840, not 1600");
+    var smallPic = PptxService.ConvertToPdf(
+        new MemoryStream(Deck("", shapes: PicShape(2, 12192000),
+            slideRels: picRels,
+            extraParts: new() { ["ppt/media/image1.png"] =
+                PngBytes(1200, 600) })),
+        weakPc: true, "synthetic");
+    Check(smallPic.Slides[0].ImageMaxStoredWidth == 1200
+          && smallPic.Slides[0].ImagesDownscaled == 0,
+          "pptx image: small original kept untouched on weak PC");
 
 }
 

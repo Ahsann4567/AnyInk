@@ -157,11 +157,20 @@ public static class PalmLogic
         return !stylusDown && contactCount >= PalmContactCount;
     }
 
+    /// <summary>Hard cap on duster radius (DIP). Two fingers far
+    /// apart used to make a 160-DIP-radius eraser at their
+    /// centroid and cut everything between them; the cap plus
+    /// per-finger erasing (TwoFingerEraseRadius) ends that.</summary>
+    public const double MaxEraseRadiusDip = 96;
+    /// <summary>Per-finger radius for a two-finger rub: each
+    /// finger erases under itself, never the gap between.</summary>
+    public const double TwoFingerEraseRadiusDip = 52;
+
     /// <summary>Duster radius in screen DIP from contact spread.</summary>
     public static double EraseRadius(double spreadDip, double maxContactSize)
     {
         double radius = Math.Max(spreadDip + 52, maxContactSize * 0.85);
-        return Math.Clamp(radius, 64, 160);
+        return Math.Clamp(radius, 52, MaxEraseRadiusDip);
     }
 
     /// <summary>Centroid + spread of contact points (screen DIP).</summary>

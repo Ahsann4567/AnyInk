@@ -1493,6 +1493,16 @@ public partial class MainWindow
     private void PageSlider_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
     {
         if (_suppressSlider || _doc == null) return;
+        if (PageSliderDragging)
+        {
+            // Dragging: show the target slide number only;
+            // navigation commits on release, so no render per
+            // tick fights the finger.
+            if (GoToBox != null)
+                GoToBox.Text =
+                    ((int)Math.Round(e.NewValue)).ToString();
+            return;
+        }
         int target = (int)Math.Round(e.NewValue) - 1;
         // Slide changer: a step continues flush (next top / prev
         // bottom); a jump lands at the chosen page's top.

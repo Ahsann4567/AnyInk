@@ -113,11 +113,19 @@ public static class PptxLogic
     {
         public static PptxTransform Identity => new(1, 1, 0, 0);
 
-        public PptxRect MapRect(PptxRect r) => new(
-            r.X * Sx + Tx,
-            r.Y * Sy + Ty,
-            r.Width * Sx,
-            r.Height * Sy);
+        public PptxRect MapRect(PptxRect r)
+        {
+            // A flipped group (negative scale) or a generator's
+            // negative ext must still map to the same on-slide
+            // box: normalise to min corner + positive size.
+            // Returning a negative width/height made pictures
+            // and presets silently vanish (drawn-counted, but
+            // nothing painted).
+            double x1 = r.X * Sx + Tx, x2 = (r.X + r.Width) * Sx + Tx;
+            double y1 = r.Y * Sy + Ty, y2 = (r.Y + r.Height) * Sy + Ty;
+            return new PptxRect(Math.Min(x1, x2), Math.Min(y1, y2),
+                                Math.Abs(x2 - x1), Math.Abs(y2 - y1));
+        }
 
         /// <summary>
         /// Compose this (parent) transform with a group shape's own
@@ -127,13 +135,26 @@ public static class PptxLogic
         /// Degenerate chExt (zero) falls back to a plain offset.
         /// All inputs are in points.
         /// </summary>
-        public PptxTransform ComposeGroup(PptxRect offExt, PptxRect chOffExt)
+        public PptxTransform ComposeGroup(PptxRect offExt, PptxRect chOffExt,
+                                         bool flipH = false,
+                                         bool flipV = false)
         {
             double kx = chOffExt.Width > 0 ? offExt.Width / chOffExt.Width : 1;
             double ky = chOffExt.Height > 0 ? offExt.Height / chOffExt.Height : 1;
             // Group-local mapping: x → x·k + (off − chOff·k).
-            double gx = offExt.X - chOffExt.X * kx;
-            double gy = offExt.Y - chOffExt.Y * ky;
+            // A flipped group mirrors child positions inside
+            // the group box (negative scale; MapRect
+            // normalises each child box, text stays readable).
+            // Ignoring group flip/rotation left every child
+            // of a flipped/rotated group misaligned.
+            if (flipH) kx = -kx;
+            if (flipV) ky = -ky;
+            double gx = flipH
+                ? offExt.X + offExt.Width - chOffExt.X * kx
+                : offExt.X - chOffExt.X * kx;
+            double gy = flipV
+                ? offExt.Y + offExt.Height - chOffExt.Y * ky
+                : offExt.Y - chOffExt.Y * ky;
             return new PptxTransform(
                 Sx * kx,
                 Sy * ky,
@@ -224,4 +245,86 @@ public static class PptxLogic
             "r" => boxWidth - indentX - lineWidth,
             _ => 0
         };
+
+    /// <summary>Destination rect for a picture with an a:srcRect
+    /// crop (fractions of the source image trimmed from each
+    /// side, 100000 = 100% in the XML). The uncropped image is
+    /// scaled so the surviving region exactly fills
+    /// <paramref name="rect"/>; the caller clips to rect.
+    /// Ignoring srcRect stretched the whole image into the
+    /// frame — cropped photos/designs landed misaligned and
+    /// distorted. Degenerate crops (≥100% trimmed) fall back
+    /// to the plain rect.</summary>
+    public static PptxRect CroppedImageDest(
+        PptxRect rect, double cropL, double cropT,
+        double cropR, double cropB)
+    {
+        double l = Math.Clamp(cropL, 0, 0.99);
+        double t = Math.Clamp(cropT, 0, 0.99);
+        double r = Math.Clamp(cropR, 0, 0.99);
+        double b = Math.Clamp(cropB, 0, 0.99);
+        double keepW = 1 - l - r, keepH = 1 - t - b;
+        if (keepW <= 0.01 || keepH <= 0.01) return rect;
+        double w = rect.Width / keepW, h = rect.Height / keepH;
+        return new PptxRect(rect.X - l * w, rect.Y - t * h, w, h);
+    }
+
+    /// <summary>Slide-width pixel budget an embedded image is
+    /// sized against: weak PCs render pages up to 4608 px wide
+    /// (HardwareProfile), so a full-slide image needs ~3840 px
+    /// to stay sharp on a 1920 board at 2× zoom — the old flat
+    /// 1600 px cap was the blur. Strong PCs keep more.</summary>
+    public static double ImageSlideBudgetPx(bool weakPc) =>
+        weakPc ? 3840 : 6144;
+
+    /// <summary>Per-image decoded-pixel memory guard: one image
+    /// may not exceed the weak page-render pixel budget
+    /// (8 Mpx ≈ 32 MiB decoded), strong 24 Mpx.</summary>
+    public static long ImagePixelBudget(bool weakPc) =>
+        weakPc ? 8_000_000 : 24_000_000;
+
+    /// <summary>Width an embedded image should be stored at:
+    /// enough pixels for its on-slide display size (fraction
+    /// of the slide × slide budget), never upscaled, and
+    /// capped by the pixel memory guard (a tall image is
+    /// limited by height too). Returns sourceWidth when the
+    /// original already fits — caller keeps original bytes
+    /// untouched (no re-encode loss).</summary>
+    public static int ImageTargetWidth(
+        int sourceWidth, int sourceHeight,
+        double displayWidthPt, double slideWidthPt, bool weakPc)
+    {
+        if (sourceWidth <= 0 || sourceHeight <= 0) return sourceWidth;
+        double fraction = slideWidthPt > 0 && displayWidthPt > 0
+            ? displayWidthPt / slideWidthPt : 1.0;
+        // Small images on the slide still get zoom headroom:
+        // at least 2× their fit-width screen size is already
+        // in the budget (3840 vs 1920 board); floor the
+        // fraction so a thumbnail-sized placement of a
+        // detailed diagram keeps readable resolution.
+        fraction = Math.Max(fraction, 0.25);
+        double needed = fraction * ImageSlideBudgetPx(weakPc);
+        double capByPixels = Math.Sqrt(
+            (double)ImagePixelBudget(weakPc) * sourceWidth / sourceHeight);
+        double cap = Math.Min(needed, capByPixels);
+        cap = Math.Min(cap, weakPc ? 4096 : 8192);
+        if (sourceWidth <= cap) return sourceWidth;
+        return Math.Max(1, (int)Math.Round(cap));
+    }
+
+    /// <summary>Map one a:custGeom path point (path coordinate
+    /// space w×h) into the shape rect, honouring flipH/flipV.
+    /// Path w/h of 0 means the coords are already EMU-sized
+    /// relative to the shape extent in some generators; the
+    /// caller passes the shape size in points as fallback.</summary>
+    public static (double X, double Y) CustomPathPoint(
+        double px, double py, double pathW, double pathH,
+        PptxRect rect, bool flipH, bool flipV)
+    {
+        double fx = pathW > 0 ? px / pathW : 0;
+        double fy = pathH > 0 ? py / pathH : 0;
+        if (flipH) fx = 1 - fx;
+        if (flipV) fy = 1 - fy;
+        return (rect.X + fx * rect.Width, rect.Y + fy * rect.Height);
+    }
 }

@@ -58,6 +58,7 @@ public partial class MainWindow
     // canonical children, persisted. Canonical lists are captured
     // once at build, before the first flip is applied.
     private bool _toolbarFlipped;
+    private bool _thumbEraser;
     private List<UIElement>? _toolbarCanonical;
     private List<UIElement>? _colourCanonical;
     private List<UIElement>? _thicknessCanonical;
@@ -122,6 +123,112 @@ public partial class MainWindow
     private bool _pendingHlCommit;
     private bool _pendingShapeCommit;
 
+
+    // ----- Slider drag ownership -----
+    // A finger on the track was captured by the template
+    // RepeatButton: value jumped once, moves swallowed (click
+    // worked, drag did not). Own press/move/release for every
+    // slider and map finger x -> value on each move
+    // (SliderLogic). Keyboard/wheel stay stock.
+    private readonly HashSet<Slider> _sliderDragWired = new();
+    private Slider? _sliderDragging;
+    private int _sliderTouchId = -1;
+    internal bool PageSliderDragging =>
+        _sliderDragging != null && _sliderDragging == PageSlider;
+
+    private void WireSliderDrag(params Slider?[] sliders)
+    {
+        foreach (var slider in sliders)
+        {
+            if (slider == null || !_sliderDragWired.Add(slider))
+                continue;
+            var captured = slider;
+            void SetFromX(double x)
+            {
+                double v = Models.SliderLogic.ValueFromPosition(
+                    x, captured.ActualWidth, captured.Minimum,
+                    captured.Maximum, captured.IsSnapToTickEnabled,
+                    captured.TickFrequency);
+                if (Math.Abs(v - captured.Value) > 0.0001)
+                    captured.Value = v;
+            }
+            captured.PreviewTouchDown += (_, e) =>
+            {
+                if (_sliderDragging != null) return;
+                _sliderDragging = captured;
+                _sliderTouchId = e.TouchDevice.Id;
+                e.TouchDevice.Capture(captured);
+                Services.DiagnosticsLog.SliderDragStart();
+                SetFromX(e.GetTouchPoint(captured).Position.X);
+                e.Handled = true;
+            };
+            captured.PreviewTouchMove += (_, e) =>
+            {
+                if (_sliderDragging != captured
+                    || e.TouchDevice.Id != _sliderTouchId) return;
+                Services.DiagnosticsLog.SliderMove();
+                SetFromX(e.GetTouchPoint(captured).Position.X);
+                e.Handled = true;
+            };
+            void TouchEnd(TouchEventArgs e)
+            {
+                if (_sliderDragging != captured
+                    || e.TouchDevice.Id != _sliderTouchId) return;
+                _sliderDragging = null;
+                _sliderTouchId = -1;
+                e.TouchDevice.Capture(null);
+                Services.DiagnosticsLog.SliderCommit();
+                CommitPageSliderDrag(captured);
+                e.Handled = true;
+            }
+            captured.PreviewTouchUp += (_, e) => TouchEnd(e);
+            captured.TouchLeave += (_, e) => TouchEnd(e);
+            captured.PreviewMouseDown += (_, e) =>
+            {
+                // Touch promotes to mouse: the touch path above
+                // already owns that contact.
+                if (_sliderDragging != null
+                    || e.StylusDevice != null) return;
+                _sliderDragging = captured;
+                _sliderTouchId = -2;
+                captured.CaptureMouse();
+                Services.DiagnosticsLog.SliderDragStart();
+                SetFromX(e.GetPosition(captured).X);
+                e.Handled = true;
+            };
+            captured.PreviewMouseMove += (_, e) =>
+            {
+                if (_sliderDragging != captured
+                    || _sliderTouchId != -2) return;
+                Services.DiagnosticsLog.SliderMove();
+                SetFromX(e.GetPosition(captured).X);
+                e.Handled = true;
+            };
+            captured.PreviewMouseUp += (_, e) =>
+            {
+                if (_sliderDragging != captured
+                    || _sliderTouchId != -2) return;
+                _sliderDragging = null;
+                _sliderTouchId = -1;
+                captured.ReleaseMouseCapture();
+                Services.DiagnosticsLog.SliderCommit();
+                CommitPageSliderDrag(captured);
+                e.Handled = true;
+            };
+        }
+    }
+
+    private void CommitPageSliderDrag(Slider slider)
+    {
+        // Page slider navigates once, on release (see
+        // PageSlider_ValueChanged): every tick used to GoToPage
+        // + render, which also fought the drag itself.
+        if (slider != PageSlider || _doc == null) return;
+        int target = (int)Math.Round(slider.Value) - 1;
+        GoToPage(target,
+            Models.ViewGeometry.EntryDirectionFor(_page, target));
+    }
+
     private void BuildToolbar()
     {
         var settings = InkSettingsStore.Load();
@@ -146,6 +253,7 @@ public partial class MainWindow
         _stampSize = settings.StampSize;
         _selectionLasso = settings.SelectionLasso;
         _toolbarFlipped = settings.ToolbarFlipped;
+        _thumbEraser = settings.ThumbEraserEnabled;
 
         _inkSaveTimer = new DispatcherTimer
         { Interval = TimeSpan.FromMilliseconds(450) };
@@ -299,6 +407,11 @@ public partial class MainWindow
             RoundSliderOnDragCompleted(StampSizeSlider, 1.0);
         }
 
+        UpdateThumbEraserText();
+        WireSliderDrag(PageSlider, PenThickSlider, HlThickSlider,
+            ShapeThickSlider, StampSizeSlider, BrightnessSlider,
+            HlBrightnessSlider, ShapeBrightnessSlider,
+            PageBrightnessSlider);
         if (Canvas != null)
         {
             Canvas.CurrentColor = _color;
@@ -307,6 +420,7 @@ public partial class MainWindow
             Canvas.HighlighterThickness = _highlighterThickness;
             Canvas.ShapeThickness = _shapeThickness;
             Canvas.EraserMode = _eraserMode;
+            Canvas.ThumbEraserEnabled = _thumbEraser;
             Canvas.CurrentStamp = _stamp;
             Canvas.StampHalfSize = _stampSize;
             Canvas.CurrentPenType = _penType;
@@ -414,7 +528,6 @@ public partial class MainWindow
     {
         _toolbarFlipped = !_toolbarFlipped;
         ApplyToolbarFlip(reanchor: true);
-        UpdateLockMenuButtons();
         ScheduleInkSave(); // persisted in ink settings
     }
 
@@ -515,6 +628,21 @@ public partial class MainWindow
         }
     }
 
+    private void ThumbEraser_Click(object sender, RoutedEventArgs e)
+    {
+        _thumbEraser = !_thumbEraser;
+        if (Canvas != null) Canvas.ThumbEraserEnabled = _thumbEraser;
+        UpdateThumbEraserText();
+        ScheduleInkSave();
+    }
+
+    private void UpdateThumbEraserText()
+    {
+        if (ThumbEraserText != null)
+            ThumbEraserText.Text =
+                "Thumb eraser: " + (_thumbEraser ? "On" : "Off");
+    }
+
     private void SaveInkSettings() => InkSettingsStore.Save(new InkSettings
     {
         Palette = _palette.ToList(),
@@ -539,6 +667,7 @@ public partial class MainWindow
         StampSize = _stampSize,
         SelectionLasso = _selectionLasso,
         ToolbarFlipped = _toolbarFlipped,
+        ThumbEraserEnabled = _thumbEraser,
     });
 
     private void ScheduleInkSave()
@@ -1876,7 +2005,7 @@ public partial class MainWindow
         SetToolButtonActive(ShapesBtn, tool == ToolKind.Shapes);
         foreach (var b in new Button?[] { PointerBtn, PenBtn, HighlighterBtn,
                      EraserBtn, ShapesBtn, SelectBtn, UndoBtn, RedoBtn,
-                     FullscreenBtn, LockBtn, ScreenToolbarBtn })
+                     FullscreenBtn, ScreenToolbarBtn })
             if (b?.ToolTip is string tip)
                 AutomationProperties.SetName(b, tip);
         if (!keepPopover) ClosePopovers();
@@ -2148,7 +2277,6 @@ public partial class MainWindow
         if (EraserPop is { Visibility: Visibility.Visible }) EraserPop.Visibility = Visibility.Collapsed;
         if (SelectPop is { Visibility: Visibility.Visible }) SelectPop.Visibility = Visibility.Collapsed;
         if (ShapesPop is { Visibility: Visibility.Visible }) ShapesPop.Visibility = Visibility.Collapsed;
-        if (LockPop is { Visibility: Visibility.Visible }) LockPop.Visibility = Visibility.Collapsed;
         if (RadialCanvas is { Visibility: Visibility.Visible }) RadialCanvas.Visibility = Visibility.Collapsed;
         if (PageColourPop is { Visibility: Visibility.Visible }) PageColourPop.Visibility = Visibility.Collapsed;
     }

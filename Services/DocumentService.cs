@@ -155,6 +155,7 @@ public static class DocumentService
         byte[] pdfBytes;
         bool cacheable;
         string diagDetail;
+        var convertSw = System.Diagnostics.Stopwatch.StartNew();
         var converted = BackendWorker.TryConvertPptx(path, weak);
         if (converted != null)
         {
@@ -162,7 +163,7 @@ public static class DocumentService
             pdfBytes = c.PdfBytes;
             cacheable = c.Cacheable;
             diagDetail =
-                $"worker: {c.Slides} slides, {c.Animations} animations, " +
+                $"worker {convertSw.ElapsedMilliseconds}ms: {c.Slides} slides, {c.Animations} animations, " +
                 $"shapes {c.ShapesDrawn}/{c.ShapesTotal} drawn, " +
                 $"{c.ShapesHidden} hidden, {c.ShapesFailed} failed, " +
                 $"{c.BlankSlides} blank slides, " +
@@ -177,7 +178,7 @@ public static class DocumentService
             pdfBytes = local.PdfBytes;
             cacheable = local.Cacheable;
             diagDetail =
-                $"in-process: {local.SlideCount} slides, " +
+                $"in-process {convertSw.ElapsedMilliseconds}ms: {local.SlideCount} slides, " +
                 $"{local.AnimationCount} animations, " +
                 $"shapes {local.ShapesDrawn}/{local.ShapesTotal} drawn, " +
                 $"{local.ShapesHidden} hidden, " +

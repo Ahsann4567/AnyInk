@@ -45,10 +45,17 @@ public static class OpenSpeedLogic
             hash ^= c;
             hash *= 1099511628211UL;
         }
+        // v7: image resolution (display-size target, no flat
+        // 1600px weak cap) — decks cached blurry reconvert.
+        // v6: empty-paragraph shape failure, custGeom paths,
+        // group rotation/flip, srcRect crop, scaled text
+        // insets, table merges — decks cached with vanished/
+        // misaligned shapes must reconvert.
+        // v5: show-all fallback + mostly-hidden retry;
         // v4: white-slide fix (background-shape guard, trigger
         // entrances, duplicate-id keying, blank-slide retry) must
         // not serve decks cached blank/white by the old converter.
-        return "pptx4-" + hash.ToString("x16") + ".pdf";
+        return "pptx7-" + hash.ToString("x16") + ".pdf";
     }
 
     /// <summary>May a converted deck be written to the cache?

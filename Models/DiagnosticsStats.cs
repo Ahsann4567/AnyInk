@@ -18,7 +18,7 @@ public sealed class DiagnosticsStats
     public sealed class Histogram
     {
         private static readonly double[] Bounds =
-            { 4, 8, 12, 16.7, 25, 33, 50, 100, 250, 1000 };
+            { 4, 8, 12, 16.7, 20, 25, 33, 42, 50, 100, 250, 1000 };
         private readonly long[] _buckets = new long[Bounds.Length + 1];
         public long Count { get; private set; }
         public double SumMs { get; private set; }
@@ -112,6 +112,16 @@ public sealed class DiagnosticsStats
         StrokeCount == 0 ? 0 : _strokePressureSum / StrokeCount;
     public double StrokeMeanMinPressure =>
         StrokeCount == 0 ? 0 : _strokePressureMinSum / StrokeCount;
+
+    // Slider drags: press/move/commit counts, so "drag does not
+    // move, click works" is visible in data (moves must rise
+    // with every drag; commits = releases that applied a value).
+    public long SliderDrags { get; private set; }
+    public long SliderMoves { get; private set; }
+    public long SliderCommits { get; private set; }
+    public void SliderDragStart() { lock (_gate) SliderDrags++; }
+    public void SliderMove() { lock (_gate) SliderMoves++; }
+    public void SliderCommit() { lock (_gate) SliderCommits++; }
 
     public long AutosaveOk { get; private set; }
     public long AutosaveFailed { get; private set; }
@@ -258,6 +268,8 @@ public sealed class DiagnosticsStats
                 $"effWidth={StrokeMeanEffWidth:0.00} " +
                 $"pressure mean={StrokeMeanPressure:0.00} " +
                 $"minMean={StrokeMeanMinPressure:0.00} | " +
+                $"slider drags={SliderDrags} moves={SliderMoves} " +
+                $"commits={SliderCommits} | " +
                 $"autosave ok={AutosaveOk} failed={AutosaveFailed} | " +
                 $"errors={Errors} dropped={DroppedEvents}";
         }

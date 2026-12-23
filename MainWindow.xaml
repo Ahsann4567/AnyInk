@@ -1265,6 +1265,15 @@
                             </StackPanel>
                         </StackPanel>
                     </Button>
+                    <Button x:Name="ThumbEraserBtn" Style="{StaticResource LabelButton}"
+                            MinHeight="58" Margin="0,7,0,0" HorizontalContentAlignment="Left"
+                            ToolTip="Thumb eraser: rub with one thumb/finger pad to erase. Off by default; turn on only if you want it"
+                            Click="ThumbEraser_Click">
+                        <StackPanel Margin="12,0,0,0" VerticalAlignment="Center">
+                            <TextBlock x:Name="ThumbEraserText" Text="Thumb eraser: Off" FontWeight="Bold" FontSize="13.5"/>
+                            <TextBlock Text="Rub with one thumb to erase (optional)" FontSize="11.5" Opacity="0.75"/>
+                        </StackPanel>
+                    </Button>
                 </StackPanel>
             </Border>
 
@@ -1301,72 +1310,6 @@
                             <StackPanel Margin="12,0,0,0" VerticalAlignment="Center">
                                 <TextBlock Text="Rectangle" FontWeight="Bold" FontSize="13.5"/>
                                 <TextBlock Text="Drag a box around the ink" FontSize="11.5" Opacity="0.75"/>
-                            </StackPanel>
-                        </StackPanel>
-                    </Button>
-                </StackPanel>
-            </Border>
-
-            <!-- Movement menu: Free / Vertical only / Locked, plus
-                 Flip toolbar. Fullscreen default is portrait
-                 Vertical only, landscape Locked; a manual choice
-                 here (or K) sticks across pages and fullscreen. -->
-            <Border x:Name="LockPop" Visibility="Collapsed" HorizontalAlignment="Left"
-                    VerticalAlignment="Bottom" Width="320" Margin="900,0,0,72"
-                    Background="{StaticResource PanelBrush}" BorderBrush="{StaticResource BorderBrush2}"
-                    BorderThickness="1" CornerRadius="14" Padding="14">
-                <Border.Effect>
-                    <DropShadowEffect BlurRadius="24" ShadowDepth="5" Opacity="0.5" Color="Black"/>
-                </Border.Effect>
-                <StackPanel>
-                    <TextBlock Text="PAGE MOVEMENT" Foreground="{StaticResource MutedBrush}" FontSize="11"
-                               FontWeight="Bold" Margin="0,0,0,9"/>
-                    <Button x:Name="LockFreeBtn" Style="{StaticResource LabelButton}"
-                            MinHeight="58" Margin="0,0,0,7" HorizontalContentAlignment="Left"
-                            ToolTip="Free: page pans in every direction"
-                            Click="LockFree_Click">
-                        <StackPanel Orientation="Horizontal">
-                            <Path Data="{StaticResource IconUnlock}" Width="26" Height="26" Stretch="Uniform" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="1.9" StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Fill="Transparent" VerticalAlignment="Center"/>
-                            <StackPanel Margin="12,0,0,0" VerticalAlignment="Center">
-                                <TextBlock Text="Free" FontWeight="Bold" FontSize="13.5"/>
-                                <TextBlock Text="Page pans in every direction" FontSize="11.5" Opacity="0.75"/>
-                            </StackPanel>
-                        </StackPanel>
-                    </Button>
-                    <Button x:Name="LockVerticalBtn" Style="{StaticResource LabelButton}"
-                            MinHeight="58" Margin="0,0,0,7" HorizontalContentAlignment="Left"
-                            ToolTip="Vertical only: page moves up/down, never left/right (fullscreen portrait default)"
-                            Click="LockVertical_Click">
-                        <StackPanel Orientation="Horizontal">
-                            <Path Data="{StaticResource IconVertical}" Width="26" Height="26" Stretch="Uniform" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="1.9" StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Fill="Transparent" VerticalAlignment="Center"/>
-                            <StackPanel Margin="12,0,0,0" VerticalAlignment="Center">
-                                <TextBlock Text="Vertical only" FontWeight="Bold" FontSize="13.5"/>
-                                <TextBlock Text="Up/down only, never left/right" FontSize="11.5" Opacity="0.75"/>
-                            </StackPanel>
-                        </StackPanel>
-                    </Button>
-                    <Button x:Name="LockLockedBtn" Style="{StaticResource LabelButton}"
-                            MinHeight="58" Margin="0,0,0,7" HorizontalContentAlignment="Left"
-                            ToolTip="Locked: page fixed; annotations still move/resize with Select (fullscreen landscape default)"
-                            Click="LockLocked_Click">
-                        <StackPanel Orientation="Horizontal">
-                            <Path Data="{StaticResource IconLock}" Width="26" Height="26" Stretch="Uniform" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="1.9" StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Fill="Transparent" VerticalAlignment="Center"/>
-                            <StackPanel Margin="12,0,0,0" VerticalAlignment="Center">
-                                <TextBlock Text="Locked" FontWeight="Bold" FontSize="13.5"/>
-                                <TextBlock Text="Page fixed; ink still editable" FontSize="11.5" Opacity="0.75"/>
-                            </StackPanel>
-                        </StackPanel>
-                    </Button>
-                    <Border Style="{StaticResource Divider}" Width="Auto" Height="1" Margin="0,4,0,11"/>
-                    <Button x:Name="FlipToolbarBtn" Style="{StaticResource LabelButton}"
-                            MinHeight="58" HorizontalContentAlignment="Left"
-                            ToolTip="Flip toolbar: mirror the toolbar left-right (icons stay upright); remembered"
-                            Click="FlipToolbar_Click">
-                        <StackPanel Orientation="Horizontal">
-                            <Path Data="{StaticResource IconFlipToolbar}" Width="26" Height="26" Stretch="Uniform" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="1.9" StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Fill="Transparent" VerticalAlignment="Center"/>
-                            <StackPanel Margin="12,0,0,0" VerticalAlignment="Center">
-                                <TextBlock Text="Flip toolbar" FontWeight="Bold" FontSize="13.5"/>
-                                <TextBlock x:Name="FlipToolbarStateText" Text="Mirror the toolbar left-right" FontSize="11.5" Opacity="0.75"/>
                             </StackPanel>
                         </StackPanel>
                     </Button>
@@ -1585,17 +1528,25 @@
                         </LinearGradientBrush>
                     </Border.Background>
                 </Border>
-                <StackPanel x:Name="ToolbarContent" Orientation="Horizontal" VerticalAlignment="Center">
-                    <Border x:Name="Grip" Cursor="Hand" Padding="9,12" Background="Transparent"
+                <Grid><Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                    <Button x:Name="FlipLeftBtn" Grid.Column="0" Style="{StaticResource ToolButton}" Width="40" Height="48" ToolTip="Flip toolbar" Click="FlipToolbar_Click">
+                        <Canvas Width="26" Height="34">
+                            <Path Data="M 6,4 L 6,30" Stroke="White" StrokeThickness="3.2" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Fill="Transparent"/>
+                            <Path Data="M 21,11 L 13,17 L 21,23" Stroke="White" StrokeThickness="3.2" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" Fill="Transparent"/>
+                        </Canvas>
+                    </Button>
+                    <StackPanel x:Name="ToolbarContent" Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                    <Border x:Name="Grip" Cursor="Hand" Padding="10,9" Margin="2,0" CornerRadius="16" BorderBrush="#59FFFFFF" BorderThickness="1"
                             ToolTip="Tap the dots to hide the toolbar into a bubble (Ctrl+H)"
                             MouseLeftButtonDown="Grip_MouseLeftButtonDown">
+                        <Border.Background><LinearGradientBrush StartPoint="0,0" EndPoint="0,1"><GradientStop Color="#94A3B8" Offset="0"/><GradientStop Color="#334155" Offset="1"/></LinearGradientBrush></Border.Background>
                         <UniformGrid Columns="2" Rows="3">
-                            <Ellipse Width="4" Height="4" Margin="1.5" Fill="#CBD5E1"/>
-                            <Ellipse Width="4" Height="4" Margin="1.5" Fill="#CBD5E1"/>
-                            <Ellipse Width="4" Height="4" Margin="1.5" Fill="#CBD5E1"/>
-                            <Ellipse Width="4" Height="4" Margin="1.5" Fill="#CBD5E1"/>
-                            <Ellipse Width="4" Height="4" Margin="1.5" Fill="#CBD5E1"/>
-                            <Ellipse Width="4" Height="4" Margin="1.5" Fill="#CBD5E1"/>
+                            <Ellipse Width="5" Height="5" Margin="2" Fill="White"/>
+                            <Ellipse Width="5" Height="5" Margin="2" Fill="White"/>
+                            <Ellipse Width="5" Height="5" Margin="2" Fill="White"/>
+                            <Ellipse Width="5" Height="5" Margin="2" Fill="White"/>
+                            <Ellipse Width="5" Height="5" Margin="2" Fill="White"/>
+                            <Ellipse Width="5" Height="5" Margin="2" Fill="White"/>
                         </UniformGrid>
                     </Border>
 
@@ -1740,15 +1691,6 @@
 
                     <Border Style="{StaticResource Divider}"/>
 
-                    <Button x:Name="LockBtn" Style="{StaticResource ToolButton}"
-                            ToolTip="Movement: Free — click for movement menu (K cycles Free / Vertical only / Locked)"
-                            Click="Lock_Click">
-                        <Path x:Name="LockIcon" Data="{StaticResource IconUnlock}" Width="17" Height="17"
-                              Stretch="Uniform"
-                              Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
-                              StrokeThickness="1.9" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
-                              StrokeLineJoin="Round" Fill="Transparent"/>
-                    </Button>
                     <Button x:Name="FullscreenBtn" Style="{StaticResource ToolButton}"
                             ToolTip="Fullscreen (F11)" Click="Fullscreen_Click">
                         <Path Data="{StaticResource IconFullscreen}" Width="16" Height="16" Stretch="Uniform"
@@ -1757,6 +1699,13 @@
                               Fill="Transparent"/>
                     </Button>
                 </StackPanel>
+                    <Button x:Name="FlipRightBtn" Grid.Column="2" Style="{StaticResource ToolButton}" Width="40" Height="48" ToolTip="Flip toolbar" Click="FlipToolbar_Click">
+                        <Canvas Width="26" Height="34">
+                            <Path Data="M 5,11 L 13,17 L 5,23" Stroke="White" StrokeThickness="3.2" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" Fill="Transparent"/>
+                            <Path Data="M 20,4 L 20,30" Stroke="White" StrokeThickness="3.2" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Fill="Transparent"/>
+                        </Canvas>
+                    </Button>
+                </Grid>
                 <!-- Premium dock overlay: hover glow, active dot and the
                      floating tool-name pill. Hit-test invisible, drawn
                      above the buttons, never shifts layout. -->

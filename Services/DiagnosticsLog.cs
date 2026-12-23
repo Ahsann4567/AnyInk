@@ -87,6 +87,10 @@ public static class DiagnosticsLog
     public static void EraserProcessed(double ms, int queueDepth) =>
         Stats.EraserProcessed(ms, queueDepth);
 
+    public static void SliderDragStart() => Stats.SliderDragStart();
+    public static void SliderMove() => Stats.SliderMove();
+    public static void SliderCommit() => Stats.SliderCommit();
+
     // ----- low-frequency events: bounded queue, async write -----
 
     private static void Event(string kind, string detail)

@@ -168,39 +168,25 @@ public sealed class ScreenInkCanvas : FrameworkElement
         (double MinX, double MinY, double MaxX, double MaxY)> _boundsCache = new();
     private readonly Dictionary<DrawingVisual, List<Stroke>> _visualMembers = new();
 
-    // Frame-sliced erase queue (v0.6.6, tuned v0.6.7, same as
-    // PageCanvas): a fast swipe enqueues short chunks previewed
-    // instantly by mask; cuts drain a few ms per frame,
-    // resumable mid-chunk, so no frame stalls on one huge
-    // segment. v0.6.7: cut before masking (mask only the uncut
-    // remainder, one merged polyline, skipped when unchanged),
-    // one adaptive budget per frame shared by all move events,
-    // batched visual re-record, chunk merging under backlog, a
-    // session spatial grid (was: scan every stroke per chunk),
-    // and a predicted mask tip on fast swipes.
+    // Background cutting, same as PageCanvas: the heavy
+    // capsule cuts/cloning run sequentially on a worker
+    // (EraseSessionEngine); the UI enqueues segments,
+    // mask-previews the pending path instantly, and applies
+    // replacements + re-records dirty visuals in budgeted
+    // frame slices (≤8 ms). Cutting synchronously in the
+    // input handler was the indivisible-slice stall.
     private readonly EraseWorkQueue _eraseQueue = new();
-    private EraseWorkQueue.Chunk? _eraseCurrent;
-    private List<Stroke>? _eraseCurrentCandidates;
-    private int _eraseCurrentIndex;
+    private readonly List<EraseWorkQueue.Chunk> _erasePendingChunks = new();
     private HashSet<Stroke>? _eraseSessionStrokes;
     private bool _eraseFrameHooked;
-    private readonly Dictionary<(int, int), List<Stroke>> _eraseGrid = new();
-    private readonly Dictionary<Stroke, int> _eraseSeen = new();
-    private readonly List<Stroke> _eraseCandidateBuffer = new();
-    private int _eraseStamp;
-    private double _eraseMaxHalfWidth;
-    private const double EraseCell = 128;
     private readonly HashSet<DrawingVisual> _eraseDirtyVisualSet = new();
     private readonly List<DrawingVisual> _eraseDirtyVisuals = new();
-    private readonly EraseFrameGate _eraseGate = new();
     private double _eraseFrameIntervalMs = 16.7;
     private double _eraseLastFrameMs = double.NaN;
     private bool _eraseMaskShown;
-    // v0.6.8 dirty-region mask (same as PageCanvas): stroke
-    // visuals carrying the preview mask, not the whole layer.
     private readonly HashSet<DrawingVisual> _eraseMaskedVisuals = new();
     private readonly HashSet<DrawingVisual> _maskVisualScratch = new();
-    private (long Current, long First, long Last, int Count,
+    private (long First, long Last, int Count,
              double W, double H, double PredX, double PredY) _eraseMaskSig;
     private Point? _eraseVelocityPos;
     private double _eraseVelocityAtMs;
@@ -208,18 +194,50 @@ public sealed class ScreenInkCanvas : FrameworkElement
     private readonly List<Point> _maskPoints = new();
     private static double NowMs => Environment.TickCount64;
 
-    /// <summary>True while queued erase work is still draining.</summary>
+    private enum EraseJobKind { Begin, Segment, Barrier }
+    private sealed record EraseJob(
+        EraseJobKind Kind,
+        List<Stroke>? Snapshot = null,
+        (double Ax, double Ay, double Bx, double By,
+         double Radius) Segment = default,
+        TaskCompletionSource? Barrier = null);
+    private sealed record EraseResult(
+        long Seq,
+        List<EraseSessionEngine.Replacement>? Replacements = null,
+        IReadOnlyDictionary<Stroke,
+            (double MinX, double MinY, double MaxX, double MaxY)>?
+            Bounds = null,
+        Exception? Error = null);
+
+    private System.Threading.Channels.Channel<EraseJob>? _eraseJobs;
+    private readonly System.Collections.Concurrent
+        .ConcurrentQueue<EraseResult> _eraseResults = new();
+    private long _eraseLastSeq;
+    private long _eraseAppliedSeq;
+    private long _eraseFlushedSeq;
+    private Exception? _eraseWorkerError;
+    private readonly Dictionary<Stroke, DrawingVisual>
+        _eraseVisualByStroke = new();
+    private IReadOnlyDictionary<Stroke,
+        (double MinX, double MinY, double MaxX, double MaxY)>?
+        _eraseMaskBounds;
+    private double _eraseMaskMaxHalfWidth;
+
+    /// <summary>True while queued erase work is still draining
+    /// (cutting, applying, or visual flush).</summary>
     public bool ErasePending =>
-        !_eraseQueue.IsEmpty || _eraseCurrent != null;
+        _eraseAppliedSeq < _eraseLastSeq ||
+        !_eraseResults.IsEmpty ||
+        _eraseDirtyVisuals.Count > 0;
 
     /// <summary>Raised when the erase queue fully drains (the host
     /// defers its undo commit until then after a fast swipe).</summary>
     public event Action? EraseQueueDrained;
 
-    /// <summary>Queue a partial-erase segment. Cutting runs
-    /// first under this frame's remaining budget; ink under the
-    /// uncut remainder is masked instantly. Returns true if work
-    /// was queued.</summary>
+    /// <summary>Queue a partial-erase segment for the
+    /// background cutter; ink under the pending path is
+    /// masked instantly by the frame handler. Returns true
+    /// if work was queued.</summary>
     public bool PartialEraseSegment(Point centre, double radius)
     {
         TrackEraseVelocity(centre);
@@ -231,26 +249,103 @@ public sealed class ScreenInkCanvas : FrameworkElement
         if (_eraseSessionStrokes == null)
         {
             _eraseSessionStrokes = new HashSet<Stroke>(Strokes);
-            _eraseGrid.Clear();
-            _eraseSeen.Clear();
-            _eraseMaxHalfWidth = 0;
+            _eraseQueue.Clear();
+            _eraseQueue.ResetSequence();
+            _erasePendingChunks.Clear();
+            _eraseLastSeq = 0;
+            _eraseAppliedSeq = 0;
+            _eraseFlushedSeq = 0;
+            _eraseWorkerError = null;
+            _eraseMaskBounds = null;
+            _eraseVisualByStroke.Clear();
+            _eraseMaskMaxHalfWidth = 0;
             _eraseVelocity = new Vector(0, 0);
-            foreach (var st in Strokes) IndexEraseStroke(st);
+            foreach (var st in Strokes)
+            {
+                _eraseMaskMaxHalfWidth = Math.Max(
+                    _eraseMaskMaxHalfWidth, st.Width / 2);
+                if (_strokeVisuals.TryGetValue(st, out var visual))
+                    _eraseVisualByStroke[st] = visual;
+            }
+            _eraseJobs = System.Threading.Channels.Channel
+                .CreateUnbounded<EraseJob>();
+            var jobs = _eraseJobs;
+            var results = _eraseResults;
+            _ = Task.Run(() => EraseWorkerLoop(jobs, results));
+            jobs.Writer.TryWrite(new EraseJob(EraseJobKind.Begin,
+                                              Snapshot: Strokes.ToList()));
         }
         _eraseQueue.EnqueueSegment(
             from.X, from.Y, centre.X, centre.Y, radius, partial: true);
-        double budget = EraseBudgetPolicy.BudgetMs(
-            _eraseQueue.Count, drainingAfterLift: false,
-            _eraseFrameIntervalMs,
-            GraphicsInfo.Profile.EraseBudgetScale);
-        double allowance = _eraseGate.Allowance(
-            NowMs, budget, _eraseFrameIntervalMs);
-        if (allowance > 0.05)
-            _eraseGate.Record(ProcessEraseQueue(allowance));
-        else
-            UpdateErasePreview(); // budget spent: preview now, cut next frame
+        while (_eraseQueue.TryDequeue(out var chunk))
+        {
+            _erasePendingChunks.Add(chunk);
+            _eraseLastSeq = chunk.Seq;
+        }
+        _eraseJobs?.Writer.TryWrite(new EraseJob(
+            EraseJobKind.Segment,
+            Segment: (from.X, from.Y, centre.X, centre.Y, radius)));
         HookEraseFrame();
         return true;
+    }
+
+    private static void EraseWorkerLoop(
+        System.Threading.Channels.Channel<EraseJob> jobs,
+        System.Collections.Concurrent.ConcurrentQueue<EraseResult> results)
+    {
+        EraseSessionEngine? engine = null;
+        var queue = new EraseWorkQueue();
+        void CutQueued()
+        {
+            while (!queue.IsEmpty)
+            {
+                bool got = queue.Count >
+                        EraseWorkQueue.MergeBacklogThreshold
+                    ? queue.TryDequeueMerged(out var chunk)
+                    : queue.TryDequeue(out chunk);
+                if (!got) break;
+                results.Enqueue(new EraseResult(chunk.Seq,
+                    engine?.CutChunk(chunk)
+                    ?? new List<EraseSessionEngine.Replacement>()));
+            }
+        }
+        try
+        {
+            var reader = jobs.Reader;
+            while (reader.WaitToReadAsync().AsTask()
+                       .GetAwaiter().GetResult())
+            {
+                while (reader.TryRead(out var job))
+                {
+                    switch (job.Kind)
+                    {
+                        case EraseJobKind.Begin:
+                            engine = new EraseSessionEngine(
+                                job.Snapshot ?? new List<Stroke>());
+                            results.Enqueue(new EraseResult(0,
+                                Bounds: engine.SnapshotBounds));
+                            break;
+                        case EraseJobKind.Segment:
+                            var s = job.Segment;
+                            queue.EnqueueSegment(
+                                s.Ax, s.Ay, s.Bx, s.By, s.Radius,
+                                partial: true);
+                            break;
+                        case EraseJobKind.Barrier:
+                            CutQueued();
+                            job.Barrier?.TrySetResult();
+                            break;
+                    }
+                }
+                CutQueued();
+            }
+        }
+        catch (Exception ex)
+        {
+            while (jobs.Reader.TryRead(out var pending))
+                pending.Barrier?.TrySetResult();
+            results.Enqueue(new EraseResult(0, Error: ex));
+        }
     }
 
     private void TrackEraseVelocity(Point centre)
@@ -271,27 +366,11 @@ public sealed class ScreenInkCanvas : FrameworkElement
         _eraseVelocityAtMs = now;
     }
 
-    private void IndexEraseStroke(Stroke st)
-    {
-        if (!_boundsCache.TryGetValue(st, out var b))
-            _boundsCache[st] = b = ShapeGeometry.Bounds(st);
-        _eraseMaxHalfWidth = Math.Max(_eraseMaxHalfWidth, st.Width / 2);
-        int x0 = (int)Math.Floor(b.MinX / EraseCell), x1 = (int)Math.Floor(b.MaxX / EraseCell);
-        int y0 = (int)Math.Floor(b.MinY / EraseCell), y1 = (int)Math.Floor(b.MaxY / EraseCell);
-        for (int gx = x0; gx <= x1; gx++)
-        for (int gy = y0; gy <= y1; gy++)
-        {
-            if (!_eraseGrid.TryGetValue((gx, gy), out var list))
-                _eraseGrid[(gx, gy)] = list = new List<Stroke>();
-            list.Add(st);
-        }
-    }
-
     private void HookEraseFrame()
     {
         if (!ErasePending)
         {
-            _eraseSessionStrokes = null;
+            EndEraseSession();
             ClearErasePreview();
             EraseQueueDrained?.Invoke();
             return;
@@ -301,6 +380,18 @@ public sealed class ScreenInkCanvas : FrameworkElement
         CompositionTarget.Rendering += OnEraseFrame;
     }
 
+    private void EndEraseSession()
+    {
+        _eraseJobs?.Writer.TryComplete();
+        _eraseJobs = null;
+        _eraseSessionStrokes = null;
+        _erasePendingChunks.Clear();
+        _eraseVisualByStroke.Clear();
+        _eraseMaskBounds = null;
+    }
+
+    /// <summary>One budgeted UI slice per frame (≤8 ms):
+    /// apply replacements, flush dirty visuals, refresh mask.</summary>
     private void OnEraseFrame(object? sender, EventArgs e)
     {
         if (e is RenderingEventArgs args)
@@ -315,153 +406,114 @@ public sealed class ScreenInkCanvas : FrameworkElement
             }
             _eraseLastFrameMs = frameMs;
         }
-        _eraseGate.BeginFrame(NowMs);
+        var sw = Stopwatch.StartNew();
         double budget = EraseBudgetPolicy.BudgetMs(
-            _eraseQueue.Count, drainingAfterLift: _eraseLast == null,
+            _erasePendingChunks.Count,
+            drainingAfterLift: _eraseLast == null,
             _eraseFrameIntervalMs,
             GraphicsInfo.Profile.EraseBudgetScale);
-        _eraseGate.Record(ProcessEraseQueue(budget));
+        bool changed = ApplyEraseResults(budget, sw);
+        FlushDirtyEraseVisuals(budget, sw);
+        if (sw.Elapsed.TotalMilliseconds < budget || !_eraseMaskShown)
+            UpdateErasePreview();
+        if (changed) { SyncCommittedKey(); InvalidateVisual(); }
+        if (_eraseWorkerError != null)
+        {
+            FlushDirtyEraseVisuals();
+            CompositionTarget.Rendering -= OnEraseFrame;
+            _eraseFrameHooked = false;
+            EndEraseSession();
+            ClearErasePreview();
+            EraseQueueDrained?.Invoke();
+            return;
+        }
         if (ErasePending) return;
         CompositionTarget.Rendering -= OnEraseFrame;
         _eraseFrameHooked = false;
-        _eraseSessionStrokes = null;
+        EndEraseSession();
         ClearErasePreview();
         EraseQueueDrained?.Invoke();
     }
 
-    /// <summary>Cut queued chunks until the budget is spent;
-    /// resumable mid-chunk. Dirty visuals flush and the remainder
-    /// mask refreshes before returning. Returns ms spent.</summary>
-    private double ProcessEraseQueue(double budgetMs)
+    private bool ApplyEraseResults(double budgetMs, Stopwatch sw)
     {
-        var sw = Stopwatch.StartNew();
         bool changed = false;
-        while (true)
+        while (_eraseResults.TryPeek(out var result))
         {
-            if (_eraseCurrent == null)
+            if (sw.Elapsed.TotalMilliseconds >= budgetMs &&
+                result.Replacements != null)
+                break;
+            if (!_eraseResults.TryDequeue(out result)) break;
+            if (result.Bounds != null) _eraseMaskBounds = result.Bounds;
+            if (result.Error != null)
             {
-                bool got = _eraseQueue.Count >
-                        EraseWorkQueue.MergeBacklogThreshold
-                    ? _eraseQueue.TryDequeueMerged(out var chunk)
-                    : _eraseQueue.TryDequeue(out chunk);
-                if (!got) break;
-                _eraseCurrent = chunk;
-                _eraseCurrentCandidates = ChunkCandidates(chunk);
-                _eraseCurrentIndex = 0;
+                _eraseWorkerError = result.Error;
+                ErrorLog.Append(result.Error,
+                    "ScreenInkCanvas erase worker");
             }
-            var current = _eraseCurrent.Value;
-            var candidates = _eraseCurrentCandidates!;
-            while (_eraseCurrentIndex < candidates.Count)
+            if (result.Replacements != null)
             {
-                var st = candidates[_eraseCurrentIndex++];
-                if (CutCandidate(st, current)) changed = true;
-                if (sw.Elapsed.TotalMilliseconds >= budgetMs)
+                foreach (var (old, pieces) in result.Replacements)
                 {
-                    if (_eraseCurrentIndex >= candidates.Count)
+                    int i = Strokes.IndexOf(old);
+                    if (i >= 0)
                     {
-                        _eraseCurrent = null;
-                        _eraseCurrentCandidates = null;
+                        Strokes.RemoveAt(i);
+                        Strokes.InsertRange(i, pieces);
                     }
-                    FlushDirtyEraseVisuals();
-                    UpdateErasePreview();
-                    if (changed) { SyncCommittedKey(); InvalidateVisual(); }
-                    return sw.Elapsed.TotalMilliseconds;
+                    _boundsCache.Remove(old);
+                    if (_strokeVisuals.TryGetValue(old, out var visual))
+                    {
+                        _strokeVisuals.Remove(old);
+                        if (!_visualMembers.TryGetValue(
+                                visual, out var members))
+                            members = new List<Stroke> { old };
+                        members.Remove(old);
+                        members.AddRange(pieces);
+                        _visualMembers[visual] = members;
+                        foreach (var piece in pieces)
+                            _strokeVisuals[piece] = visual;
+                        if (_eraseDirtyVisualSet.Add(visual))
+                            _eraseDirtyVisuals.Add(visual);
+                    }
+                    changed = true;
                 }
+                _eraseAppliedSeq = Math.Max(_eraseAppliedSeq, result.Seq);
             }
-            _eraseCurrent = null;
-            _eraseCurrentCandidates = null;
-            if (sw.Elapsed.TotalMilliseconds >= budgetMs) break;
         }
-        FlushDirtyEraseVisuals();
-        UpdateErasePreview();
-        if (changed) { SyncCommittedKey(); InvalidateVisual(); }
-        return sw.Elapsed.TotalMilliseconds;
+        return changed;
     }
 
-    /// <summary>Session strokes near the chunk, via the spatial
-    /// grid into a reused buffer (v0.6.6 scanned every stroke
-    /// and allocated a list per chunk).</summary>
-    private List<Stroke> ChunkCandidates(EraseWorkQueue.Chunk chunk)
+    /// <summary>Re-record dirty visuals, budgeted between
+    /// visuals (at least one per slice so it always drains).</summary>
+    private void FlushDirtyEraseVisuals(
+        double budgetMs = double.MaxValue, Stopwatch? sw = null)
     {
-        double reach = chunk.Radius + _eraseMaxHalfWidth + 1;
-        double minX = Math.Min(chunk.Ax, chunk.Bx) - reach;
-        double maxX = Math.Max(chunk.Ax, chunk.Bx) + reach;
-        double minY = Math.Min(chunk.Ay, chunk.By) - reach;
-        double maxY = Math.Max(chunk.Ay, chunk.By) + reach;
-        _eraseCandidateBuffer.Clear();
-        int stamp = ++_eraseStamp;
-        int x0 = (int)Math.Floor(minX / EraseCell), x1 = (int)Math.Floor(maxX / EraseCell);
-        int y0 = (int)Math.Floor(minY / EraseCell), y1 = (int)Math.Floor(maxY / EraseCell);
-        for (int gx = x0; gx <= x1; gx++)
-        for (int gy = y0; gy <= y1; gy++)
-            if (_eraseGrid.TryGetValue((gx, gy), out var list))
-                foreach (var st in list)
-                {
-                    if (_eraseSessionStrokes != null &&
-                        !_eraseSessionStrokes.Contains(st)) continue;
-                    if (_eraseSeen.TryGetValue(st, out int seen) &&
-                        seen == stamp) continue;
-                    _eraseSeen[st] = stamp;
-                    _eraseCandidateBuffer.Add(st);
-                }
-        return _eraseCandidateBuffer;
-    }
-
-    private bool CutCandidate(Stroke st, EraseWorkQueue.Chunk chunk)
-    {
-        if (_eraseSessionStrokes != null &&
-            !_eraseSessionStrokes.Contains(st)) return false;
-        if (!_boundsCache.TryGetValue(st, out var b))
-            _boundsCache[st] = b = ShapeGeometry.Bounds(st);
-        var pieces = EraserGeometry.SplitStrokeCapsule(
-            st, chunk.Ax, chunk.Ay, chunk.Bx, chunk.By, chunk.Radius, b);
-        if (pieces == null) return false;
-        // IndexOf only for strokes actually cut (was: every
-        // candidate, O(strokes) each).
-        int i = Strokes.IndexOf(st);
-        if (i < 0) return false;
-        Strokes.RemoveAt(i);
-        Strokes.InsertRange(i, pieces);
-        _boundsCache.Remove(st);
-        _eraseSessionStrokes?.Remove(st);
-        foreach (var piece in pieces)
+        bool first = true;
+        while (_eraseDirtyVisuals.Count > 0)
         {
-            _eraseSessionStrokes?.Add(piece);
-            IndexEraseStroke(piece);
-        }
-        if (_strokeVisuals.TryGetValue(st, out var visual))
-        {
-            _strokeVisuals.Remove(st);
-            if (!_visualMembers.TryGetValue(visual, out var members))
-                members = new List<Stroke> { st };
-            members.Remove(st);
-            members.AddRange(pieces);
-            _visualMembers[visual] = members;
-            foreach (var piece in pieces) _strokeVisuals[piece] = visual;
-            if (_eraseDirtyVisualSet.Add(visual))
-                _eraseDirtyVisuals.Add(visual);
-        }
-        return true;
-    }
-
-    /// <summary>Re-record each visual a cut touched, once per
-    /// frame slice (several cuts into one visual coalesce).</summary>
-    private void FlushDirtyEraseVisuals()
-    {
-        if (_eraseDirtyVisuals.Count == 0) return;
-        foreach (var visual in _eraseDirtyVisuals)
-        {
+            if (!first && sw != null &&
+                sw.Elapsed.TotalMilliseconds >= budgetMs)
+                return;
+            first = false;
+            var visual = _eraseDirtyVisuals[0];
+            _eraseDirtyVisuals.RemoveAt(0);
+            _eraseDirtyVisualSet.Remove(visual);
             CreditVisual(visual); // re-recorded as vector below
             using var dc = visual.RenderOpen();
             if (_visualMembers.TryGetValue(visual, out var members))
                 foreach (var member in members) DrawStroke(dc, member);
         }
-        _eraseDirtyVisuals.Clear();
-        _eraseDirtyVisualSet.Clear();
+        _eraseFlushedSeq = Math.Max(_eraseFlushedSeq, _eraseAppliedSeq);
+        int drop = 0;
+        while (drop < _erasePendingChunks.Count &&
+               _erasePendingChunks[drop].Seq <= _eraseFlushedSeq)
+            drop++;
+        if (drop > 0) _erasePendingChunks.RemoveRange(0, drop);
     }
 
-    /// <summary>Predicted mask tip while backlogged and moving
-    /// fast; preview only, never queued or cut.</summary>
+    /// <summary>Predicted mask tip while the cutter is behind
+    /// and moving fast; preview only, never queued or cut.</summary>
     private Point? PredictedEraseTip()
     {
         if (_eraseLast is not { } tip) return null;
@@ -473,21 +525,19 @@ public sealed class ScreenInkCanvas : FrameworkElement
         return new Point(x, y);
     }
 
-    /// <summary>Instant mask preview of the queued (not yet cut)
-    /// path: ONE merged polyline drawing per radius run, rebuilt
-    /// only when the queue signature changed (fresh brush on
-    /// change — mutating the old mask drawing never repainted
-    /// on the board).</summary>
+    /// <summary>Instant mask preview of the pending path: ONE
+    /// merged polyline, rebuilt only when the pending
+    /// signature changed.</summary>
     private void UpdateErasePreview()
     {
-        if (!ErasePending || ActualWidth <= 0)
+        if (_erasePendingChunks.Count == 0 || ActualWidth <= 0)
         {
             ClearErasePreview();
             return;
         }
         var predicted = PredictedEraseTip();
-        var sig = (_eraseCurrent?.Seq ?? 0, _eraseQueue.FirstSeq,
-                   _eraseQueue.LastSeq, _eraseQueue.Count,
+        var sig = (_erasePendingChunks[0].Seq, _eraseLastSeq,
+                   _erasePendingChunks.Count,
                    ActualWidth, ActualHeight,
                    Math.Round((predicted?.X ?? -1) / 4),
                    Math.Round((predicted?.Y ?? -1) / 4));
@@ -576,8 +626,7 @@ public sealed class ScreenInkCanvas : FrameworkElement
             AddMaskPoint(new Point(chunk.Bx, chunk.By));
         }
 
-        if (_eraseCurrent is { } current) MaskChunk(current);
-        foreach (var chunk in _eraseQueue.Pending) MaskChunk(chunk);
+        foreach (var chunk in _erasePendingChunks) MaskChunk(chunk);
         if (predicted is { } tip && haveRun) AddMaskPoint(tip);
         FlushRun();
         group.Freeze();
@@ -596,45 +645,32 @@ public sealed class ScreenInkCanvas : FrameworkElement
             dirtyMaxX + dirtyRadius, dirtyMaxY + dirtyRadius);
     }
 
-    /// <summary>v0.6.8 dirty-region mask (see PageCanvas): the
-    /// preview brush goes only on stroke visuals touching the
-    /// uncut path's dirty rectangle, so the mask raster is
-    /// clipped to those bounds instead of the full screen;
-    /// huge swipes fall back to one whole-layer mask.</summary>
+    /// <summary>Dirty-region mask (see PageCanvas): brush only
+    /// on stroke visuals touching the pending path's dirty
+    /// rectangle; bounds from the worker, whole-layer fallback
+    /// until they land or for huge swipes.</summary>
     private void ApplyEraseMask(Brush brush,
         double minX, double minY, double maxX, double maxY)
     {
         _maskVisualScratch.Clear();
-        if (_eraseSessionStrokes != null && maxX >= minX && maxY >= minY)
+        if (_eraseMaskBounds != null && maxX >= minX && maxY >= minY)
         {
-            double reach = _eraseMaxHalfWidth + 1;
-            int stamp = ++_eraseStamp;
-            int x0 = (int)Math.Floor((minX - reach) / EraseCell);
-            int x1 = (int)Math.Floor((maxX + reach) / EraseCell);
-            int y0 = (int)Math.Floor((minY - reach) / EraseCell);
-            int y1 = (int)Math.Floor((maxY + reach) / EraseCell);
-            for (int gx = x0; gx <= x1; gx++)
-            for (int gy = y0; gy <= y1; gy++)
-                if (_eraseGrid.TryGetValue((gx, gy), out var list))
-                    foreach (var st in list)
-                    {
-                        if (!_eraseSessionStrokes.Contains(st)) continue;
-                        if (_eraseSeen.TryGetValue(st, out int seen) &&
-                            seen == stamp) continue;
-                        _eraseSeen[st] = stamp;
-                        if (!_boundsCache.TryGetValue(st, out var b) ||
-                            !EraseMaskPolicy.Intersects(
-                                b.MinX, b.MinY, b.MaxX, b.MaxY,
-                                minX - reach, minY - reach,
-                                maxX + reach, maxY + reach))
-                            continue;
-                        if (_strokeVisuals.TryGetValue(st, out var visual))
-                            _maskVisualScratch.Add(visual);
-                    }
+            double reach = _eraseMaskMaxHalfWidth + 1;
+            foreach (var (st, b) in _eraseMaskBounds)
+            {
+                if (!EraseMaskPolicy.Intersects(
+                        b.MinX, b.MinY, b.MaxX, b.MaxY,
+                        minX - reach, minY - reach,
+                        maxX + reach, maxY + reach))
+                    continue;
+                if (_eraseVisualByStroke.TryGetValue(st, out var visual))
+                    _maskVisualScratch.Add(visual);
+            }
         }
         double dirtyArea = Math.Max(0, maxX - minX) *
                            Math.Max(0, maxY - minY);
-        if (!EraseMaskPolicy.UsePerVisualMask(
+        if (_eraseMaskBounds == null ||
+            !EraseMaskPolicy.UsePerVisualMask(
                 _maskVisualScratch.Count, dirtyArea,
                 ActualWidth * ActualHeight))
         {
@@ -665,7 +701,8 @@ public sealed class ScreenInkCanvas : FrameworkElement
         _eraseMaskedVisuals.Clear();
     }
 
-    /// <summary>Drain everything now (screenshot/clear moments).</summary>
+    /// <summary>Drain everything now (screenshot/clear moments):
+    /// wait for the background cutter, apply + flush all.</summary>
     public void FlushEraseQueue()
     {
         if (_eraseFrameHooked)
@@ -673,8 +710,18 @@ public sealed class ScreenInkCanvas : FrameworkElement
             CompositionTarget.Rendering -= OnEraseFrame;
             _eraseFrameHooked = false;
         }
-        ProcessEraseQueue(double.MaxValue);
-        _eraseSessionStrokes = null;
+        if (_eraseJobs != null)
+        {
+            var barrier = new TaskCompletionSource();
+            _eraseJobs.Writer.TryWrite(new EraseJob(
+                EraseJobKind.Barrier, Barrier: barrier));
+            barrier.Task.GetAwaiter().GetResult();
+        }
+        var sw = Stopwatch.StartNew();
+        bool changed = ApplyEraseResults(double.MaxValue, sw);
+        FlushDirtyEraseVisuals();
+        if (changed) SyncCommittedKey();
+        EndEraseSession();
         _eraseLast = null;
         ClearErasePreview();
         EraseQueueDrained?.Invoke();

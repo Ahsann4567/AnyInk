@@ -188,9 +188,14 @@ public sealed record HardwareProfile
                 AnimationsEnabled = false,
                 ToolbarCacheMaxScale = 1.0,
                 PageRenderOvershoot = 1.0,
-                PageRenderMaxWidthPx = 4608,
-                PageRenderMaxPixels = 8_000_000,
-                PageRenderMaxDpi = 275,
+                // Frame p95 ~33-50ms on the weak board: a
+                // 7-8 Mpx page bitmap re-scaled every pan/ink
+                // frame is the raster cost. 6 Mpx / 250 DPI
+                // still covers fit-width A4 (~1920px wide)
+                // near 1:1; deep zoom upscales slightly.
+                PageRenderMaxWidthPx = 3400,
+                PageRenderMaxPixels = 6_000_000,
+                PageRenderMaxDpi = 250,
                 PrefetchNeighbors = true,
                 PrefetchNextPreviewOnly = true,
                 ThumbnailByteBudget = 32L * 1024 * 1024,
@@ -204,7 +209,7 @@ public sealed record HardwareProfile
                 AutosaveDelayMs = 600,
                 AutosaveMaxDelayMs = 3000,
                 RenderDelayMs = 350,
-                GlassSampleThrottleMs = 600,
+                GlassSampleThrottleMs = 900,
                 ClockSampleThrottleMs = 500,
                 ShapePreviewImmediate = true,
                 EraseBudgetScale = 0.75,

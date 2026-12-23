@@ -36,7 +36,8 @@ public sealed class PptxConversion
     /// not cache them, so the next open reconverts instead of
     /// serving a white deck forever.</summary>
     public bool Cacheable => OpenSpeedLogic.PptxCacheable(
-        SlideCount, FailedSlides, BlankSlides);
+        SlideCount, FailedSlides, BlankSlides)
+        && !(ShapesTotal > 0 && ShapesFailed * 10 > ShapesTotal);
     public int ShapesTotal => Slides.Sum(s => s.ShapesTotal);
     public int ShapesDrawn => Slides.Sum(s => s.ShapesDrawn);
     public int ShapesHidden => Slides.Sum(s => s.ShapesHidden);
@@ -65,6 +66,15 @@ public sealed class PptxSlideDiagnostics
     public bool Retried;
     public bool Failed;
     public string? Error;
+    public List<string> FailedReasons = new();
+    /// <summary>Embedded images drawn on this slide, how many
+    /// were downscaled to their display-size target, and the
+    /// widest source vs stored widths (resolution reports are
+    /// explainable from the log alone).</summary>
+    public int Images;
+    public int ImagesDownscaled;
+    public int ImageMaxSourceWidth;
+    public int ImageMaxStoredWidth;
 
     public string Summary() =>
         $"slide {Index} ({PartPath}): shapes {ShapesDrawn}/{ShapesTotal} drawn, " +
@@ -76,7 +86,13 @@ public sealed class PptxSlideDiagnostics
         (AnimationDisabled ? ", animationDisabled" : "") +
         (Retried ? ", retried" : "") +
         (Failed ? ", FAILED" : "") +
-        (Error != null ? $", error: {Error}" : "");
+        (Error != null ? $", error: {Error}" : "") +
+        (FailedReasons.Count > 0 ? ", failedReasons: " +
+            string.Join(" | ", FailedReasons.Take(3)) : "") +
+        (Images > 0
+            ? $", images {Images} ({ImagesDownscaled} downscaled, " +
+              $"maxWidth {ImageMaxSourceWidth}->{ImageMaxStoredWidth})"
+            : "");
 }
 
 /// <summary>
@@ -261,9 +277,13 @@ internal static class PptxAnimationLogic
             }
             else if (child.Name.LocalName == "AlternateContent")
             {
-                var fallback = child.Elements().FirstOrDefault(
-                    e => e.Name.LocalName == "Fallback");
-                if (fallback != null) WalkShapes(fallback, visit);
+                // Mirror the renderer: Fallback branch, else the
+                // Choice branch when no Fallback exists.
+                var branch = child.Elements().FirstOrDefault(
+                        e => e.Name.LocalName == "Fallback")
+                    ?? child.Elements().FirstOrDefault(
+                        e => e.Name.LocalName == "Choice");
+                if (branch != null) WalkShapes(branch, visit);
             }
         }
     }
@@ -826,7 +846,6 @@ public static class PptxService
     private const long MaxEntryUncompressed = 128L * 1024 * 1024;
     private const long MaxXmlBytes = 32L * 1024 * 1024;
     private const int MaxSlides = 1000;
-    private const int WeakPcMaxImageWidth = 1600;
 
     private static readonly XNamespace P =
         "http://schemas.openxmlformats.org/presentationml/2006/main";
@@ -938,8 +957,16 @@ public static class PptxService
                    { Index = index, PartPath = slidePath };
         }
 
-        bool blank = diag.ShapesTotal > 0 && diag.ShapesDrawn == 0
-                     && (diag.ShapesHidden > 0 || diag.ShapesFailed > 0);
+        // Blank OR mostly-hidden: a drawn background shape must
+        // not mask content the animation state hid (the white
+        // slide the user saw). Retry when hidden+failed at
+        // least matches what was drawn.
+        bool blank = diag.ShapesTotal > 0
+                     && diag.ShapesHidden + diag.ShapesFailed > 0
+                     && (diag.ShapesDrawn == 0
+                         || (diag.ShapesHidden + diag.ShapesFailed >= 2
+                             && diag.ShapesHidden + diag.ShapesFailed
+                                > diag.ShapesDrawn));
         if (firstError == null && !blank) return diag;
         if (diag.Failed && firstError == null)
             return diag; // missing/corrupt part: retry cannot help
@@ -959,7 +986,27 @@ public static class PptxService
             retry.Animations = Math.Max(retry.Animations, diag.Animations);
             retry.Error = reason + "; retried with animation disabled" +
                           (retry.Error != null ? "; " + retry.Error : "");
-            return retry;
+            bool stillBlank = retry.ShapesTotal > 0
+                && retry.ShapesHidden + retry.ShapesFailed > 0
+                && (retry.ShapesDrawn == 0
+                    || (retry.ShapesHidden + retry.ShapesFailed >= 2
+                        && retry.ShapesHidden + retry.ShapesFailed
+                           > retry.ShapesDrawn));
+            if (!stillBlank) return retry;
+            // Last resort: authored-hidden content (click-to-
+            // reveal decks whose trigger we could not resolve)
+            // is drawn anyway. Visible content beats a white
+            // slide — this is why PPTX went white again: the
+            // authored retry kept the same hidden shapes hidden.
+            var showAll = renderer.RenderSlide(
+                gfx, slidePath, index, slideWidthPt, slideHeightPt,
+                applyAnimation: false, ignoreHidden: true);
+            showAll.Retried = true;
+            showAll.AnimationDisabled = true;
+            showAll.Animations = Math.Max(showAll.Animations, diag.Animations);
+            showAll.Error = retry.Error +
+                "; still blank, show-all fallback used";
+            return showAll;
         }
         catch (Exception ex)
         {
@@ -1467,6 +1514,33 @@ public static class PptxService
                 rot, Flag(xfrm.Attribute("flipH")), Flag(xfrm.Attribute("flipV")));
     }
 
+    /// <summary>Shape xfrm merged over the inherited placeholder
+    /// xfrm piece by piece (off / ext / rot / flip). A slide
+    /// placeholder often carries only off (moved) or only ext
+    /// (resized); taking either xfrm whole returned null and
+    /// the shape vanished.</summary>
+    private static (PptxLogic.PptxRect Rect, double RotationDeg,
+                    bool FlipH, bool FlipV)? XfrmMerged(
+        XElement? xfrm, XElement? inheritedXfrm)
+    {
+        if (Xfrm(xfrm) is { } own) return own;
+        if (xfrm == null) return Xfrm(inheritedXfrm);
+        var merged = new XElement(A + "xfrm",
+            xfrm.Attributes(),
+            xfrm.Element(A + "off") ?? inheritedXfrm?.Element(A + "off"),
+            xfrm.Element(A + "ext") ?? inheritedXfrm?.Element(A + "ext"));
+        if (merged.Attribute("rot") == null &&
+            inheritedXfrm?.Attribute("rot") != null)
+            merged.SetAttributeValue("rot",
+                inheritedXfrm.Attribute("rot")!.Value);
+        foreach (string flip in new[] { "flipH", "flipV" })
+            if (merged.Attribute(flip) == null &&
+                inheritedXfrm?.Attribute(flip) != null)
+                merged.SetAttributeValue(flip,
+                    inheritedXfrm.Attribute(flip)!.Value);
+        return Xfrm(merged);
+    }
+
     // ── Per-deck renderer (holds the font cache) ─────────────────────
 
     private sealed class SlideRenderer
@@ -1476,6 +1550,53 @@ public static class PptxService
         private readonly Dictionary<(string Family, double Size, bool Bold, bool Italic), XFont>
             _fonts = new();
         private readonly Dictionary<string, SlideContext> _contexts = new();
+        // Import-speed caches: layout/master/theme XML, rels and
+        // media were re-read/re-parsed for EVERY slide (53-slide
+        // deck = 53x the same master/theme/layout parse), and a
+        // repeated background image was re-decoded/re-encoded
+        // per slide. One parse/decode per part per conversion.
+        private readonly Dictionary<string, XDocument?> _xmlCache = new();
+        private readonly Dictionary<string, Dictionary<string, string>>
+            _relsCache = new();
+        private readonly Dictionary<string,
+            Dictionary<string, (string Part, string Type)>>
+            _relsTypedCache = new();
+        private readonly Dictionary<string, byte[]?> _mediaCache = new();
+        private readonly Dictionary<(int Ref, int Length, int Width),
+            byte[]?> _preparedCache = new();
+        private readonly Dictionary<string, SlideContext>
+            _layoutContexts = new();
+
+        private XDocument? Xml(string part)
+        {
+            if (!_xmlCache.TryGetValue(part, out var doc))
+                _xmlCache[part] = doc = ReadXml(_parts, part);
+            return doc;
+        }
+        private Dictionary<string, string> Rels(string part)
+        {
+            if (!_relsCache.TryGetValue(part, out var rels))
+                _relsCache[part] = rels = Relationships(_parts, part);
+            return rels;
+        }
+        private string? RelatedCached(string owner, string suffix)
+        {
+            if (!_relsTypedCache.TryGetValue(owner, out var rels))
+                _relsTypedCache[owner] = rels =
+                    RelationshipsTyped(_parts, owner);
+            foreach (var (_, (part, type)) in rels)
+                if (type.EndsWith(suffix,
+                        StringComparison.OrdinalIgnoreCase))
+                    return part;
+            return null;
+        }
+        private byte[]? Media(string part)
+        {
+            if (!_mediaCache.TryGetValue(part, out var bytes))
+                _mediaCache[part] = bytes =
+                    ReadPart(_parts, part, MaxEntryUncompressed);
+            return bytes;
+        }
         private SlideContext _ctx = new();
         // Animation final state for the slide tree being drawn.
         // Master/layout trees never apply it: timing targets slide
@@ -1488,6 +1609,7 @@ public static class PptxService
             _animShapes = new();
         private readonly Dictionary<int, int> _occurrences = new();
         private bool _inSlideTree;
+        private bool _ignoreHidden;
         private double _slideWidthPt, _slideHeightPt;
         private PptxSlideDiagnostics _diag = new();
 
@@ -1504,35 +1626,45 @@ public static class PptxService
         private SlideContext ContextFor(string slidePath)
         {
             if (_contexts.TryGetValue(slidePath, out var cached)) return cached;
+            string? layoutPath =
+                RelatedCached(slidePath, "/slideLayout");
+            if (layoutPath != null
+                && _layoutContexts.TryGetValue(layoutPath, out var shared))
+            {
+                _contexts[slidePath] = shared;
+                return shared;
+            }
             var ctx = new SlideContext();
-            ctx.LayoutPath = RelatedPart(_parts, slidePath, "/slideLayout");
+            ctx.LayoutPath = layoutPath;
             if (ctx.LayoutPath != null)
             {
-                ctx.LayoutDoc = ReadXml(_parts, ctx.LayoutPath);
-                ctx.MasterPath = RelatedPart(_parts, ctx.LayoutPath, "/slideMaster");
+                ctx.LayoutDoc = Xml(ctx.LayoutPath);
+                ctx.MasterPath = RelatedCached(ctx.LayoutPath, "/slideMaster");
             }
-            ctx.MasterPath ??= RelatedPart(_parts, "ppt/presentation.xml", "/slideMaster")
+            ctx.MasterPath ??= RelatedCached("ppt/presentation.xml", "/slideMaster")
                 ?? _parts.Keys.FirstOrDefault(k =>
                     k.StartsWith("ppt/slideMasters/", StringComparison.OrdinalIgnoreCase)
                     && k.EndsWith(".xml", StringComparison.OrdinalIgnoreCase));
             if (ctx.MasterPath != null)
             {
-                ctx.MasterDoc = ReadXml(_parts, ctx.MasterPath);
+                ctx.MasterDoc = Xml(ctx.MasterPath);
                 var clrMap = ctx.MasterDoc?.Root?.Element(P + "clrMap");
                 if (clrMap != null)
                     foreach (var attr in clrMap.Attributes())
                         ctx.ClrMap[attr.Name.LocalName] = attr.Value;
                 ctx.TxStyles = ctx.MasterDoc?.Root?.Element(P + "txStyles");
-                string? themePath = RelatedPart(_parts, ctx.MasterPath, "/theme")
+                string? themePath = RelatedCached(ctx.MasterPath, "/theme")
                     ?? _parts.Keys.FirstOrDefault(k =>
                         k.StartsWith("ppt/theme/", StringComparison.OrdinalIgnoreCase)
                         && k.EndsWith(".xml", StringComparison.OrdinalIgnoreCase));
                 if (themePath != null)
-                    ctx.Theme = ParseTheme(ReadXml(_parts, themePath));
+                    ctx.Theme = ParseTheme(Xml(themePath));
             }
             ctx.LayoutPlaceholders = PlaceholdersOf(ctx.LayoutDoc);
             ctx.MasterPlaceholders = PlaceholdersOf(ctx.MasterDoc);
             _contexts[slidePath] = ctx;
+            if (ctx.LayoutPath != null)
+                _layoutContexts[ctx.LayoutPath] = ctx;
             return ctx;
         }
 
@@ -1546,8 +1678,9 @@ public static class PptxService
         public PptxSlideDiagnostics RenderSlide(
             XGraphics gfx, string slidePath, int index,
             double slideWidthPt, double slideHeightPt,
-            bool applyAnimation)
+            bool applyAnimation, bool ignoreHidden = false)
         {
+            _ignoreHidden = ignoreHidden;
             _diag = new PptxSlideDiagnostics
             {
                 Index = index,
@@ -1557,7 +1690,7 @@ public static class PptxService
             LastDiagnostics = _diag;
             _slideWidthPt = slideWidthPt;
             _slideHeightPt = slideHeightPt;
-            var doc = ReadXml(_parts, slidePath);
+            var doc = Xml(slidePath);
             var root = doc?.Root;
             if (root == null)
             {
@@ -1599,6 +1732,9 @@ public static class PptxService
             _diag.DuplicateShapeIds = anim.DuplicateShapeIds;
             _diag.ProtectedBackgrounds = anim.ProtectedBackgrounds;
 
+            if (_ignoreHidden)
+                gfx.DrawRectangle(XBrushes.White, 0, 0,
+                                  slideWidthPt, slideHeightPt);
             DrawBackground(gfx, root, slideWidthPt, slideHeightPt);
 
             bool showMaster = !string.Equals(
@@ -1625,7 +1761,7 @@ public static class PptxService
             _inSlideTree = isSlideTree;
             var spTree = doc.Root?.Element(P + "cSld")?.Element(P + "spTree");
             if (spTree == null) return;
-            var rels = Relationships(_parts, partPath);
+            var rels = Rels(partPath);
             foreach (var shape in spTree.Elements())
             {
                 if (skipPlaceholders && IsPlaceholder(shape)) continue;
@@ -1660,7 +1796,7 @@ public static class PptxService
                 if (bg == null) continue;
                 string owner = path ?? "";
                 var rels = owner.Length > 0
-                    ? Relationships(_parts, owner)
+                    ? Rels(owner)
                     : new Dictionary<string, string>();
                 if (DrawFillRect(gfx, bg, rels, new PptxLogic.PptxRect(0, 0, w, h)))
                     return;
@@ -1696,7 +1832,7 @@ public static class PptxService
             string? embed = (string?)blip?.Attribute(R + "embed");
             if (embed != null && rels.TryGetValue(embed, out string? media))
             {
-                byte[]? bytes = ReadPart(_parts, media, MaxEntryUncompressed);
+                byte[]? bytes = Media(media);
                 if (bytes is { Length: > 0 } && DrawImageBytes(gfx, bytes, rect))
                     return true;
             }
@@ -1709,28 +1845,70 @@ public static class PptxService
             return false;
         }
 
+        /// <summary>Draw image bytes into rect, honouring an
+        /// a:srcRect crop (fractions trimmed per side) and
+        /// flipH/flipV. Crop: the full image is scaled so the
+        /// surviving region fills rect, clipped to rect —
+        /// ignoring srcRect stretched the whole picture into
+        /// the frame (misaligned/distorted designs).</summary>
         private bool DrawImageBytes(XGraphics gfx, byte[] bytes,
-                                    PptxLogic.PptxRect rect)
+                                    PptxLogic.PptxRect rect,
+                                    (double L, double T, double R, double B)?
+                                        crop = null,
+                                    bool flipH = false, bool flipV = false)
         {
-            if (_weakPc) bytes = DownscaleIfWide(bytes) ?? bytes;
-            try
+            var dest = crop is { } c
+                ? PptxLogic.CroppedImageDest(rect, c.L, c.T, c.R, c.B)
+                : rect;
+            bytes = PrepareImage(bytes, dest.Width) ?? bytes;
+            bool Draw(byte[] data)
             {
-                using var image = XImage.FromStream(() => new MemoryStream(bytes));
-                gfx.DrawImage(image, rect.X, rect.Y, rect.Width, rect.Height);
-                return true;
-            }
-            catch
-            {
-                byte[]? png = ReencodePng(bytes, _weakPc ? WeakPcMaxImageWidth : 0);
-                if (png == null) return false;
+                using var image = XImage.FromStream(
+                    () => new MemoryStream(data));
+                var state = gfx.Save();
                 try
                 {
-                    using var image = XImage.FromStream(() => new MemoryStream(png));
-                    gfx.DrawImage(image, rect.X, rect.Y, rect.Width, rect.Height);
-                    return true;
+                    if (crop != null)
+                        gfx.IntersectClip(new XRect(
+                            rect.X, rect.Y, rect.Width, rect.Height));
+                    if (flipH || flipV)
+                    {
+                        double cx = rect.X + rect.Width / 2;
+                        double cy = rect.Y + rect.Height / 2;
+                        gfx.TranslateTransform(cx, cy);
+                        gfx.ScaleTransform(flipH ? -1 : 1,
+                                           flipV ? -1 : 1);
+                        gfx.TranslateTransform(-cx, -cy);
+                    }
+                    gfx.DrawImage(image, dest.X, dest.Y,
+                                  dest.Width, dest.Height);
                 }
+                finally { gfx.Restore(state); }
+                return true;
+            }
+            try { return Draw(bytes); }
+            catch
+            {
+                byte[]? png = ReencodeImage(bytes, dest.Width);
+                if (png == null) return false;
+                try { return Draw(png); }
                 catch { return false; }
             }
+        }
+
+        /// <summary>a:srcRect crop fractions (XML units are
+        /// 1000ths of a percent: 100000 = 100%), or null when
+        /// absent/all-zero.</summary>
+        private static (double L, double T, double R, double B)?
+            SrcRectCrop(XElement? blipFill)
+        {
+            var src = blipFill?.Element(A + "srcRect");
+            if (src == null) return null;
+            double F(string name) =>
+                Math.Clamp((Num(src.Attribute(name)) ?? 0) / 100000.0,
+                           0, 0.99);
+            var crop = (F("l"), F("t"), F("r"), F("b"));
+            return crop is (0, 0, 0, 0) ? null : crop;
         }
 
         private void DrawShape(XGraphics gfx, XElement shape,
@@ -1742,10 +1920,15 @@ public static class PptxService
                 // SmartArt/diagram fallback carries plain shapes;
                 // the wrapper itself is not counted, its fallback
                 // children are (matching Resolve's seeding walk).
-                var fallback = shape.Elements()
-                    .FirstOrDefault(e => e.Name.LocalName == "Fallback");
-                if (fallback != null)
-                    foreach (var child in fallback.Elements())
+                // Some generators emit only the Choice branch
+                // (plain shapes inside): draw those rather than
+                // dropping the block entirely.
+                var branch = shape.Elements()
+                    .FirstOrDefault(e => e.Name.LocalName == "Fallback")
+                    ?? shape.Elements()
+                        .FirstOrDefault(e => e.Name.LocalName == "Choice");
+                if (branch != null)
+                    foreach (var child in branch.Elements())
                         DrawShape(gfx, child, rels, transform);
                 return;
             }
@@ -1798,7 +1981,7 @@ public static class PptxService
                         _diag.ProtectedBackgrounds++;
                     else hidden = true;
                 }
-                if (hidden)
+                if (hidden && !_ignoreHidden)
                 {
                     if (_inSlideTree)
                     {
@@ -1809,33 +1992,52 @@ public static class PptxService
                     return;
                 }
 
-                switch (shape.Name.LocalName)
+                bool drawn = shape.Name.LocalName switch
                 {
-                    case "grpSp":
-                        DrawGroup(gfx, shape, rels, transform);
-                        break;
-                    case "pic":
-                        DrawPicture(gfx, shape, rels, transform);
-                        break;
-                    case "sp":
-                    case "cxnSp":
-                        DrawAutoshape(gfx, shape, rels, transform,
-                            animState is { HiddenParagraphs.Count: > 0 }
-                                ? animState.HiddenParagraphs : null);
-                        break;
-                    case "graphicFrame":
-                        DrawGraphicFrame(gfx, shape, rels, transform);
-                        break;
-                }
+                    "grpSp" => DrawGroupCounted(gfx, shape, rels, transform),
+                    "pic" => DrawPicture(gfx, shape, rels, transform),
+                    "sp" or "cxnSp" => DrawAutoshape(
+                        gfx, shape, rels, transform,
+                        !_ignoreHidden && animState is { HiddenParagraphs.Count: > 0 }
+                            ? animState.HiddenParagraphs : null),
+                    "graphicFrame" => DrawGraphicFrame(
+                        gfx, shape, rels, transform),
+                    _ => true
+                };
                 if (!isGroup)
                 {
-                    if (_inSlideTree) _diag.ShapesDrawn++;
-                    else _diag.MasterShapesDrawn++;
+                    if (drawn)
+                    {
+                        if (_inSlideTree) _diag.ShapesDrawn++;
+                        else _diag.MasterShapesDrawn++;
+                    }
+                    else if (_inSlideTree)
+                    {
+                        // Silent no-geometry return: counted
+                        // drawn before, so a vanished shape was
+                        // invisible in the log. Count it failed
+                        // with the reason instead.
+                        _diag.ShapesFailed++;
+                        string reason = shape.Name.LocalName +
+                            ": no usable geometry (xfrm missing/" +
+                            "degenerate, nothing painted)";
+                        if (_diag.FailedReasons.Count < 5 &&
+                            !_diag.FailedReasons.Contains(reason))
+                            _diag.FailedReasons.Add(reason);
+                    }
                 }
             }
-            catch
+            catch (Exception ex)
             {
-                if (_inSlideTree && !isGroup) _diag.ShapesFailed++;
+                if (_inSlideTree && !isGroup)
+                {
+                    _diag.ShapesFailed++;
+                    string reason = shape.Name.LocalName + ": " +
+                        ex.GetType().Name + ": " + ex.Message;
+                    if (_diag.FailedReasons.Count < 5 &&
+                        !_diag.FailedReasons.Contains(reason))
+                        _diag.FailedReasons.Add(reason);
+                }
                 throw;
             }
         }
@@ -1855,15 +2057,25 @@ public static class PptxService
             });
         }
 
-        private void DrawGraphicFrame(XGraphics gfx, XElement frame,
+        private bool DrawGraphicFrame(XGraphics gfx, XElement frame,
                                       Dictionary<string, string> rels,
                                       PptxLogic.PptxTransform transform)
         {
             var xfrmEl = frame.Element(P + "xfrm");
-            if (Xfrm(xfrmEl) is not { } xf) return;
+            if (Xfrm(xfrmEl) is not { } xf) return false;
             var rect = transform.MapRect(xf.Rect);
             var tbl = frame.Descendants(A + "tbl").FirstOrDefault();
-            if (tbl != null) { DrawTable(gfx, tbl, rect); return; }
+            if (tbl != null)
+            {
+                // Table rotation was ignored (placeholder box
+                // honoured it); cell text scales with the frame.
+                bool ok = false;
+                WithRotation(gfx, rect, xf.RotationDeg, () =>
+                    ok = DrawTable(gfx, tbl, rect,
+                                   Math.Abs(transform.Sx),
+                                   Math.Abs(transform.Sy)));
+                return ok;
+            }
             // Chart / SmartArt without fallback: visible placeholder so
             // the slide does not silently lose the content block.
             string name = (string?)frame.Element(P + "nvGraphicFramePr")
@@ -1879,42 +2091,91 @@ public static class PptxService
                                rect.X + rect.Width / 2, rect.Y + rect.Height / 2,
                                XStringFormats.Center);
             });
+            return true;
         }
 
-        private void DrawTable(XGraphics gfx, XElement tbl,
-                               PptxLogic.PptxRect rect)
+        private bool DrawTable(XGraphics gfx, XElement tbl,
+                               PptxLogic.PptxRect rect,
+                               double scaleX = 1, double scaleY = 1)
         {
             var cols = tbl.Element(A + "tblGrid")?.Elements(A + "gridCol")
                 .Select(c => PptxLogic.EmuToPt(Num(c.Attribute("w")) ?? 0))
                 .ToList() ?? new();
             var rows = tbl.Elements(A + "tr").ToList();
-            if (cols.Count == 0 || rows.Count == 0) return;
+            if (cols.Count == 0 || rows.Count == 0) return false;
             double totalW = cols.Sum(), totalH = rows.Sum(
                 r => PptxLogic.EmuToPt(Num(r.Attribute("h")) ?? 0));
-            if (totalW <= 0 || totalH <= 0) return;
+            if (totalW <= 0 || totalH <= 0) return false;
+            var rowHeights = rows.Select(r =>
+                PptxLogic.EmuToPt(Num(r.Attribute("h")) ?? 0)
+                / totalH * rect.Height).ToList();
             double y = rect.Y;
-            foreach (var row in rows)
+            for (int ri = 0; ri < rows.Count; ri++)
             {
-                double rowH = PptxLogic.EmuToPt(Num(row.Attribute("h")) ?? 0)
-                              / totalH * rect.Height;
+                double rowH = rowHeights[ri];
                 double x = rect.X;
-                var cells = row.Elements(A + "tc").ToList();
-                for (int i = 0; i < cells.Count && i < cols.Count; i++)
+                int ci = 0;
+                foreach (var cell in rows[ri].Elements(A + "tc"))
                 {
-                    double colW = cols[i] / totalW * rect.Width;
-                    var cellRect = new PptxLogic.PptxRect(x, y, colW, rowH);
-                    var tcPr = cells[i].Element(A + "tcPr");
-                    if (FillColor(tcPr, _ctx) is XColor fill)
-                        gfx.DrawRectangle(new XSolidBrush(fill),
-                            cellRect.X, cellRect.Y, cellRect.Width, cellRect.Height);
-                    gfx.DrawRectangle(new XPen(XColors.Gray, 0.5),
-                        cellRect.X, cellRect.Y, cellRect.Width, cellRect.Height);
-                    var txBody = cells[i].Element(A + "txBody");
-                    if (txBody != null) DrawText(gfx, txBody, cellRect, 1, null);
+                    if (ci >= cols.Count) break;
+                    // Merged cells: gridSpan/rowSpan size the
+                    // master cell; hMerge/vMerge cells are
+                    // covered by it and must not paint or
+                    // consume a fresh column slot beyond their
+                    // own (ignoring this shifted every cell
+                    // after a merge).
+                    int gridSpan = Math.Max(1,
+                        (int)(Num(cell.Attribute("gridSpan")) ?? 1));
+                    int rowSpan = Math.Max(1,
+                        (int)(Num(cell.Attribute("rowSpan")) ?? 1));
+                    // hMerge placeholder: the master cell's
+                    // gridSpan already advanced x/ci past it.
+                    if (Flag(cell.Attribute("hMerge"))) continue;
+                    // vMerge placeholder occupies its column in
+                    // this row (master was in a row above):
+                    // advance past it, paint nothing.
+                    if (Flag(cell.Attribute("vMerge")))
+                    {
+                        x += cols.Skip(ci).Take(gridSpan).Sum()
+                             / totalW * rect.Width;
+                        ci += gridSpan;
+                        continue;
+                    }
+                    double colW = cols.Skip(ci).Take(gridSpan).Sum()
+                                  / totalW * rect.Width;
+                    {
+
+                        double cellH = rowHeights.Skip(ri)
+                            .Take(rowSpan).Sum();
+                        var cellRect = new PptxLogic.PptxRect(
+                            x, y, colW, cellH);
+                        var tcPr = cell.Element(A + "tcPr");
+                        if (FillColor(tcPr, _ctx) is XColor fill)
+                            gfx.DrawRectangle(new XSolidBrush(fill),
+                                cellRect.X, cellRect.Y,
+                                cellRect.Width, cellRect.Height);
+                        gfx.DrawRectangle(new XPen(XColors.Gray, 0.5),
+                            cellRect.X, cellRect.Y,
+                            cellRect.Width, cellRect.Height);
+                        var txBody = cell.Element(A + "txBody");
+                        if (txBody != null)
+                            DrawText(gfx, txBody, cellRect, scaleY,
+                                     null, scaleX: scaleX);
+                    }
                     x += colW;
+                    ci += gridSpan;
                 }
                 y += rowH;
             }
+            return true;
+        }
+
+        private bool DrawGroupCounted(XGraphics gfx, XElement group,
+                                      Dictionary<string, string> rels,
+                                      PptxLogic.PptxTransform transform)
+        {
+            DrawGroup(gfx, group, rels, transform);
+            return true; // children count themselves
         }
 
         private void DrawGroup(XGraphics gfx, XElement group,
@@ -1923,6 +2184,8 @@ public static class PptxService
         {
             var xfrm = group.Element(P + "grpSpPr")?.Element(A + "xfrm");
             var child = transform;
+            double rotation = 0;
+            var groupRect = new PptxLogic.PptxRect(0, 0, 0, 0);
             if (Xfrm(xfrm) is { } g)
             {
                 var chOff = xfrm!.Element(A + "chOff");
@@ -1932,47 +2195,57 @@ public static class PptxService
                     PptxLogic.EmuToPt(Num(chOff?.Attribute("y")) ?? 0),
                     PptxLogic.EmuToPt(Num(chExt?.Attribute("cx")) ?? 0),
                     PptxLogic.EmuToPt(Num(chExt?.Attribute("cy")) ?? 0));
-                child = transform.ComposeGroup(g.Rect, chRect);
+                child = transform.ComposeGroup(g.Rect, chRect,
+                                               g.FlipH, g.FlipV);
+                rotation = g.RotationDeg;
+                groupRect = transform.MapRect(g.Rect);
             }
             // With no usable group xfrm we still recurse, ignoring the
             // transform, rather than dropping the whole group.
-            foreach (var shape in group.Elements())
+            // Group rotation rotates the whole child layout
+            // around the group centre (it was ignored, so
+            // rotated groups rendered unrotated/misaligned).
+            WithRotation(gfx, groupRect, rotation, () =>
             {
-                if (shape.Name.LocalName == "grpSpPr") continue;
-                try { DrawShape(gfx, shape, rels, child); }
-                catch { /* skip broken child */ }
-            }
+                foreach (var shape in group.Elements())
+                {
+                    if (shape.Name.LocalName == "grpSpPr") continue;
+                    try { DrawShape(gfx, shape, rels, child); }
+                    catch { /* skip broken child */ }
+                }
+            });
         }
 
-        private void DrawPicture(XGraphics gfx, XElement pic,
+        private bool DrawPicture(XGraphics gfx, XElement pic,
                                  Dictionary<string, string> rels,
                                  PptxLogic.PptxTransform transform)
         {
             var spPr = pic.Element(P + "spPr");
-            var xfOpt = Xfrm(spPr?.Element(A + "xfrm"));
-            if (xfOpt == null && IsPlaceholder(pic))
-            {
-                var inherited = InheritedPlaceholder(_ctx, pic);
-                xfOpt = Xfrm(inherited?.Element(P + "spPr")?.Element(A + "xfrm"));
-            }
-            if (xfOpt is not { } xf) return;
+            var xfOpt = XfrmMerged(spPr?.Element(A + "xfrm"),
+                IsPlaceholder(pic)
+                    ? InheritedPlaceholder(_ctx, pic)
+                        ?.Element(P + "spPr")?.Element(A + "xfrm")
+                    : null);
+            if (xfOpt is not { } xf) return false;
             var rect = transform.MapRect(xf.Rect);
-            if (rect.Width <= 0 || rect.Height <= 0) return;
+            if (rect.Width <= 0 || rect.Height <= 0) return false;
 
             bool isVideo = pic.Descendants().Any(e =>
                 e.Name.LocalName is "videoFile" or "audioFile")
                 || PlaceholderKey(pic).Type == "media";
-            string? embed = (string?)pic
-                .Element(P + "blipFill")?.Element(A + "blip")
+            var blipFill = pic.Element(P + "blipFill");
+            string? embed = (string?)blipFill?.Element(A + "blip")
                 ?.Attribute(R + "embed");
             byte[]? bytes = null;
             if (embed != null && rels.TryGetValue(embed, out string? mediaPart))
-                bytes = ReadPart(_parts, mediaPart, MaxEntryUncompressed);
+                bytes = Media(mediaPart);
 
             WithRotation(gfx, rect, xf.RotationDeg, () =>
             {
                 bool drawn = bytes is { Length: > 0 }
-                             && DrawImageBytes(gfx, bytes, rect);
+                             && DrawImageBytes(gfx, bytes, rect,
+                                               SrcRectCrop(blipFill),
+                                               xf.FlipH, xf.FlipV);
                 if (!drawn)
                 {
                     // Video/media with no poster frame in the deck (or an
@@ -1986,6 +2259,7 @@ public static class PptxService
                 }
                 if (isVideo) DrawPlayBadge(gfx, rect);
             });
+            return true;
         }
 
         private static void DrawPlayBadge(XGraphics gfx, PptxLogic.PptxRect rect)
@@ -2005,7 +2279,7 @@ public static class PptxService
             gfx.DrawPolygon(new XSolidBrush(XColors.White), tri, XFillMode.Winding);
         }
 
-        private void DrawAutoshape(XGraphics gfx, XElement shape,
+        private bool DrawAutoshape(XGraphics gfx, XElement shape,
                                    Dictionary<string, string> rels,
                                    PptxLogic.PptxTransform transform,
                                    IReadOnlySet<int>? hiddenParagraphs = null)
@@ -2013,10 +2287,10 @@ public static class PptxService
             var spPr = shape.Element(P + "spPr");
             XElement? inherited = IsPlaceholder(shape)
                 ? InheritedPlaceholder(_ctx, shape) : null;
-            var xfOpt = Xfrm(spPr?.Element(A + "xfrm"))
-                        ?? Xfrm(inherited?.Element(P + "spPr")
-                                    ?.Element(A + "xfrm"));
-            if (xfOpt is not { } xf) return;
+            var xfOpt = XfrmMerged(spPr?.Element(A + "xfrm"),
+                                   inherited?.Element(P + "spPr")
+                                       ?.Element(A + "xfrm"));
+            if (xfOpt is not { } xf) return false;
             var rect = transform.MapRect(xf.Rect);
 
             string preset = (string?)spPr?
@@ -2083,30 +2357,47 @@ public static class PptxService
                 .Any(t => !string.IsNullOrWhiteSpace(t.Value));
             // Empty slide placeholders show prompt text in PowerPoint's
             // editor only; never paint their inherited box/text.
-            if (isPlaceholder && !hasText && fill == null) return;
+            if (isPlaceholder && !hasText && fill == null) return true;
 
             WithRotation(gfx, rect, xf.RotationDeg, () =>
             {
                 // Picture-filled shape (common for designed backgrounds).
-                string? blipEmbed = (string?)spPr?.Element(A + "blipFill")
+                var blipFill = spPr?.Element(A + "blipFill");
+                string? blipEmbed = (string?)blipFill
                     ?.Element(A + "blip")?.Attribute(R + "embed");
                 bool pictureFilled = false;
                 if (blipEmbed != null
                     && rels.TryGetValue(blipEmbed, out string? mediaPart))
                 {
-                    byte[]? bytes = ReadPart(_parts, mediaPart,
-                                             MaxEntryUncompressed);
+                    byte[]? bytes = Media(mediaPart);
                     if (bytes is { Length: > 0 })
-                        pictureFilled = DrawImageBytes(gfx, bytes, rect);
+                        pictureFilled = DrawImageBytes(
+                            gfx, bytes, rect, SrcRectCrop(blipFill),
+                            xf.FlipH, xf.FlipV);
                 }
                 if (!pictureFilled)
-                    DrawPreset(gfx, preset, rect, xf.FlipH, xf.FlipV,
-                               fill, lineColor, lineWidth);
+                {
+                    // a:custGeom freeform: draw its real path.
+                    // It has no prstGeom, so it used to fall to
+                    // the bounding rectangle — or vanish when
+                    // no default fill applied.
+                    var custGeom = spPr?.Element(A + "custGeom")
+                        ?? inherited?.Element(P + "spPr")
+                            ?.Element(A + "custGeom");
+                    if (custGeom == null ||
+                        !DrawCustomGeometry(gfx, custGeom, rect,
+                                            xf.FlipH, xf.FlipV,
+                                            fill, lineColor, lineWidth))
+                        DrawPreset(gfx, preset, rect, xf.FlipH, xf.FlipV,
+                                   fill, lineColor, lineWidth);
+                }
                 if (txBody != null)
                     DrawText(gfx, txBody, rect, Math.Abs(transform.Sy),
                              new TextDefaults(shape, inherited, _ctx),
-                             hiddenParagraphs);
+                             hiddenParagraphs,
+                             scaleX: Math.Abs(transform.Sx));
             });
+            return true;
         }
 
         /// <summary>Where a shape's text defaults come from: its own
@@ -2144,11 +2435,134 @@ public static class PptxService
             }
         }
 
+        /// <summary>Draw an a:custGeom freeform path (moveTo /
+        /// lnTo / cubicBezTo / quadBezTo / close) scaled from
+        /// path coordinates into the shape rect. Returns false
+        /// when the geometry carries no usable path, so the
+        /// caller can fall back to the bounding preset.</summary>
+        private static bool DrawCustomGeometry(
+            XGraphics gfx, XElement custGeom, PptxLogic.PptxRect rect,
+            bool flipH, bool flipV,
+            XColor? fill, XColor? line, double lineWidth)
+        {
+            XBrush? brush = fill is XColor f ? new XSolidBrush(f) : null;
+            XPen? pen = line is XColor l
+                ? new XPen(l, lineWidth)
+                    { LineCap = XLineCap.Round, LineJoin = XLineJoin.Round }
+                : null;
+            if (brush == null && pen == null) return false;
+            var paths = custGeom.Element(A + "pathLst")
+                ?.Elements(A + "path").ToList();
+            if (paths is not { Count: > 0 }) return false;
+            bool drew = false;
+            foreach (var pathEl in paths)
+            {
+                double pathW = Num(pathEl.Attribute("w")) ?? 0;
+                double pathH = Num(pathEl.Attribute("h")) ?? 0;
+                // No path size: coordinates are EMU in shape
+                // space; scale by the shape's own extent.
+                if (pathW <= 0) pathW = rect.Width * PptxLogic.EmuPerPoint;
+                if (pathH <= 0) pathH = rect.Height * PptxLogic.EmuPerPoint;
+                bool pathFill = !string.Equals(
+                    (string?)pathEl.Attribute("fill"), "none",
+                    StringComparison.OrdinalIgnoreCase);
+                bool pathStroke = !string.Equals(
+                    (string?)pathEl.Attribute("stroke"), "0",
+                    StringComparison.OrdinalIgnoreCase);
+                var path = new XGraphicsPath();
+                XPoint? current = null, start = null;
+                XPoint Pt(XElement? pt)
+                {
+                    double px = Num(pt?.Attribute("x")) ?? 0;
+                    double py = Num(pt?.Attribute("y")) ?? 0;
+                    var (x, y) = PptxLogic.CustomPathPoint(
+                        px, py, pathW, pathH, rect, flipH, flipV);
+                    return new XPoint(x, y);
+                }
+                foreach (var cmd in pathEl.Elements())
+                {
+                    var pts = cmd.Elements(A + "pt").ToList();
+                    switch (cmd.Name.LocalName)
+                    {
+                        case "moveTo" when pts.Count >= 1:
+                            current = start = Pt(pts[0]);
+                            break;
+                        case "lnTo" when pts.Count >= 1 && current != null:
+                            var to = Pt(pts[0]);
+                            path.AddLine(current.Value, to);
+                            current = to;
+                            break;
+                        case "cubicBezTo" when pts.Count >= 3
+                                               && current != null:
+                            var c1 = Pt(pts[0]);
+                            var c2 = Pt(pts[1]);
+                            var end = Pt(pts[2]);
+                            path.AddBezier(current.Value, c1, c2, end);
+                            current = end;
+                            break;
+                        case "quadBezTo" when pts.Count >= 2
+                                              && current != null:
+                            // Quadratic → cubic control points.
+                            var q = Pt(pts[0]);
+                            var qEnd = Pt(pts[1]);
+                            var qc1 = new XPoint(
+                                current.Value.X + 2.0 / 3 * (q.X - current.Value.X),
+                                current.Value.Y + 2.0 / 3 * (q.Y - current.Value.Y));
+                            var qc2 = new XPoint(
+                                qEnd.X + 2.0 / 3 * (q.X - qEnd.X),
+                                qEnd.Y + 2.0 / 3 * (q.Y - qEnd.Y));
+                            path.AddBezier(current.Value, qc1, qc2, qEnd);
+                            current = qEnd;
+                            break;
+                        case "close":
+                            path.CloseFigure();
+                            current = start;
+                            break;
+                        // arcTo: not converted; the following
+                        // commands still draw from the last point.
+                    }
+                }
+                if (current == null) continue;
+                var useBrush = pathFill ? brush : null;
+                var usePen = pathStroke ? pen : null;
+                if (useBrush == null && usePen == null) continue;
+                if (usePen != null && useBrush != null)
+                    gfx.DrawPath(usePen, useBrush, path);
+                else if (useBrush != null)
+                    gfx.DrawPath(useBrush, path);
+                else
+                    gfx.DrawPath(usePen!, path);
+                drew = true;
+            }
+            return drew;
+        }
+
         private static void DrawPreset(XGraphics gfx, string preset,
                                        PptxLogic.PptxRect r, bool flipH, bool flipV,
                                        XColor? fill, XColor? line, double lineWidth)
         {
             if (r.Width < 0 || r.Height < 0) return;
+            // flipH/flipV mirror the geometry (text is drawn
+            // separately, unmirrored, as in PowerPoint). Only
+            // the line preset handled flips before; a flipped
+            // triangle/arrow landed pointing the wrong way.
+            if ((flipH || flipV) && preset is not ("line"
+                                                   or "straightConnector1"))
+            {
+                var state = gfx.Save();
+                try
+                {
+                    double cx = r.X + r.Width / 2;
+                    double cy = r.Y + r.Height / 2;
+                    gfx.TranslateTransform(cx, cy);
+                    gfx.ScaleTransform(flipH ? -1 : 1, flipV ? -1 : 1);
+                    gfx.TranslateTransform(-cx, -cy);
+                    DrawPreset(gfx, preset, r, false, false,
+                               fill, line, lineWidth);
+                }
+                finally { gfx.Restore(state); }
+                return;
+            }
             XBrush? brush = fill is XColor f ? new XSolidBrush(f) : null;
             XPen? pen = line is XColor l
                 ? new XPen(l, lineWidth)
@@ -2266,8 +2680,16 @@ public static class PptxService
         private void DrawText(XGraphics gfx, XElement txBody,
                               PptxLogic.PptxRect rect, double scaleY,
                               TextDefaults? defaults,
-                              IReadOnlySet<int>? hiddenParagraphs = null)
+                              IReadOnlySet<int>? hiddenParagraphs = null,
+                              double scaleX = -1)
         {
+            // Insets/margins live in shape-local coordinates, so
+            // inside a scaled group they scale with the shape —
+            // the font already did (scaleY), the box did not,
+            // which shifted grouped text off its pill.
+            if (scaleX < 0) scaleX = scaleY;
+            scaleX = Math.Abs(scaleX);
+            scaleY = Math.Abs(scaleY);
             // bodyPr inherits per attribute/element, not as a
             // whole: a shape bodyPr that only sets wrap must not
             // lose the placeholder's anchor="ctr", insets or
@@ -2282,10 +2704,10 @@ public static class PptxService
             string? BodyAttr(string name) =>
                 (string?)bodyPr?.Attribute(name)
                 ?? (string?)inhBodyPr?.Attribute(name);
-            double lIns = PptxLogic.EmuToPt(BodyNum("lIns") ?? 91440);
-            double rIns = PptxLogic.EmuToPt(BodyNum("rIns") ?? 91440);
-            double tIns = PptxLogic.EmuToPt(BodyNum("tIns") ?? 45720);
-            double bIns = PptxLogic.EmuToPt(BodyNum("bIns") ?? 45720);
+            double lIns = PptxLogic.EmuToPt(BodyNum("lIns") ?? 91440) * scaleX;
+            double rIns = PptxLogic.EmuToPt(BodyNum("rIns") ?? 91440) * scaleX;
+            double tIns = PptxLogic.EmuToPt(BodyNum("tIns") ?? 45720) * scaleY;
+            double bIns = PptxLogic.EmuToPt(BodyNum("bIns") ?? 45720) * scaleY;
             string anchor = BodyAttr("anchor") ?? "t";
             bool wrap = !string.Equals(BodyAttr("wrap"),
                                        "none", StringComparison.OrdinalIgnoreCase);
@@ -2318,7 +2740,7 @@ public static class PptxService
                     LayoutParagraph(gfx, para,
                                     wrap ? boxW : double.MaxValue,
                                     scaleY, result, defaults,
-                                    scale, lnReduction);
+                                    scale, lnReduction, scaleX);
                 }
                 return result;
             }
@@ -2337,6 +2759,13 @@ public static class PptxService
 
             foreach (var line in lines)
             {
+                // Empty paragraph / bare <a:br/>: the line keeps
+                // its height (spacing) but has no words. Drawing
+                // it used to throw on Items.Max() and fail the
+                // whole shape — fill painted, text vanished,
+                // shape counted failed. Designed decks carry
+                // trailing empty paragraphs everywhere.
+                if (line.Items.Count == 0) { y += line.Height; continue; }
                 double startX = boxX + line.IndentX
                     + PptxLogic.AlignOffset(line.Align, boxW,
                                             line.IndentX, line.Width);
@@ -2368,8 +2797,10 @@ public static class PptxService
                                      List<TextLine> lines,
                                      TextDefaults? defaults,
                                      double fontScale = 1.0,
-                                     double lnReduction = 0)
+                                     double lnReduction = 0,
+                                     double scaleX = -1)
         {
+            if (scaleX < 0) scaleX = scaleY;
             var pPr = para.Element(A + "pPr");
             int level = (int)(Num(pPr?.Attribute("lvl")) ?? 0);
             var lvlStyle = defaults?.LevelStyle(level);
@@ -2377,10 +2808,10 @@ public static class PptxService
                            ?? (string?)lvlStyle?.Attribute("algn") ?? "l";
             double marL = PptxLogic.EmuToPt(
                 Num(pPr?.Attribute("marL"))
-                ?? Num(lvlStyle?.Attribute("marL")) ?? 0);
+                ?? Num(lvlStyle?.Attribute("marL")) ?? 0) * Math.Abs(scaleX);
             double indent = PptxLogic.EmuToPt(
                 Num(pPr?.Attribute("indent"))
-                ?? Num(lvlStyle?.Attribute("indent")) ?? 0);
+                ?? Num(lvlStyle?.Attribute("indent")) ?? 0) * Math.Abs(scaleX);
             var lnSpc = pPr?.Element(A + "lnSpc")
                         ?? lvlStyle?.Element(A + "lnSpc");
             double? lnSpcPct = Num(lnSpc?.Element(A + "spcPct")
@@ -2388,11 +2819,14 @@ public static class PptxService
             // Fixed line spacing (spcPts) overrides percentage.
             double? lnSpcFixed = SpcPtsValue(lnSpc);
             if (lnSpcFixed > 0)
+            {
                 lnSpcPct = null;
+                lnSpcFixed *= Math.Abs(scaleY);
+            }
             double spaceBefore = SpcPts(pPr?.Element(A + "spcBef")
-                ?? lvlStyle?.Element(A + "spcBef"));
+                ?? lvlStyle?.Element(A + "spcBef")) * Math.Abs(scaleY);
             double spaceAfter = SpcPts(pPr?.Element(A + "spcAft")
-                ?? lvlStyle?.Element(A + "spcAft"));
+                ?? lvlStyle?.Element(A + "spcAft")) * Math.Abs(scaleY);
 
             // Flatten runs (and fields) into words; a:br forces a break.
             var tokens = new List<Word?>(); // null = forced line break
@@ -2918,42 +3352,151 @@ public static class PptxService
         }
 
         // ── Image re-encoding (SkiaSharp) ────────────────────────────
+        // Resolution policy (PptxLogic.ImageTargetWidth): an
+        // image keeps its original bytes — full resolution, no
+        // re-encode loss — unless it is wider than its on-slide
+        // display size needs or breaks the decoded-pixel memory
+        // guard. The old flat weak-PC cap (1600 px for every
+        // image, full-slide backgrounds included) was the blur
+        // the user saw; the page itself renders up to 4608 px
+        // wide on weak PCs.
 
-        private static byte[]? DownscaleIfWide(byte[] bytes)
+        /// <summary>Downscale only when the source exceeds its
+        /// display-size target / memory guard. Null = keep the
+        /// original bytes. Header-only probe first, so a huge
+        /// image that fits is never fully decoded here.</summary>
+        private byte[]? PrepareImage(byte[] bytes, double displayWidthPt)
+        {
+            var key = (System.Runtime.CompilerServices
+                           .RuntimeHelpers.GetHashCode(bytes),
+                       bytes.Length,
+                       (int)Math.Round(displayWidthPt / 16));
+            if (_preparedCache.TryGetValue(key, out var cached))
+                return cached;
+            var prepared = PrepareImageUncached(bytes, displayWidthPt);
+            _preparedCache[key] = prepared;
+            return prepared;
+        }
+
+        private byte[]? PrepareImageUncached(
+            byte[] bytes, double displayWidthPt)
         {
             try
             {
-                using var bitmap = SKBitmap.Decode(bytes);
-                if (bitmap == null || bitmap.Width <= WeakPcMaxImageWidth)
-                    return null;
-                return ReencodePng(bytes, WeakPcMaxImageWidth);
+                // Pure header probe for the common formats (no
+                // native decode at all when the original is
+                // kept); Skia codec only for the rest.
+                if (!TryImageSize(bytes, out int srcW, out int srcH))
+                {
+                    using var codec = SKCodec.Create(
+                        new MemoryStream(bytes));
+                    if (codec == null) return null;
+                    srcW = codec.Info.Width;
+                    srcH = codec.Info.Height;
+                }
+                if (srcW <= 0 || srcH <= 0) return null;
+                int target = PptxLogic.ImageTargetWidth(
+                    srcW, srcH, displayWidthPt, _slideWidthPt, _weakPc);
+                _diag.Images++;
+                _diag.ImageMaxSourceWidth =
+                    Math.Max(_diag.ImageMaxSourceWidth, srcW);
+                _diag.ImageMaxStoredWidth =
+                    Math.Max(_diag.ImageMaxStoredWidth, target);
+                if (target >= srcW) return null;
+                _diag.ImagesDownscaled++;
+                return ReencodeImage(bytes, displayWidthPt);
             }
             catch { return null; }
         }
 
-        /// <summary>Decode any SkiaSharp-supported image and re-encode as
-        /// PNG, optionally capping the width. Null when undecodable.</summary>
-        private static byte[]? ReencodePng(byte[] bytes, int maxWidth)
+        /// <summary>Pixel size from the image header alone:
+        /// PNG IHDR, JPEG SOF, GIF, BMP. False for other
+        /// formats (caller probes via Skia).</summary>
+        internal static bool TryImageSize(byte[] b,
+                                          out int width, out int height)
+        {
+            width = height = 0;
+            if (b.Length >= 24 && b[0] == 0x89 && b[1] == 0x50
+                && b[2] == 0x4E && b[3] == 0x47) // PNG
+            {
+                width = (b[16] << 24) | (b[17] << 16)
+                        | (b[18] << 8) | b[19];
+                height = (b[20] << 24) | (b[21] << 16)
+                         | (b[22] << 8) | b[23];
+                return width > 0 && height > 0;
+            }
+            if (b.Length >= 10 && b[0] == 'G' && b[1] == 'I'
+                && b[2] == 'F') // GIF
+            {
+                width = b[6] | (b[7] << 8);
+                height = b[8] | (b[9] << 8);
+                return width > 0 && height > 0;
+            }
+            if (b.Length >= 26 && b[0] == 'B' && b[1] == 'M') // BMP
+            {
+                width = BitConverter.ToInt32(b, 18);
+                height = Math.Abs(BitConverter.ToInt32(b, 22));
+                return width > 0 && height > 0;
+            }
+            if (b.Length >= 4 && b[0] == 0xFF && b[1] == 0xD8) // JPEG
+            {
+                int i = 2;
+                while (i + 9 < b.Length)
+                {
+                    if (b[i] != 0xFF) { i++; continue; }
+                    byte marker = b[i + 1];
+                    if (marker is 0xC0 or 0xC1 or 0xC2 or 0xC3
+                        or 0xC5 or 0xC6 or 0xC7 or 0xC9 or 0xCA
+                        or 0xCB or 0xCD or 0xCE or 0xCF)
+                    {
+                        height = (b[i + 5] << 8) | b[i + 6];
+                        width = (b[i + 7] << 8) | b[i + 8];
+                        return width > 0 && height > 0;
+                    }
+                    if (marker is 0xD8 or 0x01
+                        || (marker >= 0xD0 && marker <= 0xD7))
+                    { i += 2; continue; }
+                    int len = (b[i + 2] << 8) | b[i + 3];
+                    if (len < 2) return false;
+                    i += 2 + len;
+                }
+            }
+            return false;
+        }
+
+        /// <summary>Decode any SkiaSharp-supported image, resize
+        /// to targetWidth (never upscale) and re-encode: JPEG
+        /// q90 for opaque images (a fraction of the old PNG
+        /// size, so the PDF stays light to render), PNG when
+        /// the image carries alpha. Null when undecodable.</summary>
+        private byte[]? ReencodeImage(byte[] bytes, double displayWidthPt)
         {
             try
             {
                 using var bitmap = SKBitmap.Decode(bytes);
                 if (bitmap == null) return null;
+                int targetWidth = PptxLogic.ImageTargetWidth(
+                    bitmap.Width, bitmap.Height, displayWidthPt,
+                    _slideWidthPt, _weakPc);
                 SKBitmap source = bitmap;
                 SKBitmap? resized = null;
                 try
                 {
-                    if (maxWidth > 0 && bitmap.Width > maxWidth)
+                    if (targetWidth > 0 && bitmap.Width > targetWidth)
                     {
                         int h = Math.Max(1, (int)Math.Round(
-                            bitmap.Height * (double)maxWidth / bitmap.Width));
+                            bitmap.Height * (double)targetWidth
+                            / bitmap.Width));
                         resized = bitmap.Resize(
-                            new SKImageInfo(maxWidth, h),
+                            new SKImageInfo(targetWidth, h),
                             new SKSamplingOptions(SKCubicResampler.Mitchell));
                         if (resized != null) source = resized;
                     }
                     using var image = SKImage.FromBitmap(source);
-                    using var data = image.Encode(SKEncodedImageFormat.Png, 100);
+                    bool opaque = source.AlphaType == SKAlphaType.Opaque;
+                    using var data = opaque
+                        ? image.Encode(SKEncodedImageFormat.Jpeg, 90)
+                        : image.Encode(SKEncodedImageFormat.Png, 100);
                     return data?.ToArray();
                 }
                 finally { resized?.Dispose(); }

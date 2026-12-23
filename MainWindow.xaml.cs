@@ -137,14 +137,6 @@ public partial class MainWindow : Window
         GoToBox ??= FindName("GoToBox") as TextBox;
         RulerBtn ??= FindName("RulerBtn") as Button;
         ProtractorBtn ??= FindName("ProtractorBtn") as Button;
-        LockBtn ??= FindName("LockBtn") as Button;
-        LockIcon ??= FindName("LockIcon") as System.Windows.Shapes.Path;
-        LockPop ??= FindName("LockPop") as Border;
-        LockFreeBtn ??= FindName("LockFreeBtn") as Button;
-        LockVerticalBtn ??= FindName("LockVerticalBtn") as Button;
-        LockLockedBtn ??= FindName("LockLockedBtn") as Button;
-        FlipToolbarBtn ??= FindName("FlipToolbarBtn") as Button;
-        FlipToolbarStateText ??= FindName("FlipToolbarStateText") as TextBlock;
         FitWidthBtn ??= FindName("FitWidthBtn") as Button;
         FitPageBtn ??= FindName("FitPageBtn") as Button;
         FreeZoomBtn ??= FindName("FreeZoomBtn") as Button;
@@ -179,7 +171,6 @@ public partial class MainWindow : Window
         AddPageToolbarBtn ??= FindName("AddPageToolbarBtn") as Button;
         CompassBtn ??= FindName("CompassBtn") as Button;
         DividerBtn ??= FindName("DividerBtn") as Button;
-        DividerLockBtn ??= FindName("DividerLockBtn") as Button;
         SetSquare45Btn ??= FindName("SetSquare45Btn") as Button;
         SetSquare60Btn ??= FindName("SetSquare60Btn") as Button;
         DrafterBtn ??= FindName("DrafterBtn") as Button;
@@ -287,7 +278,6 @@ public partial class MainWindow : Window
         SelectTool(ToolKind.Pen);
         UpdateSegButtons();
         UpdateUndoButtons();
-        UpdateLockButton();
 
         if (Canvas != null)
         {
@@ -756,7 +746,10 @@ public partial class MainWindow : Window
 
     private void PruneCache(OpenDocument doc)
     {
-        var keep = ViewGeometry.CacheWindow(_page, LivePageCount);
+        int radius = CurrentEntry is { } e
+                     && e.WidthPt > e.HeightPt ? 2 : 1;
+        var keep = ViewGeometry.CacheWindow(
+            _page, LivePageCount, radius);
         foreach (int key in _pageCache.Keys.Where(k => !keep.Contains(k)).ToList())
             _pageCache.Remove(key); // frozen bitmaps are GC-released
     }
@@ -778,26 +771,37 @@ public partial class MainWindow : Window
         if (estPixels > profile.PageRenderMaxPixels * 1.25) return;
         _prefetchCts = new CancellationTokenSource();
         var token = _prefetchCts.Token;
-        try { await Task.Delay(profile.IsWeak ? 600 : 350, token); }
+        try { await Task.Delay(profile.IsWeak ? 120 : 200, token); }
         catch { return; }
         if (!ReferenceEquals(doc, _doc) || token.IsCancellationRequested) return;
-        if (_autosaveTimer.IsEnabled) return; // hand just wrote: don't compete
+        if (Canvas.IsInkActive) return; // hand writing: don't compete
         int center = _page;
         // Weak: next page only, preview DPI (instant forward flip,
         // full quality upgrades after swap). Others: both neighbours
         // at full DPI, next first (reading direction).
         foreach (int page in profile.PrefetchNextPreviewOnly
-                     ? new[] { center + 1 }
+                     ? new[] { center + 1, center - 1,
+                               center + 2, center - 2 }
                      : new[] { center + 1, center - 1 })
         {
             if (page < 0 || page >= _pages.Count || _pageCache.ContainsKey(page))
                 continue;
             var entry = _pages[page];
+            // Landscape slide: full-DPI neighbour (bitmap is
+            // small, flip is instant and sharp — preview-then-
+            // upgrade was the load + shape-blur on every slide
+            // change). Portrait A4 keeps cheap preview.
+            bool landscape = entry.WidthPt > entry.HeightPt;
+            if (!landscape && Math.Abs(page - center) > 1)
+                continue; // portrait: immediate neighbours only
             int renderDpi = profile.PrefetchNextPreviewOnly
+                            && !landscape
                 ? OpenSpeedLogic.PreviewDpi(entry.WidthPt, dpi, weakPc: true)
                 : dpi;
+            bool previewOnly = profile.PrefetchNextPreviewOnly
+                               && !landscape;
             if (renderDpi <= 0) continue; // preview not cheaper
-            if (profile.PrefetchNextPreviewOnly
+            if (previewOnly
                 && ReferenceEquals(_previewCacheDoc, doc)
                 && _previewCache.ContainsKey(page))
                 continue;
@@ -812,11 +816,18 @@ public partial class MainWindow : Window
                     page >= _pages.Count || _pages[page].Id != entry.Id ||
                     !ReferenceEquals(doc, _doc))
                     return;
-                if (profile.PrefetchNextPreviewOnly)
+                if (previewOnly)
                 {
-                    _previewCacheDoc = doc;
-                    _previewCache.Clear();
+                    if (!ReferenceEquals(_previewCacheDoc, doc))
+                    {
+                        _previewCacheDoc = doc;
+                        _previewCache.Clear();
+                    }
                     _previewCache[page] = (entry.Id, image);
+                    foreach (int k in _previewCache.Keys
+                                 .Where(k => Math.Abs(k - _page) > 2)
+                                 .ToList())
+                        _previewCache.Remove(k);
                 }
                 else
                 {
@@ -1480,83 +1491,8 @@ public partial class MainWindow : Window
             _zoomSuppress.Clear(direction, generation));
     }
 
-    /// <summary>Lock button opens the movement menu (Free /
-    /// Vertical only / Locked + Flip toolbar). K still cycles.</summary>
-    private void Lock_Click(object sender, RoutedEventArgs e)
-    {
-        bool wasOpen = LockPop?.Visibility == Visibility.Visible;
-        ClosePopovers();
-        if (LockPop != null && !wasOpen)
-        {
-            UpdateLockMenuButtons();
-            LockPop.Visibility = Visibility.Visible;
-            ApplyResponsive(); // anchor to the live Lock button
-        }
-    }
-
-    private void LockFree_Click(object sender, RoutedEventArgs e) =>
-        ChooseLockMode(MoveLock.Free);
-    private void LockVertical_Click(object sender, RoutedEventArgs e) =>
-        ChooseLockMode(MoveLock.VerticalOnly);
-    private void LockLocked_Click(object sender, RoutedEventArgs e) =>
-        ChooseLockMode(MoveLock.Locked);
-
-    /// <summary>Manual lock choice (menu or K cycle): in
-    /// fullscreen it sticks across page swaps and is not
-    /// restored away on exit.</summary>
-    private void ChooseLockMode(MoveLock mode)
-    {
-        if (_fullscreen) _lockManualInFullscreen = true;
-        SetLockMode(mode);
-    }
-
-    private void CycleLockMode() =>
-        ChooseLockMode(MoveLockLogic.Next(Canvas.LockMode));
-
     private void SetLockMode(MoveLock mode)
-    {
-        if (Canvas == null || Canvas.LockMode == mode) return;
-        Canvas.LockMode = mode;
-        UpdateLockButton();
-    }
-
-    private void UpdateLockButton()
-    {
-        if (Canvas == null) return;
-        var (icon, tip) = Canvas.LockMode switch
-        {
-            MoveLock.VerticalOnly => ("IconVertical",
-                "Movement: Vertical only — page moves up/down, never left/right. Click for movement menu (K cycles)"),
-            MoveLock.Locked => ("IconLock",
-                "Movement: Locked — page fixed; move/resize annotations with Select (S). Click for movement menu (K cycles)"),
-            _ => ("IconUnlock",
-                "Movement: Free — click for movement menu (K cycles)")
-        };
-        if (LockIcon != null) LockIcon.Data = (Geometry)Application.Current.Resources[icon];
-        if (LockBtn != null) LockBtn.ToolTip = tip;
-        SetToolButtonActive(LockBtn, Canvas.LockMode != MoveLock.Free);
-        UpdateLockMenuButtons();
-    }
-
-    /// <summary>Menu rows mirror the current lock mode and the
-    /// persisted flip state.</summary>
-    private void UpdateLockMenuButtons()
-    {
-        if (Canvas != null)
-        {
-            SetPickerButtonActive(LockFreeBtn,
-                Canvas.LockMode == MoveLock.Free);
-            SetPickerButtonActive(LockVerticalBtn,
-                Canvas.LockMode == MoveLock.VerticalOnly);
-            SetPickerButtonActive(LockLockedBtn,
-                Canvas.LockMode == MoveLock.Locked);
-        }
-        SetPickerButtonActive(FlipToolbarBtn, _toolbarFlipped);
-        if (FlipToolbarStateText != null)
-            FlipToolbarStateText.Text = _toolbarFlipped
-                ? "Toolbar flipped — tap to flip back"
-                : "Mirror the toolbar left-right";
-    }
+    { if (Canvas != null) Canvas.LockMode = mode; }
 
     private void Fullscreen_Click(object sender, RoutedEventArgs e) => ToggleFullscreen();
 
@@ -2075,7 +2011,6 @@ public partial class MainWindow : Window
             case Key.T when !ctrl: SelectTool(ToolKind.Shapes); break;
             case Key.L when ctrl: Library_Click(this, e); break;
             case Key.L when !ctrl: SelectTool(ToolKind.Laser); break;
-            case Key.K when !ctrl: CycleLockMode(); break;
             case Key.G when ctrl: ShowGoToOverlay(); break;
             case Key.Delete when ThumbsList?.IsKeyboardFocusWithin == true
                     && (_thumbCheckedIds.Count > 0 || ThumbsList.SelectedIndex >= 0):
@@ -2131,7 +2066,6 @@ public partial class MainWindow : Window
                     EraserPop?.Visibility == Visibility.Visible ||
                     ShapesPop?.Visibility == Visibility.Visible ||
                     SelectPop?.Visibility == Visibility.Visible ||
-                    LockPop?.Visibility == Visibility.Visible ||
                     ThumbsPanel?.Visibility == Visibility.Visible ||
                     LibraryPanel?.Visibility == Visibility.Visible ||
                     GoToOverlay?.Visibility == Visibility.Visible ||

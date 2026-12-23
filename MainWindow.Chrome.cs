@@ -64,7 +64,7 @@ public partial class MainWindow
             if (ToolbarGlass != null) ToolbarGlass.Effect = null;
             foreach (var pop in new FrameworkElement?[]
                      { PenPop, HighlighterPop, EraserPop, ShapesPop,
-                       SelectPop, LockPop, PageColourPop, ThumbsPanel,
+                       SelectPop, PageColourPop, ThumbsPanel,
                        GoToOverlay, AboutOverlay, SelectionBar,
                        LibraryPanel, ToolbarPill, DockLabel,
                        RestoreBanner, UpdateBanner, BatchOverlay })
@@ -93,7 +93,7 @@ public partial class MainWindow
             // invalidation (wheel/slider ticks) on weak PCs.
             foreach (var pop in new FrameworkElement?[]
                      { PenPop, HighlighterPop, EraserPop, ShapesPop,
-                       SelectPop, LockPop, PageColourPop, ThumbsPanel,
+                       SelectPop, PageColourPop, ThumbsPanel,
                        GoToOverlay, AboutOverlay, SelectionBar,
                        LibraryPanel, ToolbarPill, DockLabel,
                        RestoreBanner, UpdateBanner, BatchOverlay })

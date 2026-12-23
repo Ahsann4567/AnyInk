@@ -89,6 +89,10 @@ public sealed class InkSettings
     /// teacher's handedness choice survives restart.</summary>
     public bool ToolbarFlipped { get; set; }
 
+    /// <summary>Thumb eraser (single large-contact rub): off by
+    /// default, teacher opts in from the eraser options.</summary>
+    public bool ThumbEraserEnabled { get; set; }
+
     /// <summary>Apply the one-time pen-default restore (see
     /// <see cref="PenThicknessDefaultRestored"/>). Only the exact
     /// shifted-up default 4.5 is reset; any other saved thickness

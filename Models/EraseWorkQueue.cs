@@ -63,7 +63,7 @@ public sealed class EraseWorkQueue
     /// <summary>Base per-frame cutting budget. Well under a 16 ms
     /// frame so input/rendering keep flowing while the queue
     /// drains; <see cref="EraseBudgetPolicy"/> adapts it.</summary>
-    public const double FrameBudgetMs = 4.5;
+    public const double FrameBudgetMs = 3.5;
 
     /// <summary>Queue depth above which merging kicks in: below
     /// this the cutter is keeping up and fine chunks keep every
@@ -96,6 +96,15 @@ public sealed class EraseWorkQueue
     public IEnumerable<Chunk> Pending => _queue;
 
     public void Clear() => _queue.Clear();
+
+    /// <summary>Restart chunk sequence numbers (new erase
+    /// session: UI staging queue and background worker queue
+    /// must assign identical seqs to identical chunking).</summary>
+    public void ResetSequence() => _nextSeq = 1;
+
+    /// <summary>Consume one sequence number without a chunk
+    /// (clear-all pseudo-chunk keeps UI/worker seqs aligned).</summary>
+    public void SkipSequence() => _nextSeq++;
 
     /// <summary>Chop a path segment into queued chunks. A zero-
     /// length segment (first touch) queues one point chunk so a
@@ -215,14 +224,19 @@ public static class EraseBudgetPolicy
         double budgetScale = 1.0)
     {
         double budget = EraseWorkQueue.FrameBudgetMs;
-        if (queueDepth > 48) budget = 8.0;
-        else if (queueDepth > 16) budget = 6.5;
-        else if (queueDepth > 6) budget = 5.5;
-        if (drainingAfterLift) budget += 2.0;
-        // Erasing is top priority (teacher): up to ~55% of frame
-        // cutting, mask preview covers the rest instantly.
+        if (queueDepth > 48) budget = 5.0;
+        else if (queueDepth > 16) budget = 4.5;
+        else if (queueDepth > 6) budget = 4.0;
+        if (drainingAfterLift) budget += 1.0;
+        // Hard slice ceiling ~5 ms: heavy cutting now runs on
+        // the background erase engine, so the UI slice is only
+        // applying replacements + re-recording dirty visuals +
+        // mask refresh. It must never again grow to the 49 ms
+        // single-slice stall in the weak-PC diagnostics; the
+        // mask preview covers the pending path instantly.
+        budget = Math.Min(budget, 5.0);
         double interval = frameIntervalMs > 0 ? frameIntervalMs : 16.7;
-        double cap = Math.Clamp(interval * 0.55, 3.0, 12.0);
+        double cap = Math.Clamp(interval * 0.4, 2.5, 5.0);
         // Hardware profile scale (weak PC 0.75): a smaller cutting
         // slice per frame leaves input/render more of a slow frame;
         // the mask preview still hides erased ink instantly. An

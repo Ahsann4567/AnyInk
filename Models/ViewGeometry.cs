@@ -140,9 +140,18 @@ public static class ViewGeometry
 
     /// <summary>Pages kept in the render cache: previous, current, next only.</summary>
     public static IReadOnlyList<int> CacheWindow(int current, int pageCount)
+        => CacheWindow(current, pageCount, 1);
+
+    /// <summary>Radius 2 for landscape slides: a 16:9 slide
+    /// bitmap is a fraction of an A4 portrait one, so keeping
+    /// two neighbours each way is cheap and slide flips in
+    /// either direction hit the cache instead of loading.</summary>
+    public static IReadOnlyList<int> CacheWindow(
+        int current, int pageCount, int radius)
     {
-        var pages = new List<int>(3);
-        for (int p = current - 1; p <= current + 1; p++)
+        radius = Math.Clamp(radius, 0, 4);
+        var pages = new List<int>(radius * 2 + 1);
+        for (int p = current - radius; p <= current + radius; p++)
             if (p >= 0 && p < pageCount) pages.Add(p);
         return pages;
     }
