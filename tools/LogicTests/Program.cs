@@ -2972,5 +2972,162 @@ Check(PerfPolicy.ToolSelectIsNoOp(true, false)
           "profile describe names the chosen mode");
 }
 
+// ----- Weak-PC shape preview + tool tap (v1.0.5 report) -----
+{
+    // Frame coalescer: dozens of raw-history/touch/mouse samples
+    // between frames fold into exactly one paint; next frame can
+    // queue again; cancel drops a queued paint.
+    var frames = new FrameCoalescer();
+    int hooks = 0, paints = 0;
+    for (int i = 0; i < 40; i++)
+        if (frames.Request()) hooks++;
+    Check(hooks == 1 && frames.Queued,
+          "shape preview: 40 samples in one frame queue one paint");
+    if (frames.Consume()) paints++;
+    Check(paints == 1 && !frames.Queued && !frames.Consume(),
+          "shape preview: frame paints once, queue cleared");
+    Check(frames.Request() && frames.Request() == false,
+          "shape preview: next frame queues again, still coalesced");
+    frames.Cancel();
+    Check(!frames.Consume() && frames.Request(),
+          "shape preview: cancel drops queued paint, reusable");
+
+    // Tool press-apply dedupe: promoted twin suppressed,
+    // genuine same-flavour double-tap applies, other button and
+    // late press apply, keyboard Click applies.
+    Check(PerfPolicy.ToolPressShouldApply(PerfPolicy.ToolPressSource.Touch, null, false, 0)
+          && !PerfPolicy.ToolPressShouldApply(PerfPolicy.ToolPressSource.Mouse, PerfPolicy.ToolPressSource.Touch, true, 5)
+          && !PerfPolicy.ToolPressShouldApply(PerfPolicy.ToolPressSource.Mouse, PerfPolicy.ToolPressSource.Stylus, true, 120)
+          && PerfPolicy.ToolPressShouldApply(PerfPolicy.ToolPressSource.Touch, PerfPolicy.ToolPressSource.Touch, true, 180)
+          && PerfPolicy.ToolPressShouldApply(PerfPolicy.ToolPressSource.Mouse, PerfPolicy.ToolPressSource.Mouse, true, 180)
+          && PerfPolicy.ToolPressShouldApply(PerfPolicy.ToolPressSource.Mouse, PerfPolicy.ToolPressSource.Touch, false, 5)
+          && PerfPolicy.ToolPressShouldApply(PerfPolicy.ToolPressSource.Mouse, PerfPolicy.ToolPressSource.Touch, true, 900),
+          "tool press: promoted twin suppressed, double-tap applies");
+    Check(!PerfPolicy.ToolClickShouldApply(true, 120)
+          && PerfPolicy.ToolClickShouldApply(true, 5000)
+          && PerfPolicy.ToolClickShouldApply(false, 120),
+          "tool click: release of applied press suppressed, keyboard applies");
+    Check(!RenderPolicy.ToolbarBitmapCacheEnabled(weakPc: true)
+          && RenderPolicy.ToolbarBitmapCacheEnabled(weakPc: false),
+          "weak: no whole-toolbar BitmapCache re-raster per tap");
+}
+
+// ----- Phase-1 backend worker protocol/policy -----
+{
+    var payload = System.Text.Encoding.UTF8.GetBytes("{\"Kind\":\"Ping\"}");
+    var framed = WorkerProtocol.Frame(payload);
+    Check(WorkerProtocol.FrameLength(framed) == payload.Length
+          && framed.Skip(4).SequenceEqual(payload),
+          "worker: frame roundtrip");
+    Check(WorkerProtocol.FrameLength(new byte[] { 0, 0, 0, 0 }) == -1
+          && WorkerProtocol.FrameLength(new byte[] { 255, 255, 255, 127 }) == -1
+          && WorkerProtocol.FrameLength(new byte[] { 1, 2 }) == -1,
+          "worker: corrupt frame rejected");
+    Check(WorkerProtocol.ExportCanUseWorker(false, true, 999_000_000)
+          && WorkerProtocol.ExportCanUseWorker(false, false, 1024)
+          && !WorkerProtocol.ExportCanUseWorker(false, false, 999_000_000)
+          && !WorkerProtocol.ExportCanUseWorker(true, true, 1024),
+          "worker: export policy file/small-inline only, never image");
+    Check(WorkerProtocol.AutosaveCanUseWorker(synchronous: false)
+          && !WorkerProtocol.AutosaveCanUseWorker(synchronous: true),
+          "worker: background autosave only, sync save stays in-process");
+}
+
+// ----- Fast open: preview DPI + PPTX cache identity -----
+{
+    int preview = OpenSpeedLogic.PreviewDpi(595, 275, weakPc: false);
+    Check(preview is >= 72 and <= 150 && 275 - preview >= 50,
+          "fast open: A4 preview far cheaper than full render");
+    Check(OpenSpeedLogic.PreviewDpi(595, 125, weakPc: false) == 0
+          && OpenSpeedLogic.PreviewDpi(0, 275, weakPc: false) == 0
+          && OpenSpeedLogic.PreviewDpi(double.NaN, 275, true) == 0,
+          "fast open: no preview when not clearly cheaper/invalid");
+    Check(OpenSpeedLogic.PreviewDpi(960, 300, weakPc: true)
+          <= OpenSpeedLogic.PreviewDpi(960, 300, weakPc: false),
+          "fast open: weak preview no larger than strong");
+    string k1 = OpenSpeedLogic.PptxCacheName(@"C:\Decks\A.pptx", 100, 5, false);
+    Check(k1 == OpenSpeedLogic.PptxCacheName(@"c:\decks\a.pptx", 100, 5, false)
+          && k1 != OpenSpeedLogic.PptxCacheName(@"C:\Decks\A.pptx", 101, 5, false)
+          && k1 != OpenSpeedLogic.PptxCacheName(@"C:\Decks\A.pptx", 100, 6, false)
+          && k1 != OpenSpeedLogic.PptxCacheName(@"C:\Decks\A.pptx", 100, 5, true)
+          && k1.EndsWith(".pdf"),
+          "fast open: PPTX cache key stable, edit/profile reconverts");
+}
+
+// ----- PPTX alignment: autofit/baseline policy -----
+{
+    Check(PptxLogic.AutofitFontScale(62500) == 0.625
+          && PptxLogic.AutofitFontScale(null) == 1.0
+          && PptxLogic.AutofitFontScale(200000) == 1.0,
+          "pptx align: normAutofit fontScale honoured, never grows");
+    Check(PptxLogic.OverflowFitScale(120, 100) < 1.0
+          && PptxLogic.OverflowFitScale(90, 100) == 1.0
+          && PptxLogic.OverflowFitScale(1000, 100) == 0.5,
+          "pptx align: overflow shrinks to fit with floor");
+    Check(PptxLogic.BaselinePt(40) == 32 && PptxLogic.BaselinePt(0) == 0,
+          "pptx align: common baseline from largest run");
+    Check(PptxLogic.TxStyleCategory(false, "body") == "otherStyle"
+          && PptxLogic.TxStyleCategory(false, null) == "otherStyle"
+          && PptxLogic.TxStyleCategory(true, "body") == "bodyStyle"
+          && PptxLogic.TxStyleCategory(true, "ctrTitle") == "titleStyle"
+          && PptxLogic.TxStyleCategory(true, "pic") == "otherStyle",
+          "pptx align: autoshapes take otherStyle, not body bullet/size");
+    Check(PptxLogic.AnchorOffset("ctr", 40, 60) == -10
+          && PptxLogic.AnchorOffset("b", 40, 60) == -20
+          && PptxLogic.AnchorOffset("t", 40, 60) == 0
+          && PptxLogic.AnchorOffset("ctr", 60, 40) == 10,
+          "pptx align: anchor overflow centred, not clamped down");
+    Check(PptxLogic.AlignOffset("ctr", 100, 0, 140) == -20
+          && PptxLogic.AlignOffset("r", 100, 10, 40) == 50
+          && PptxLogic.AlignOffset("l", 100, 10, 40) == 0,
+          "pptx align: centred overflow even both sides");
+}
+
+// ----- Phase-3 ink core + PPTX gate -----
+{
+    var a = new InkPoint(0, 0, 0.5);
+    var b = new InkPoint(30, 10, 0.7);
+    var c = new InkPoint(60, 0, 0.5);
+    var expected = InkSmoothing.SegmentSamples(a, b, c, isFirst: true);
+    var buf = new InkSampleBuffer();
+    InkCore.WriteSegmentSamples(a, b, c, isFirst: true, buf);
+    Check(buf.Count == expected.Count
+          && Enumerable.Range(0, buf.Count).All(i =>
+              Math.Abs(buf[i].X - expected[i].X) < 1e-9
+              && Math.Abs(buf[i].Y - expected[i].Y) < 1e-9
+              && Math.Abs(buf[i].P - expected[i].P) < 1e-9),
+          "ink core: segment samples identical to InkSmoothing");
+    // Sharp corner path identical too.
+    var corner = InkSmoothing.SegmentSamples(
+        new InkPoint(0, 0), new InkPoint(40, 0), new InkPoint(40, 40),
+        isFirst: false);
+    buf.Reset();
+    InkCore.WriteSegmentSamples(
+        new InkPoint(0, 0), new InkPoint(40, 0), new InkPoint(40, 40),
+        isFirst: false, buf);
+    Check(buf.Count == corner.Count
+          && Math.Abs(buf[buf.Count - 1].X - corner[^1].X) < 1e-9
+          && Math.Abs(buf[buf.Count - 1].Y - corner[^1].Y) < 1e-9,
+          "ink core: sharp-corner samples identical");
+    var remaining = new List<InkPoint>
+        { new(20, 5, 0.6), new(35, 12, 0.6) };
+    var tipExpected = InkSmoothing.LiveTipSamples(
+        new InkPoint(10, 0, 0.5), remaining, new InkPoint(45, 15, 0.6));
+    buf.Reset();
+    InkCore.WriteLiveTipSamples(
+        new InkPoint(10, 0, 0.5), remaining, new InkPoint(45, 15, 0.6), buf);
+    Check(buf.Count == tipExpected.Count
+          && Enumerable.Range(0, buf.Count).All(i =>
+              Math.Abs(buf[i].X - tipExpected[i].X) < 1e-9
+              && Math.Abs(buf[i].Y - tipExpected[i].Y) < 1e-9),
+          "ink core: live tip samples identical to InkSmoothing");
+    Check(WorkerProtocol.IsPptxPath("deck.PPTX")
+          && WorkerProtocol.IsPptxPath("a/b/slides.pptx")
+          && !WorkerProtocol.IsPptxPath("doc.pdf")
+          && !WorkerProtocol.IsPptxPath(null)
+          && !WorkerProtocol.IsPptxPath("pptx"),
+          "pptx gate: only .pptx activates the section");
+}
+
 Console.WriteLine(failures == 0 ? "ALL PASS" : $"{failures} FAILURES");
 return failures == 0 ? 0 : 1;

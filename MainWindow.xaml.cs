@@ -62,6 +62,7 @@ public partial class MainWindow : Window
     private CancellationTokenSource? _thumbCts;
     private bool _thumbsLoaded;
     private bool _thumbsLoading;
+    private bool _thumbsLoadRequested;
     private OpenDocument? _thumbsDoc;
     private DateTime _lastStyleUndoUtc;
     private bool _suppressThumbSelection;
@@ -384,9 +385,9 @@ public partial class MainWindow : Window
     {
         var dialog = new OpenFileDialog
         {
-            Title = "Open PDFs, images or projects (select many)",
+            Title = "Open PDFs, PowerPoint, images or projects (select many)",
             Multiselect = true,
-            Filter = "PDF, images and projects|*.pdf;*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.webp;*.ink;*.AhsAn;*.anyink;*.ahsa|PDF files|*.pdf|Images|*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.webp|AnyInk project|*.ink;*.AhsAn;*.anyink;*.ahsa|All files|*.*"
+            Filter = "PDF, PowerPoint, images and projects|*.pdf;*.pptx;*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.webp;*.ink;*.AhsAn;*.anyink;*.ahsa|PDF files|*.pdf|PowerPoint|*.pptx|Images|*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.webp|AnyInk project|*.ink;*.AhsAn;*.anyink;*.ahsa|All files|*.*"
         };
         if (dialog.ShowDialog(this) == true && dialog.FileNames.Length > 0)
             await AddPathsAsync(dialog.FileNames, recursiveFolders: false, activate: true);
@@ -473,7 +474,16 @@ public partial class MainWindow : Window
         // Slide count toggles the thumbnail list (with slider + go-to box).
         bool show = ThumbsPanel.Visibility != Visibility.Visible;
         ThumbsPanel.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
-        if (show) { UpdatePageUi(); _ = LoadThumbnailsAsync(); }
+        if (show)
+        {
+            // Open path defers thumbnail build; opening the panel
+            // before that background build lands builds now.
+            if (!ReferenceEquals(_thumbsDoc, _doc) ||
+                _thumbs.Count != LivePageCount)
+                BuildThumbnails();
+            UpdatePageUi();
+            _ = LoadThumbnailsAsync();
+        }
     }
 
     private void ThumbsList_SelectionChanged(object sender, SelectionChangedEventArgs e)
@@ -563,6 +573,42 @@ public partial class MainWindow : Window
         var token = _renderCts.Token;
         try
         {
+            // Fast open: a page that is not on screen yet (file
+            // open, tab switch, slide change) first swaps in a
+            // cheap preview bitmap, then upgrades to full quality
+            // in the background. Waiting for the full 250+ DPI
+            // render before showing anything was the open delay.
+            bool needsSwap = !ReferenceEquals(_displayedDoc, doc) ||
+                             _displayedPageId != entry.Id;
+            int previewDpi = needsSwap && !doc.IsImage
+                ? OpenSpeedLogic.PreviewDpi(entry.WidthPt, dpi,
+                      Services.GraphicsInfo.Profile.IsWeak)
+                : 0;
+            if (previewDpi > 0)
+            {
+                var preview = await Task.Run(() =>
+                    seq != _renderSeq || token.IsCancellationRequested
+                        ? null
+                        : DocumentService.RenderEntry(doc, entry, previewDpi),
+                    token);
+                if (preview == null) return false;
+                if (seq != _renderSeq || token.IsCancellationRequested ||
+                    page != _page || !ReferenceEquals(doc, _doc))
+                    return false;
+                SwapToPage(doc, page, preview);
+                // Fit Width may just have landed at swap time:
+                // upgrade at the DPI the settled view wants.
+                int fullDpi = DesiredDpi();
+                if (_cacheDpi != fullDpi)
+                {
+                    _pageCache.Clear();
+                    _cacheDoc = doc;
+                    _cacheDpi = fullDpi;
+                }
+                _ = RenderFullUpgradeAsync(doc, page, entry, fullDpi,
+                                           seq, token);
+                return true;
+            }
             // Latest-wins INSIDE the delegate: stale queued renders
             // never start PDFium work (audit H4).
             var image = await Task.Run(() =>
@@ -598,6 +644,31 @@ public partial class MainWindow : Window
                 Canvas.PageSwapPending = false;
             return false;
         }
+    }
+
+    /// <summary>Background full-quality render after a preview
+    /// swap: replaces the preview bitmap in place (same page, ink
+    /// and view untouched) and seeds the neighbour cache.</summary>
+    private async Task RenderFullUpgradeAsync(OpenDocument doc, int page,
+        Models.PageEntry entry, int dpi, int seq, CancellationToken token)
+    {
+        try
+        {
+            var image = await Task.Run(() =>
+                seq != _renderSeq || token.IsCancellationRequested
+                    ? null
+                    : DocumentService.RenderEntry(doc, entry, dpi), token);
+            if (image == null || seq != _renderSeq ||
+                token.IsCancellationRequested || page != _page ||
+                !ReferenceEquals(doc, _doc) ||
+                _displayedPageId != entry.Id)
+                return; // stale: newer page/zoom request wins
+            _pageCache[page] = image;
+            Canvas.SetPageImage(image);
+            PruneCache(doc);
+            _ = PrefetchNeighborsAsync(doc, dpi);
+        }
+        catch { /* preview stays on screen; next render retries */ }
     }
 
     /// <summary>Instant swap of bitmap + page size + ink, then any pending
@@ -648,11 +719,11 @@ public partial class MainWindow : Window
     {
         // Weak PC: no neighbour prefetch at all (two extra page
         // bitmaps + PDFium renders competing with the hand).
+        _prefetchCts?.Cancel();
         if (!Services.GraphicsInfo.Profile.PrefetchNeighbors) return;
         // Let the just-opened page paint and the UI settle before
         // neighbour renders compete for PDFium/CPU.
         if (dpi > 250) return; // neighbours at zoom DPI: pure waste
-        _prefetchCts?.Cancel();
         _prefetchCts = new CancellationTokenSource();
         var token = _prefetchCts.Token;
         try { await Task.Delay(350, token); } catch { return; }
@@ -668,8 +739,10 @@ public partial class MainWindow : Window
                 var image = await Task.Run(() =>
                     token.IsCancellationRequested
                         ? null
-                        : DocumentService.RenderEntry(doc, entry, dpi), token);
+                        : DocumentService.RenderEntry(
+                            doc, entry, dpi, background: true), token);
                 if (image == null || token.IsCancellationRequested || !ReferenceEquals(_cacheDoc, doc) ||
+                    page >= _pages.Count || _pages[page].Id != entry.Id ||
                     _cacheDpi != dpi || !ReferenceEquals(doc, _doc))
                     return;
                 _pageCache[page] = image;
@@ -725,10 +798,11 @@ public partial class MainWindow : Window
                 IsChecked = _thumbCheckedIds.Contains(entry.Id),
                 SelectMode = _thumbSelectMode,
                 ThumbBackground = entry.IsBlank
-                    ? new SolidColorBrush(ParseHexColor(entry.FillColor))
+                    ? FrozenBrushFor(entry.FillColor)
                     : Brushes.White,
-                SwatchBrush = new SolidColorBrush(ParseHexColor(
-                    entry.IsBlank ? entry.FillColor : _stickyPageColor ?? "#FFFFFFFF")),
+                SwatchBrush = FrozenBrushFor(
+                    entry.IsBlank ? entry.FillColor
+                                  : _stickyPageColor ?? "#FFFFFFFF"),
                 Thumbnail = keep.TryGetValue(entry.Id, out var bmp) ? bmp : null
             });
         }
@@ -739,7 +813,15 @@ public partial class MainWindow : Window
 
     private async Task LoadThumbnailsAsync()
     {
-        if (_doc == null || _thumbsLoaded || _thumbsLoading) return;
+        if (_doc == null || _thumbsLoaded) return;
+        if (_thumbsLoading)
+        {
+            // A load is being cancelled/restarted (sequence
+            // change): remember to run again when it exits,
+            // instead of leaving the panel blank until reopen.
+            _thumbsLoadRequested = true;
+            return;
+        }
         _thumbsLoading = true;
         _thumbCts?.Cancel();
         _thumbCts = new CancellationTokenSource();
@@ -787,7 +869,9 @@ public partial class MainWindow : Window
                     image = await Task.Run(() =>
                         token.IsCancellationRequested
                             ? null
-                            : DocumentService.RenderEntry(doc, entry, dpi), token);
+                            : DocumentService.RenderEntry(
+                                doc, entry, dpi, background: true),
+                        token);
                 }
                 catch (OperationCanceledException) { return; }
                 catch { continue; } // one bad page must not kill the rest
@@ -816,10 +900,33 @@ public partial class MainWindow : Window
         }
         catch (OperationCanceledException) { }
         catch { /* thumbnails are decorative */ }
-        finally { _thumbsLoading = false; }
+        finally
+        {
+            _thumbsLoading = false;
+            if (_thumbsLoadRequested && !_thumbsLoaded
+                && ThumbsPanel?.Visibility == Visibility.Visible)
+            {
+                _thumbsLoadRequested = false;
+                _ = LoadThumbnailsAsync();
+            }
+            else _thumbsLoadRequested = false;
+        }
     }
 
     // ----- Add page / delete page (live sequence, undoable) -----
+
+    private static readonly Dictionary<string, Brush> _frozenBrushes = new();
+    private static Brush FrozenBrushFor(string? hex)
+    {
+        string key = hex ?? "";
+        if (_frozenBrushes.TryGetValue(key, out var brush))
+            return brush;
+        var b = new SolidColorBrush(ParseHexColor(hex));
+        b.Freeze();
+        if (_frozenBrushes.Count > 64) _frozenBrushes.Clear();
+        _frozenBrushes[key] = b;
+        return b;
+    }
 
     private static Color ParseHexColor(string? hex)
     {
@@ -1474,6 +1581,7 @@ public partial class MainWindow : Window
     private async Task ExportPdf_ClickAsync()
     {
         if (_doc == null) return;
+        Canvas?.FlushEraseAndFinalize();
         var dialog = new SaveFileDialog
         {
             Title = "Export annotated PDF",
@@ -1490,7 +1598,11 @@ public partial class MainWindow : Window
             var doc = _doc;
             var pages = exportPages;
             var strokes = exportStrokes;
-            await Task.Run(() => ExportService.ExportPdf(doc, pages, strokes, dialog.FileName));
+            await Task.Run(() =>
+            {
+                if (!Services.BackendWorker.TryExportPdf(doc, pages, strokes, dialog.FileName))
+                    ExportService.ExportPdf(doc, pages, strokes, dialog.FileName);
+            });
             MessageBox.Show(this, "Annotated PDF saved:\n" + dialog.FileName,
                 "AnyInk", MessageBoxButton.OK, MessageBoxImage.Information);
         }
@@ -1515,6 +1627,7 @@ public partial class MainWindow : Window
     private async Task ExportPng_ClickAsync()
     {
         if (_doc == null) return;
+        Canvas?.FlushEraseAndFinalize();
         var dialog = new SaveFileDialog
         {
             Title = "Export page as PNG",
@@ -1529,7 +1642,8 @@ public partial class MainWindow : Window
             var doc = _doc;
             var entry = CurrentEntry!.Clone();
             var strokes = _strokes.Select(s => s.Clone()).ToList();
-            await Task.Run(() => ExportService.ExportPagePng(doc, entry, strokes, dialog.FileName));
+            await Task.Run(() => ExportService.RunOnSta(() =>
+                ExportService.ExportPagePng(doc, entry, strokes, dialog.FileName)));
             MessageBox.Show(this, "Page image saved:\n" + dialog.FileName,
                 "AnyInk", MessageBoxButton.OK, MessageBoxImage.Information);
         }
@@ -1719,7 +1833,10 @@ public partial class MainWindow : Window
         // starve autosave by restarting the debounce forever.
         var now = DateTime.UtcNow;
         if (!_autosaveTimer.IsEnabled)
+        {
             _autosaveFirstPendingUtc = now;
+            _autosaveTimer.Start();
+        }
         else if ((now - _autosaveFirstPendingUtc).TotalMilliseconds >=
                  Services.GraphicsInfo.Profile.AutosaveMaxDelayMs)
             return; // pending tick fires within its interval

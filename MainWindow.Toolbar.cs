@@ -304,6 +304,91 @@ public partial class MainWindow
         }
         if (RadialCanvas != null)
             RadialCanvas.MouseLeftButtonDown += (_, _) => ClosePopovers();
+        WireToolPressButtons();
+    }
+
+    // ----- Tool buttons apply on PRESS (weak-PC tap report) -----
+    // Tool buttons acted only on Click (release): a board tap
+    // that moves a hair, or whose release lands off the button
+    // while the weak PC is busy, never raises Click — first tap
+    // dead, second tap works, exactly as reported (thickness
+    // circles were press-applied earlier for this same reason).
+    // Press-apply with PerfPolicy dedupe: one physical tap
+    // arrives as touch/stylus press + promoted mouse press +
+    // Click; only the first applies, so selecting a tool never
+    // instantly re-taps it open. Same-flavour double-tap still
+    // opens the popover; keyboard Click still works.
+    private Button? _lastToolPressButton;
+    private PerfPolicy.ToolPressSource? _lastToolPressSource;
+    private DateTime _lastToolPressAt = DateTime.MinValue;
+    private bool _toolPressApplying;
+
+    /// <summary>True when a Click event is just the release of a
+    /// press that already applied on this button (applying again
+    /// would re-tap the tool and open its popover). Keyboard /
+    /// accessibility Click has no recent press and applies. The
+    /// guard lives in the handlers because the XAML Click handler
+    /// was registered before any guard handler could be.</summary>
+    private bool ToolClickIsPressRelease(object sender)
+    {
+        if (_toolPressApplying) return false;
+        bool same = sender is Button b && b == _lastToolPressButton;
+        double ms = (DateTime.UtcNow - _lastToolPressAt).TotalMilliseconds;
+        return !PerfPolicy.ToolClickShouldApply(same, ms);
+    }
+
+    private void WireToolPressButtons()
+    {
+        foreach (var (button, handler) in new (Button?, RoutedEventHandler)[]
+                 {
+                     (PointerBtn, Tool_Click), (PenBtn, Tool_Click),
+                     (HighlighterBtn, Tool_Click), (EraserBtn, Tool_Click),
+                     (ShapesBtn, Tool_Click), (SelectBtn, SelectTool_Click),
+                 })
+        {
+            if (button == null) continue;
+            var captured = button;
+            var apply = handler;
+            void Press(PerfPolicy.ToolPressSource source)
+            {
+                var now = DateTime.UtcNow;
+                bool same = captured == _lastToolPressButton;
+                double ms = (now - _lastToolPressAt).TotalMilliseconds;
+                if (!PerfPolicy.ToolPressShouldApply(
+                        source, _lastToolPressSource, same, ms))
+                    return; // promoted twin of the press that applied
+                _lastToolPressButton = captured;
+                _lastToolPressSource = source;
+                _lastToolPressAt = now;
+                _toolPressApplying = true;
+                try { apply(captured, new RoutedEventArgs()); }
+                finally { _toolPressApplying = false; }
+            }
+            // Not marked handled: dock label/press feedback and
+            // button focus keep working exactly as before; the
+            // dedupe rule + click guard in the handlers stop the
+            // promoted twin / release Click applying twice.
+            captured.AddHandler(UIElement.PreviewMouseLeftButtonDownEvent,
+                new MouseButtonEventHandler((_, e) =>
+                {
+                    // Promoted mouse twin of a pen/finger press:
+                    // PreviewStylusDown/PreviewTouchDown already
+                    // applied for this contact — never apply again
+                    // (that re-tap would open/close the popover).
+                    if (e.StylusDevice != null) return;
+                    Press(PerfPolicy.ToolPressSource.Mouse);
+                }), handledEventsToo: true);
+            captured.AddHandler(UIElement.PreviewTouchDownEvent,
+                new EventHandler<TouchEventArgs>((_, e) =>
+                {
+                    Press(PerfPolicy.ToolPressSource.Touch);
+                }), handledEventsToo: true);
+            captured.AddHandler(UIElement.PreviewStylusDownEvent,
+                new StylusDownEventHandler((_, e) =>
+                {
+                    Press(PerfPolicy.ToolPressSource.Stylus);
+                }), handledEventsToo: true);
+        }
     }
 
     private void SaveInkSettings() => InkSettingsStore.Save(new InkSettings
@@ -1457,6 +1542,7 @@ public partial class MainWindow
 
     private void Tool_Click(object sender, RoutedEventArgs e)
     {
+        if (ToolClickIsPressRelease(sender)) return;
         if (sender is not Button { Tag: string tag }) return;
         var tool = Enum.Parse<ToolKind>(tag);
 
@@ -1774,6 +1860,7 @@ public partial class MainWindow
     // ----- Merged selection: Lasso first, Rectangle inside -----
     private void SelectTool_Click(object sender, RoutedEventArgs e)
     {
+        if (ToolClickIsPressRelease(sender)) return;
         if (_tool is ToolKind.Select or ToolKind.Lasso)
         {
             bool wasOpen = SelectPop?.Visibility == Visibility.Visible;

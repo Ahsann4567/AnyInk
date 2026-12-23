@@ -115,6 +115,7 @@ public static class ExportService
             ? null
             : PdfReader.Open(new MemoryStream(doc.PdfBytes!), PdfDocumentOpenMode.Import);
 
+        byte[]? imagePng = null; // encode once, reuse per copy
         foreach (var (entry, pageStrokes) in plan)
         {
             PdfPage page;
@@ -123,6 +124,14 @@ public static class ExportService
             {
                 page = output.AddPage(input.Pages[original]);
             }
+            else if (entry.OriginalIndex is int bad && !doc.IsImage
+                     && !entry.IsImagePage)
+            {
+                // Corrupt sequence: fail loudly instead of
+                // silently exporting a blank page in its place.
+                throw new InvalidDataException(
+                    $"Page index {bad} is outside the document.");
+            }
             else if (entry.OriginalIndex is int && doc.IsImage)
             {
                 var size = doc.PageSizes[0];
@@ -130,7 +139,7 @@ public static class ExportService
                 page.Width = XUnit.FromPoint(size.Width);
                 page.Height = XUnit.FromPoint(size.Height);
                 using var gfx = XGraphics.FromPdfPage(page);
-                byte[] png = EncodePng(doc.ImageBitmap!);
+                byte[] png = imagePng ??= EncodePng(doc.ImageBitmap!);
                 using var xImage = XImage.FromStream(() => new MemoryStream(png));
                 gfx.DrawImage(xImage, 0, 0, size.Width, size.Height);
                 DrawStrokes(gfx, pageStrokes);
@@ -418,12 +427,42 @@ public static class ExportService
         }
     }
 
-    private static byte[] EncodePng(BitmapSource bitmap)
+    private static byte[] EncodePng(BitmapSource bitmap) =>
+        RunOnSta(() =>
+        {
+            using var ms = new MemoryStream();
+            var encoder = new PngBitmapEncoder();
+            encoder.Frames.Add(BitmapFrame.Create(bitmap));
+            encoder.Save(ms);
+            return ms.ToArray();
+        });
+
+    /// <summary>WPF visuals/render targets/encoders are not safe
+    /// on MTA thread-pool threads on every GPU driver/WIC codec.
+    /// Run such work on a dedicated STA thread (already-STA
+    /// callers, e.g. the backend worker, run inline).</summary>
+    internal static T RunOnSta<T>(Func<T> work)
     {
-        using var ms = new MemoryStream();
-        var encoder = new PngBitmapEncoder();
-        encoder.Frames.Add(BitmapFrame.Create(bitmap));
-        encoder.Save(ms);
-        return ms.ToArray();
+        if (Thread.CurrentThread.GetApartmentState()
+            == ApartmentState.STA)
+            return work();
+        T? result = default;
+        Exception? error = null;
+        var thread = new Thread(() =>
+        {
+            try { result = work(); }
+            catch (Exception ex) { error = ex; }
+        });
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.IsBackground = true;
+        thread.Start();
+        thread.Join();
+        if (error != null)
+            System.Runtime.ExceptionServices.ExceptionDispatchInfo
+                .Capture(error).Throw();
+        return result!;
     }
+
+    internal static void RunOnSta(Action work) =>
+        RunOnSta<object?>(() => { work(); return null; });
 }

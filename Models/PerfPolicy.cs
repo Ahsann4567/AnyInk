@@ -73,6 +73,48 @@ public static class PerfPolicy
                                       bool pressed) =>
         selected ? SelectedIconRiseDip : 0.0;
 
+    // ----- Tool buttons apply on PRESS, not Click -----
+    // Same lesson as the thickness circles (MainWindow.Toolbar):
+    // on the smartboard a tap that moves a hair, or whose release
+    // lands a pixel off the button while the weak PC is busy,
+    // never raises Click — the tool felt dead and needed a second
+    // tap, while other taps worked first time. Press-apply fixes
+    // that, but one physical tap arrives in several flavours
+    // (touch/stylus press, then the promoted mouse press, then
+    // Click on release): applying every flavour would select the
+    // tool and immediately re-tap it (opening its popover).
+    // Rule: a press applies unless it is a DIFFERENT flavour on
+    // the same button within the duplicate window (the promoted
+    // twin of the press that just applied); same-flavour presses
+    // always apply, so a genuine fast double-tap still opens the
+    // popover. Click applies only when no press applied on that
+    // button recently (keyboard/accessibility path stays live).
+    public enum ToolPressSource { Mouse, Touch, Stylus }
+
+    /// <summary>Promoted-twin window: touch/stylus -> mouse
+    /// promotion lands within a few ms; 500 ms also covers a
+    /// laggy weak-PC queue without eating a deliberate re-tap in
+    /// another flavour (that tap still works 0.5 s later).</summary>
+    public const double ToolPressDuplicateWindowMs = 500;
+
+    /// <summary>Click-after-press window: Click follows the
+    /// release of the press that already applied.</summary>
+    public const double ToolClickAfterPressWindowMs = 700;
+
+    public static bool ToolPressShouldApply(
+        ToolPressSource source, ToolPressSource? lastSource,
+        bool sameButton, double msSinceLastPress) =>
+        !sameButton || lastSource == null
+        || lastSource == source
+        || msSinceLastPress > ToolPressDuplicateWindowMs
+        || msSinceLastPress < 0;
+
+    public static bool ToolClickShouldApply(
+        bool sameButton, double msSinceLastPress) =>
+        !sameButton
+        || msSinceLastPress > ToolClickAfterPressWindowMs
+        || msSinceLastPress < 0;
+
     /// <summary>Clear-whole-annotation double confirmation: both
     /// answers must be Yes; No or Cancel at either step aborts.</summary>
     public static bool ClearWholeConfirmed(bool firstYes, bool secondYes) =>

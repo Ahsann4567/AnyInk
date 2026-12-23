@@ -82,6 +82,20 @@ public static class RenderPolicy
     /// caps at 1: the cache bitmap is a quarter of the pixels it
     /// would be at RenderAtScale 2, at a small crispness cost
     /// under a large UiScale).</summary>
+    /// <summary>
+    /// Whole-toolbar BitmapCache: strong PCs keep it (glass +
+    /// shadow raster once, composite over the moving page). Weak
+    /// PCs drop it: the shadow is already off there, and every
+    /// subtree change — dock label on press, selected rise, tool
+    /// state — invalidated the cache and re-rastered the ENTIRE
+    /// toolbar (gradients, ~25 buttons, text) before the tap's
+    /// feedback could show, which read as click lag / a dead
+    /// first tap. Without the cache WPF re-renders only the
+    /// changed button/label region.
+    /// </summary>
+    public static bool ToolbarBitmapCacheEnabled(bool weakPc) =>
+        !weakPc;
+
     public static double CacheRenderAtScale(double uiScale, double cap)
     {
         double hi = double.IsFinite(cap) && cap >= 1.0 ? cap : 2.0;

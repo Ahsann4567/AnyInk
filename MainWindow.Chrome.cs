@@ -54,6 +54,23 @@ public partial class MainWindow
     private void InitToolbarCache()
     {
         if (Toolbar == null) return;
+        // Weak PC: no whole-toolbar BitmapCache (RenderPolicy):
+        // shadow already off there, and every label/state change
+        // re-rastered the entire toolbar before tap feedback
+        // showed. Direct rendering dirties only the changed part.
+        if (!RenderPolicy.ToolbarBitmapCacheEnabled(
+                Services.GraphicsInfo.Profile.IsWeak))
+        {
+            if (ToolbarGlass != null) ToolbarGlass.Effect = null;
+            foreach (var pop in new FrameworkElement?[]
+                     { PenPop, HighlighterPop, EraserPop, ShapesPop,
+                       SelectPop, PageColourPop, ThumbsPanel,
+                       GoToOverlay, AboutOverlay, SelectionBar,
+                       LibraryPanel, ToolbarPill, DockLabel,
+                       RestoreBanner, UpdateBanner, BatchOverlay })
+                if (pop != null) pop.Effect = null;
+            return;
+        }
         _toolbarCache = new System.Windows.Media.BitmapCache
         {
             RenderAtScale = RenderPolicy.CacheRenderAtScale(
@@ -74,10 +91,12 @@ public partial class MainWindow
             // Same rule for popovers/panels/overlays: their
             // uncached shadow re-rastered on every in-popover
             // invalidation (wheel/slider ticks) on weak PCs.
-            foreach (var pop in new Border?[]
+            foreach (var pop in new FrameworkElement?[]
                      { PenPop, HighlighterPop, EraserPop, ShapesPop,
                        SelectPop, PageColourPop, ThumbsPanel,
-                       GoToOverlay, AboutOverlay, SelectionBar })
+                       GoToOverlay, AboutOverlay, SelectionBar,
+                       LibraryPanel, ToolbarPill, DockLabel,
+                       RestoreBanner, UpdateBanner, BatchOverlay })
                 if (pop != null) pop.Effect = null;
         }
     }
@@ -340,11 +359,22 @@ public partial class MainWindow
                 : new System.Windows.Media.Imaging.FormatConvertedBitmap(bitmap,
                     System.Windows.Media.PixelFormats.Bgra32, null, 0);
             int stride = cw * 4;
-            var pixels = new byte[stride * ch];
-            bgra.CopyPixels(new Int32Rect(cx, cy, cw, ch), pixels, stride, 0);
-            var avg = ColorMath.AverageRegion(pixels, cw, ch, stride, 0, 0, cw, ch);
-            if (avg == null) return;
-            ApplyClockColour(avg.Value.R, avg.Value.G, avg.Value.B);
+            var pixels = System.Buffers.ArrayPool<byte>.Shared
+                .Rent(stride * ch);
+            try
+            {
+                bgra.CopyPixels(new Int32Rect(cx, cy, cw, ch),
+                                pixels, stride, 0);
+                var avg = ColorMath.AverageRegion(
+                    pixels, cw, ch, stride, 0, 0, cw, ch);
+                if (avg == null) return;
+                ApplyClockColour(avg.Value.R, avg.Value.G,
+                                 avg.Value.B);
+            }
+            finally
+            {
+                System.Buffers.ArrayPool<byte>.Shared.Return(pixels);
+            }
         }
         catch (Exception ex)
         {
@@ -412,13 +442,22 @@ public partial class MainWindow
                         bitmap, System.Windows.Media.PixelFormats.Bgra32,
                         null, 0);
                 int stride = cw * 4;
-                var pixels = new byte[stride * ch];
-                bgra.CopyPixels(new Int32Rect(cx, cy, cw, ch),
-                    pixels, stride, 0);
-                var avg = ColorMath.AverageRegion(
-                    pixels, cw, ch, stride, 0, 0, cw, ch);
-                if (avg == null) return;
-                bg = avg.Value;
+                var pixels = System.Buffers.ArrayPool<byte>.Shared
+                    .Rent(stride * ch);
+                try
+                {
+                    bgra.CopyPixels(new Int32Rect(cx, cy, cw, ch),
+                        pixels, stride, 0);
+                    var avg = ColorMath.AverageRegion(
+                        pixels, cw, ch, stride, 0, 0, cw, ch);
+                    if (avg == null) return;
+                    bg = avg.Value;
+                }
+                finally
+                {
+                    System.Buffers.ArrayPool<byte>.Shared
+                        .Return(pixels);
+                }
             }
             int bucket = (int)Math.Round(
                 ColorMath.Luminance(bg.R, bg.G, bg.B) * 20);

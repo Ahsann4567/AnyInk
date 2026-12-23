@@ -1495,13 +1495,14 @@ public partial class ScreenAnnotateWindow : Window
             // encode runs off the UI thread so nothing freezes.
             var (bitmap, pxW, pxH) = await CaptureCompositeBitmapAsync();
             byte[] png = await Task.Run(() =>
-            {
-                using var ms = new MemoryStream();
-                var encoder = new PngBitmapEncoder();
-                encoder.Frames.Add(BitmapFrame.Create(bitmap));
-                encoder.Save(ms);
-                return ms.ToArray();
-            });
+                Services.ExportService.RunOnSta(() =>
+                {
+                    using var ms = new MemoryStream();
+                    var encoder = new PngBitmapEncoder();
+                    encoder.Frames.Add(BitmapFrame.Create(bitmap));
+                    encoder.Save(ms);
+                    return ms.ToArray();
+                }));
 
             if (addToSlides && AddToSlidesRequested?.Invoke(
                     new ScreenshotInsert(png, pxW, pxH, bitmap)) == true)

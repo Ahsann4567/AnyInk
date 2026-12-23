@@ -68,15 +68,19 @@ public static class SessionStore
         {
             Directory.CreateDirectory(appDataDir);
             string file = Path.Combine(appDataDir, "session.json");
-            string tmp = file + ".tmp";
+            string tmp = file + "." + Guid.NewGuid().ToString("N")
+                         + ".tmp";
             // fsync before the move: the journal's whole job is
             // surviving a crash/power cut, so its bytes must be on
             // disk, not only in the OS cache.
             AnnotationStore.WriteTextDurable(
                 tmp, JsonSerializer.Serialize(data, JsonOptions));
+            // Atomic replace keeping previous journal as .bak
+            // (a plain copy could corrupt .bak mid-crash).
             if (File.Exists(file))
-                File.Copy(file, file + ".bak", overwrite: true);
-            File.Move(tmp, file, overwrite: true);
+                File.Replace(tmp, file, file + ".bak");
+            else
+                File.Move(tmp, file);
         }
         catch (Exception ex)
         {

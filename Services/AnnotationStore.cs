@@ -360,14 +360,15 @@ public static class AnnotationStore
     /// differs from the untouched original; each stroke's legacy Page is
     /// refreshed to its current sequence index for downgrade compatibility.
     /// </summary>
-    public static void Save(string sourcePath, IReadOnlyCollection<Stroke> strokes,
+    public static bool Save(string sourcePath, IReadOnlyCollection<Stroke> strokes,
                             IReadOnlyList<PageEntry>? pages, int originalCount) =>
         Save(AnnotationsDir, sourcePath, strokes, pages, originalCount);
 
-    public static void Save(string annotationsDir, string sourcePath,
+    public static bool Save(string annotationsDir, string sourcePath,
                             IReadOnlyCollection<Stroke> strokes,
                             IReadOnlyList<PageEntry>? pages, int originalCount)
     {
+        string? tmp = null;
         try
         {
             Directory.CreateDirectory(annotationsDir);
@@ -391,20 +392,32 @@ public static class AnnotationStore
                 Strokes = clean
             };
             string file = PathFor(annotationsDir, sourcePath);
-            string tmp = file + "." + Guid.NewGuid().ToString("N") + ".tmp";
-            WriteTextDurable(tmp, JsonSerializer.Serialize(doc, JsonOptions));
+            tmp = file + "." + Guid.NewGuid().ToString("N") + ".tmp";
+            // Serialize straight to UTF-8 bytes: no string copy.
+            WriteBytesDurable(tmp,
+                JsonSerializer.SerializeToUtf8Bytes(doc, JsonOptions));
             // Atomic replace keeping previous good copy as .bak
             // (no whole-file copy: audit write amplification).
             if (File.Exists(file))
                 File.Replace(tmp, file, file + ".bak");
             else
                 File.Move(tmp, file);
+            tmp = null;
+            return true;
         }
         catch (Exception ex)
         {
             // Autosave is best-effort; never crash the app over it.
             // But a silently failing autosave loses ink, so log it.
+            // Report failure so the worker path can fall back
+            // in-process instead of claiming success.
             ErrorLog.Append(ex, "AnnotationStore.Save");
+            return false;
+        }
+        finally
+        {
+            if (tmp != null)
+                try { File.Delete(tmp); } catch { }
         }
     }
 }

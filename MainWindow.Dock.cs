@@ -70,6 +70,11 @@ public partial class MainWindow
         ApplyDockTransform(button, t, animate: true); // selected rise
     }
 
+    private static readonly CubicEase DockEase =
+        new() { EasingMode = EasingMode.EaseOut };
+    private static readonly Duration DockDuration =
+        new(TimeSpan.FromMilliseconds(140));
+
     private static bool DockAnimated =>
         Services.GraphicsInfo.Tier >= 1
         && Services.GraphicsInfo.Profile.AnimationsEnabled
@@ -91,10 +96,18 @@ public partial class MainWindow
             ? 0.0
             : PerfPolicy.DockIconRise(
                 selected, hovered: !double.IsNaN(t.HoverX), t.Pressed);
+        // Press/hover change neither target nor rise (fixed
+        // icons): restarting three animations then only forced
+        // the cached toolbar to re-raster every frame.
+        if (Math.Abs(t.Scale.ScaleX - target) < 0.001
+            && Math.Abs(t.Move.Y - rise) < 0.01
+            && !t.Scale.HasAnimatedProperties
+            && !t.Move.HasAnimatedProperties)
+            return;
         if (animate && DockAnimated)
         {
-            var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
-            var dur = new Duration(TimeSpan.FromMilliseconds(140));
+            var ease = DockEase;
+            var dur = DockDuration;
             t.Scale.BeginAnimation(ScaleTransform.ScaleXProperty,
                 new DoubleAnimation(target, dur) { EasingFunction = ease });
             t.Scale.BeginAnimation(ScaleTransform.ScaleYProperty,

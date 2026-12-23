@@ -18,8 +18,11 @@ namespace AhsAnnotate;
 public sealed class LibraryEntry : INotifyPropertyChanged
 {
     public required string Path { get; init; }
-    public string Name => System.IO.Path.GetFileName(Path);
-    public string Folder => System.IO.Path.GetDirectoryName(Path) ?? "";
+    private string? _name;
+    private string? _folder;
+    public string Name => _name ??= System.IO.Path.GetFileName(Path);
+    public string Folder =>
+        _folder ??= System.IO.Path.GetDirectoryName(Path) ?? "";
     public int Page { get; set; }
     public bool Visited { get; set; }
 
@@ -207,7 +210,7 @@ public partial class MainWindow
         var view = CollectionViewSource.GetDefaultView(_library);
         view.Filter = item =>
         {
-            string q = LibrarySearch.Text.Trim();
+            string q = _libraryQuery;
             return q.Length == 0 || item is LibraryEntry e &&
                    (e.Name.Contains(q, StringComparison.OrdinalIgnoreCase) ||
                     e.Folder.Contains(q, StringComparison.OrdinalIgnoreCase));
@@ -322,18 +325,23 @@ public partial class MainWindow
     private Task? _autosaveTask;
     private long _autosaveSeq;
     private long _autosaveWrittenSeq;
-    private (long Seq, string Path, List<Models.Stroke> Strokes,
-             List<Models.PageEntry> Pages, int Count)? _autosavePending;
+    // Pending job holds REFERENCES only (phase 3): the heavy deep
+    // clone of every stroke point used to run on the UI thread in
+    // SaveCurrentBackground, felt as a click/tool hitch on dense
+    // pages. Now the UI copies two reference arrays (cheap) and
+    // DrainAutosave deep-clones on its background thread.
+    private (long Seq, string Path, Models.Stroke[] Strokes,
+             Models.PageEntry[] Pages, int Count)? _autosavePending;
 
     private void SaveCurrentBackground()
     {
         if (_doc == null || string.IsNullOrEmpty(_doc.SourcePath)) return;
-        var strokes = (_strokes ?? new List<Models.Stroke>()).Select(s => s.Clone()).ToList();
-        var pages = _pages.Select(p => p.Clone()).ToList();
+        var strokes = (_strokes ?? new List<Models.Stroke>()).ToArray();
+        var pages = _pages.ToArray();
         if (_activeEntry != null)
         {
             _activeEntry.Page = _page;
-            _activeEntry.HasAnnotations = strokes.Count > 0 ||
+            _activeEntry.HasAnnotations = strokes.Length > 0 ||
                 Models.PageSequence.IsModified(pages, _doc.PageCount);
         }
         string path = _activeTab?.ProjectPath ?? _doc.SourcePath;
@@ -349,8 +357,8 @@ public partial class MainWindow
     {
         while (true)
         {
-            (long Seq, string Path, List<Models.Stroke> Strokes,
-             List<Models.PageEntry> Pages, int Count) job;
+            (long Seq, string Path, Models.Stroke[] Strokes,
+             Models.PageEntry[] Pages, int Count) job;
             lock (_autosaveLock)
             {
                 if (_autosavePending == null) { _autosaveTask = null; return; }
@@ -360,6 +368,16 @@ public partial class MainWindow
             }
             try
             {
+                // Deep clone HERE, off the UI thread (phase 3), and
+                // outside the write gate so a sync close-save is
+                // never blocked behind cloning. The UI may mutate a
+                // stroke mid-clone (selection move): worst case this
+                // best-effort snapshot is a hair stale or the clone
+                // throws and the job is skipped — the mutation
+                // itself schedules a newer autosave, and the sync
+                // close-save remains exact.
+                var strokes = job.Strokes.Select(s => s.Clone()).ToList();
+                var pages = job.Pages.Select(p => p.Clone()).ToList();
                 lock (_autosaveWriteGate)
                 {
                     // A sync save (or a newer job) may have written while
@@ -367,7 +385,12 @@ public partial class MainWindow
                     // snapshot land after a newer one.
                     lock (_autosaveLock)
                         if (job.Seq <= _autosaveWrittenSeq) continue;
-                    AnnotationStore.Save(job.Path, job.Strokes, job.Pages, job.Count);
+                    // Phase-1 split: background autosave runs in
+                    // the worker process; any worker problem falls
+                    // back to the exact in-process save below.
+                    if (!Services.BackendWorker.TryAutosave(
+                            job.Path, strokes, pages, job.Count))
+                        AnnotationStore.Save(job.Path, strokes, pages, job.Count);
                     lock (_autosaveLock)
                         if (job.Seq > _autosaveWrittenSeq) _autosaveWrittenSeq = job.Seq;
                 }
@@ -385,12 +408,22 @@ public partial class MainWindow
 
     private void SaveCurrentSync()
     {
+        Canvas?.FlushEraseAndFinalize();
         // Flush: snapshot the current state, then write it under the
         // same write gate as the background drain. The pending flag is
         // cleared and the sequence advanced first, so an unstarted
         // background job is skipped instead of racing (and an in-flight
         // one finishes before this newer write begins, never after).
         if (_doc == null || string.IsNullOrEmpty(_doc.SourcePath)) return;
+        // Untouched document (no ink, unmodified sequence, no
+        // pending background job): nothing to write. The clone +
+        // fsync on every file switch was pure open delay.
+        if ((_strokes?.Count ?? 0) == 0 && !_autosaveTimer.IsEnabled &&
+            !Models.PageSequence.IsModified(_pages, _doc.PageCount))
+        {
+            lock (_autosaveLock)
+                if (_autosavePending == null) return;
+        }
         var strokes = (_strokes ?? new List<Models.Stroke>()).Select(s => s.Clone()).ToList();
         var pages = _pages.Select(p => p.Clone()).ToList();
         string path = _activeTab?.ProjectPath ?? _doc.SourcePath;
@@ -452,7 +485,6 @@ public partial class MainWindow
             added.Add(entry);
         }
         UpdateLibraryTitle();
-        RefreshBadgesAsync();
         SaveSession();
 
         if (activate)
@@ -467,18 +499,40 @@ public partial class MainWindow
         {
             await ActivateEntryAsync(added[0]);
         }
+        // Badge scan (disk head-read per library entry) after the
+        // file is open, never competing with first-page render.
+        RefreshBadgesAsync();
     }
+
+    private int _badgeGeneration;
+    private string _libraryQuery = "";
+    private DispatcherTimer? _librarySearchTimer;
 
     private void RefreshBadgesAsync()
     {
+        // Single-flight by generation: a slow older scan must
+        // never overwrite a newer one's results, and UI updates
+        // batch into one dispatch for changed badges only.
+        int generation = ++_badgeGeneration;
         var entries = _library.ToList();
         _ = Task.Run(() =>
         {
+            var changed = new List<(LibraryEntry Entry, bool Has)>();
             foreach (var entry in entries)
             {
+                if (generation != _badgeGeneration) return;
                 bool has = AnnotationStore.HasAnnotations(entry.Path);
-                Dispatcher.BeginInvoke(() => entry.HasAnnotations = has);
+                if (entry.HasAnnotations != has)
+                    changed.Add((entry, has));
             }
+            if (changed.Count == 0 || generation != _badgeGeneration)
+                return;
+            Dispatcher.BeginInvoke(() =>
+            {
+                if (generation != _badgeGeneration) return;
+                foreach (var (entry, has) in changed)
+                    entry.HasAnnotations = has;
+            });
         });
     }
 
@@ -534,7 +588,9 @@ public partial class MainWindow
                 string ext = Path.GetExtension(entry.Path).ToLowerInvariant();
                 var opened = ext == ".pdf"
                     ? DocumentService.OpenPdf(entry.Path, File.ReadAllBytes(entry.Path), entry.Name)
-                    : DocumentService.OpenImage(entry.Path);
+                    : ext == ".pptx"
+                        ? DocumentService.OpenPptx(entry.Path, entry.Name)
+                        : DocumentService.OpenImage(entry.Path);
                 // Autosave parse also off the UI thread.
                 return (opened, AnnotationStore.LoadDocument(entry.Path, opened.OriginalSizes));
             });
@@ -572,7 +628,9 @@ public partial class MainWindow
             if (AddPageToolbarBtn != null) AddPageToolbarBtn.IsEnabled = true;
             ThumbsPanel.Visibility = Visibility.Collapsed;
             ClosePopovers();
-            BuildThumbnails();
+            // Thumbnails deferred until after first page shows:
+            // building 500 ThumbItems on the UI thread sat in
+            // front of the first render (panel is collapsed).
             UpdatePageUi();
             UpdateUndoButtons();
             UpdateDocButtons();
@@ -586,6 +644,9 @@ public partial class MainWindow
             _fitWidthOnNextSwap = firstVisit;
             Canvas.PageSwapPending = true;
             await RenderCurrentPageAsync();
+            _ = Dispatcher.BeginInvoke(
+                System.Windows.Threading.DispatcherPriority.Background,
+                () => { if (ReferenceEquals(doc, _doc)) BuildThumbnails(); });
 
             // Suggestion banner when previous annotation came back.
             RestoreBanner.Visibility =
@@ -647,8 +708,28 @@ public partial class MainWindow
             RefreshBadgesAsync();
     }
 
-    private void LibrarySearch_TextChanged(object sender, TextChangedEventArgs e) =>
+    private void LibrarySearch_TextChanged(object sender, TextChangedEventArgs e)
+    {
+        // Debounce: refreshing the whole 500-entry view on every
+        // keystroke lagged typing on weak PCs.
+        _librarySearchTimer ??= new DispatcherTimer
+        {
+            Interval = TimeSpan.FromMilliseconds(160)
+        };
+        _librarySearchTimer.Stop();
+        _librarySearchTimer.Tick -= LibrarySearchDebounced;
+        _librarySearchTimer.Tick += LibrarySearchDebounced;
+        _librarySearchTimer.Start();
+    }
+
+    private void LibrarySearchDebounced(object? sender, EventArgs e)
+    {
+        _librarySearchTimer?.Stop();
+        string q = LibrarySearch.Text.Trim();
+        if (q == _libraryQuery) return;
+        _libraryQuery = q;
         CollectionViewSource.GetDefaultView(_library).Refresh();
+    }
 
     /// <summary>Trash / colour icon tap on the selected thumbnail
     /// (attached handler; Tag = "trash:{index}" or "colour:{index}").</summary>
@@ -928,7 +1009,9 @@ public partial class MainWindow
                         string ext = Path.GetExtension(entry.Path).ToLowerInvariant();
                         var doc = ext == ".pdf"
                             ? DocumentService.OpenPdf(entry.Path, File.ReadAllBytes(entry.Path), entry.Name)
-                            : DocumentService.OpenImage(entry.Path);
+                            : ext == ".pptx"
+                                ? DocumentService.OpenPptx(entry.Path, entry.Name)
+                                : DocumentService.OpenImage(entry.Path);
                         var loaded = activeStrokes != null && activePages != null
                             ? new LoadedAnnotations(activePages, activeStrokes)
                             : AnnotationStore.LoadDocument(entry.Path, doc.OriginalSizes);
@@ -936,7 +1019,9 @@ public partial class MainWindow
                             loaded.Pages, doc.PageCount);
                         if (loaded.Strokes.Count == 0 && !modified)
                             throw new InvalidOperationException("no annotations");
-                        ExportService.ExportPdf(doc, loaded.Pages, loaded.Strokes, output);
+                        if (!Services.BackendWorker.TryExportPdf(
+                                doc, loaded.Pages, loaded.Strokes, output))
+                            ExportService.ExportPdf(doc, loaded.Pages, loaded.Strokes, output);
                         // doc (with its bytes) goes out of scope here: one at a time.
                     }, token);
                     exported++;

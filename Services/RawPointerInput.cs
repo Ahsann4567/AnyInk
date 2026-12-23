@@ -26,12 +26,18 @@ public sealed class RawPointerInput
     private const int WM_POINTERUPDATE = 0x0245;
     private const int WM_POINTERDOWN = 0x0246;
     private const int WM_POINTERUP = 0x0247;
+    private const int WM_POINTERLEAVE = 0x024A;
+    private const int WM_POINTERCAPTURECHANGED = 0x024C;
+    private const uint POINTER_FLAG_CANCELED = 0x00008000;
     private const uint PT_TOUCH = 2;
     private const uint PT_PEN = 3;
 
     private readonly Window _window;
     private readonly PageCanvas _canvas;
     private HwndSource? _source;
+    private readonly HashSet<uint> _tracked = new();
+    private POINTER_INFO[] _history = new POINTER_INFO[64];
+    private double _dipPerPx = double.NaN;
 
     public RawPointerInput(Window window, PageCanvas canvas)
     {
@@ -52,6 +58,7 @@ public sealed class RawPointerInput
         if (_source != null) return;
         _source = source;
         source.AddHook(WndProc);
+        _window.DpiChanged += (_, _) => _dipPerPx = double.NaN;
     }
 
     private IntPtr WndProc(IntPtr hwnd, int msg, IntPtr wParam,
@@ -65,6 +72,8 @@ public sealed class RawPointerInput
                 case WM_POINTERDOWN:
                 case WM_POINTERUPDATE:
                 case WM_POINTERUP:
+                case WM_POINTERLEAVE:
+                case WM_POINTERCAPTURECHANGED:
                     Handle(msg, (uint)(wParam.ToInt64() & 0xFFFF));
                     break;
             }
@@ -75,40 +84,58 @@ public sealed class RawPointerInput
 
     private void Handle(int msg, uint pointerId)
     {
-        if (!GetPointerInfo(pointerId, out var info)) return;
-        if (info.pointerType is not (PT_TOUCH or PT_PEN)) return;
-        bool isTouch = info.pointerType == PT_TOUCH;
-
-        if (msg == WM_POINTERUP)
+        // Lift/cancel cleanup must not depend on GetPointerInfo
+        // succeeding for a pointer that is already gone.
+        if (msg is WM_POINTERUP or WM_POINTERLEAVE
+            or WM_POINTERCAPTURECHANGED)
         {
+            _tracked.Remove(pointerId);
             _canvas.RawPointerUp((int)pointerId);
             return;
         }
-
+        if (msg == WM_POINTERUPDATE && !_tracked.Contains(pointerId))
+            return; // hover/toolbar/other-window samples: no work
+        if (!GetPointerInfo(pointerId, out var info)) return;
+        if (info.pointerType is not (PT_TOUCH or PT_PEN)) return;
+        if ((info.pointerFlags & POINTER_FLAG_CANCELED) != 0)
+        {
+            _tracked.Remove(pointerId);
+            _canvas.RawPointerUp((int)pointerId);
+            return;
+        }
+        bool isTouch = info.pointerType == PT_TOUCH;
         var pos = ToCanvas(info.ptPixelLocation);
         if (pos == null) return;
-        double contact = ContactSize(pointerId, isTouch);
 
         if (msg == WM_POINTERDOWN)
         {
-            // Only a press on the page itself starts raw ink —
-            // toolbar/popover presses hit-test elsewhere.
-            if (!HitCanvas(pos.Value)) return;
+            // Only a press whose topmost hit is the page itself
+            // starts raw ink — toolbar/popover/panel presses
+            // hit-test to those overlays, not through them.
+            if (!HitCanvas(info.ptPixelLocation, pos.Value)) return;
+            _tracked.Add(pointerId);
             _canvas.RawPointerDown((int)pointerId, isTouch,
-                                   pos.Value, contact);
+                                   pos.Value,
+                                   ContactSize(pointerId, isTouch));
             return;
         }
 
         // UPDATE: feed every coalesced history sample (oldest
-        // first), then the current point. Boards report faster
-        // than WPF mouse-move; dropping these faceted fast ink.
-        foreach (var sample in History(pointerId, isTouch))
+        // first), then the current point, as one packet batch so
+        // pressure timing uses the real elapsed interval.
+        double contact = ContactSize(pointerId, isTouch);
+        int history = HistoryCount(pointerId, info.historyCount);
+        int total = history + 1;
+        for (int i = history; i >= 1; i--)
         {
-            var p = ToCanvas(sample);
+            var p = ToCanvas(_history[i].ptPixelLocation);
             if (p != null)
-                _canvas.RawPointerMove((int)pointerId, p.Value, contact);
+                _canvas.RawPointerMove((int)pointerId, p.Value, contact,
+                                       packetCount: total,
+                                       lastPacket: false);
         }
-        _canvas.RawPointerMove((int)pointerId, pos.Value, contact);
+        _canvas.RawPointerMove((int)pointerId, pos.Value, contact,
+                               packetCount: total, lastPacket: true);
     }
 
     private Point? ToCanvas(POINT screenPx)
@@ -122,12 +149,21 @@ public sealed class RawPointerInput
         catch { return null; }
     }
 
-    private bool HitCanvas(Point canvasPos)
+    private bool HitCanvas(POINT screenPx, Point canvasPos)
     {
         try
         {
-            var hit = VisualTreeHelper.HitTest(_canvas, canvasPos);
-            return hit?.VisualHit != null;
+            if (canvasPos.X < 0 || canvasPos.Y < 0
+                || canvasPos.X > _canvas.ActualWidth
+                || canvasPos.Y > _canvas.ActualHeight)
+                return false;
+            var windowDip = _window.PointFromScreen(
+                new Point(screenPx.X, screenPx.Y));
+            var hit = VisualTreeHelper.HitTest(_window, windowDip);
+            for (DependencyObject? v = hit?.VisualHit; v != null;
+                 v = VisualTreeHelper.GetParent(v))
+                if (ReferenceEquals(v, _canvas)) return true;
+            return false;
         }
         catch { return false; }
     }
@@ -145,30 +181,48 @@ public sealed class RawPointerInput
                                     - touch.rcContact.Left);
                 double h = Math.Abs(touch.rcContact.Bottom
                                     - touch.rcContact.Top);
-                var a = _window.PointFromScreen(new Point(0, 0));
-                var b = _window.PointFromScreen(new Point(100, 0));
-                double dipPerPx = Math.Abs(b.X - a.X) / 100.0;
-                return Math.Max(w, h) * (dipPerPx > 0 ? dipPerPx : 1);
+                if (double.IsNaN(_dipPerPx))
+                {
+                    var a = _window.PointFromScreen(new Point(0, 0));
+                    var b = _window.PointFromScreen(new Point(100, 0));
+                    _dipPerPx = Math.Abs(b.X - a.X) / 100.0;
+                }
+                return Math.Max(w, h) * (_dipPerPx > 0 ? _dipPerPx : 1);
             }
         }
         catch { }
         return 0;
     }
 
-    private IEnumerable<POINT> History(uint pointerId, bool isTouch)
+    // Fills the reused _history buffer (newest first) and returns
+    // how many older samples precede the current point. The
+    // buffer grows to the reported history (capped) instead of
+    // failing outright above a fixed 32, which dropped the whole
+    // history on fast boards.
+    private int HistoryCount(uint pointerId, uint reported)
     {
-        // GetPointerInfoHistory returns newest-first entries.
-        uint count = 32;
-        var entries = new POINTER_INFO[count];
-        bool ok;
+        if (reported <= 1) return 0;
+        uint want = Math.Min(reported, 256);
+        if (_history.Length < want)
+            _history = new POINTER_INFO[want];
+        uint count = want;
         try
         {
-            ok = GetPointerInfoHistory(pointerId, ref count, entries);
+            if (!GetPointerInfoHistory(pointerId, ref count, _history))
+            {
+                // Buffer still too small: count now holds the
+                // required size; retry once with it (capped).
+                if (count <= want || count > 1024) return 0;
+                _history = new POINTER_INFO[count];
+                uint retry = count;
+                if (!GetPointerInfoHistory(pointerId, ref retry,
+                                           _history))
+                    return 0;
+                count = retry;
+            }
         }
-        catch { yield break; }
-        if (!ok || count <= 1) yield break;
-        for (int i = (int)Math.Min(count, 32) - 1; i >= 1; i--)
-            yield return entries[i].ptPixelLocation;
+        catch { return 0; }
+        return count <= 1 ? 0 : (int)count - 1;
     }
 
     [StructLayout(LayoutKind.Sequential)]

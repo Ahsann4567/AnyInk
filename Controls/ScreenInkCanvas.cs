@@ -35,6 +35,12 @@ public sealed class ScreenInkCanvas : FrameworkElement
     // Supersampled ink bitmaps (v0.7.16), same policy as page ink:
     // exact geometry rasterised 2-3x, Fant downscale, Tier 0 vector.
     private long _inkBitmapPixels;
+    private readonly Dictionary<DrawingVisual, long> _visualPixels = new();
+    private void CreditVisual(DrawingVisual v)
+    {
+        if (_visualPixels.Remove(v, out long px))
+            _inkBitmapPixels = Math.Max(0, _inkBitmapPixels - px);
+    }
     private readonly HashSet<Stroke> _pendingSupersample = new();
     private System.Windows.Threading.DispatcherTimer? _supersampleTimer;
 
@@ -54,6 +60,7 @@ public sealed class ScreenInkCanvas : FrameworkElement
             if (raster != null)
             {
                 _inkBitmapPixels += pixels;
+                _visualPixels[raster] = pixels;
                 return raster;
             }
         }
@@ -109,6 +116,7 @@ public sealed class ScreenInkCanvas : FrameworkElement
             int index = _committedVisual.Children.IndexOf(old);
             if (index < 0) continue;
             var visual = RecordStrokeVisual(st, supersample: true);
+            CreditVisual(old);
             _committedVisual.Children.RemoveAt(index);
             _committedVisual.Children.Insert(index, visual);
             _strokeVisuals[st] = visual;
@@ -423,6 +431,7 @@ public sealed class ScreenInkCanvas : FrameworkElement
         if (_eraseDirtyVisuals.Count == 0) return;
         foreach (var visual in _eraseDirtyVisuals)
         {
+            CreditVisual(visual); // re-recorded as vector below
             using var dc = visual.RenderOpen();
             if (_visualMembers.TryGetValue(visual, out var members))
                 foreach (var member in members) DrawStroke(dc, member);
@@ -646,7 +655,9 @@ public sealed class ScreenInkCanvas : FrameworkElement
         }
         ProcessEraseQueue(double.MaxValue);
         _eraseSessionStrokes = null;
+        _eraseLast = null;
         ClearErasePreview();
+        EraseQueueDrained?.Invoke();
     }
 
     public void EndEraseSegment() => _eraseLast = null;
@@ -718,17 +729,25 @@ public sealed class ScreenInkCanvas : FrameworkElement
             double age = (now - born) / 900.0;
             if (age >= 1) continue;
             double r = 7 * (1 - age) + 2;
-            var glow = new SolidColorBrush(Color.FromArgb(
-                (byte)(90 * (1 - age)), 0xDC, 0x26, 0x26));
-            dc.DrawEllipse(glow, null, p, r * 1.9, r * 1.9);
-            var core = new SolidColorBrush(Color.FromArgb(
-                (byte)(255 * (1 - age)), 0xEF, 0x44, 0x44));
-            dc.DrawEllipse(core, null, p, r, r);
+            int bucket = (int)Math.Round((1 - age) * 16);
+            dc.DrawEllipse(LaserBrush(bucket, glow: true), null, p,
+                           r * 1.9, r * 1.9);
+            dc.DrawEllipse(LaserBrush(bucket, glow: false), null, p, r, r);
         }
 
         if (DusterCentre is { } c && DusterRadius > 0)
             DusterGlyph.Draw(dc, c, DusterRadius);
     }
+
+    private static readonly Brush[] LaserGlowBrushes =
+        Enumerable.Range(0, 17).Select(i => FrozenBrush(Color.FromArgb(
+            (byte)(90.0 * i / 16), 0xDC, 0x26, 0x26))).ToArray();
+    private static readonly Brush[] LaserCoreBrushes =
+        Enumerable.Range(0, 17).Select(i => FrozenBrush(Color.FromArgb(
+            (byte)(255.0 * i / 16), 0xEF, 0x44, 0x44))).ToArray();
+    private static Brush LaserBrush(int bucket, bool glow) =>
+        (glow ? LaserGlowBrushes : LaserCoreBrushes)
+            [Math.Clamp(bucket, 0, 16)];
 
     private void RefreshCommitted()
     {
@@ -746,6 +765,20 @@ public sealed class ScreenInkCanvas : FrameworkElement
         // survivors are re-added below in order.
         var reusable = new Dictionary<Stroke, DrawingVisual>(
             _strokeVisuals);
+        // A visual shared by several erase pieces draws them all;
+        // reusing it for the first piece and re-recording the
+        // rest drew those pieces twice. Only sole-member visuals
+        // are reusable; shared pieces record fresh.
+        var useCount = new Dictionary<DrawingVisual, int>();
+        foreach (var v in reusable.Values)
+            useCount[v] = useCount.GetValueOrDefault(v) + 1;
+        var keptVisuals = new HashSet<DrawingVisual>();
+        foreach (var stroke in Strokes)
+            if (reusable.TryGetValue(stroke, out var kv)
+                && useCount[kv] == 1)
+                keptVisuals.Add(kv);
+        foreach (var v in useCount.Keys)
+            if (!keptVisuals.Contains(v)) CreditVisual(v);
         _committedVisual.Children.Clear();
         // Near-invisible full-canvas rect: committed bounds are
         // exactly the canvas, so the erase-preview mask aligns.
@@ -764,9 +797,11 @@ public sealed class ScreenInkCanvas : FrameworkElement
         foreach (var stroke in Strokes)
         {
             if (reusable.TryGetValue(stroke, out var kept) &&
+                keptVisuals.Contains(kept) &&
                 VisualTreeHelper.GetParent(kept) == null)
             {
                 _strokeVisuals[stroke] = kept;
+                _visualMembers[kept] = new List<Stroke> { stroke };
                 _committedVisual.Children.Add(kept);
                 continue;
             }

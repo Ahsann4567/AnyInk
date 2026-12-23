@@ -122,7 +122,7 @@ public partial class MainWindow
         UpdateDocButtons();
         ThumbsPanel.Visibility = Visibility.Collapsed;
         ClosePopovers();
-        BuildThumbnails();
+        // Thumbnails deferred (see ActivateEntryAsync).
         UpdatePageUi();
         UpdateUndoButtons();
         UpdateSegButtons();
@@ -136,6 +136,9 @@ public partial class MainWindow
         _fitWidthOnNextSwap = !tab.HasView;
         Canvas.PageSwapPending = true;
         await RenderCurrentPageAsync();
+        _ = Dispatcher.BeginInvoke(
+            System.Windows.Threading.DispatcherPriority.Background,
+            () => { if (ReferenceEquals(tab.Doc, _doc)) BuildThumbnails(); });
         if (_pendingTabView is { } pending)
         {
             // Swap already happened without consuming it (cached page):

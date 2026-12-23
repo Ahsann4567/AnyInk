@@ -15,6 +15,16 @@ public partial class App : Application
         if (UpdateService.TryRunApplyUpdateHelper(e.Args))
         { Shutdown(); return; }
 
+        // Backend worker process (phase-1 process split): same exe,
+        // no window, heavy save/export jobs over a named pipe.
+        if (BackendWorker.TryParseWorkerArgs(e.Args, out string pipeName))
+        {
+            try { BackendWorker.RunWorker(pipeName); }
+            catch (Exception ex) { ErrorLog.Append(ex, "BackendWorker.Run"); }
+            Shutdown();
+            return;
+        }
+
         // GPU rendering, explicitly: Default lets WPF use hardware
         // acceleration whenever the machine offers it (never forced
         // SoftwareOnly). Must be set before any window is created.
@@ -67,6 +77,9 @@ public partial class App : Application
             _window = new MainWindow(e?.Args is { Length: > 0 } ? e.Args[0] : null);
             MainWindow = _window;
             _window.Show();
+            // Warm the backend worker off-thread so the first
+            // autosave/export never pays process-start cost.
+            BackendWorker.WarmUp(e?.Args is { Length: > 0 } ? 3000 : 0);
         }
         catch (Exception ex)
         {
@@ -81,6 +94,12 @@ public partial class App : Application
             catch { /* nothing more we can do */ }
             Shutdown();
         }
+    }
+
+    protected override void OnExit(ExitEventArgs e)
+    {
+        try { BackendWorker.Shutdown(); } catch { }
+        base.OnExit(e);
     }
 
     // Emergency save must be safe from ANY thread (dispatcher,

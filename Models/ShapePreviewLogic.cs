@@ -48,3 +48,49 @@ public readonly record struct ShapePreviewKey(
             scale, offX, offY);
     }
 }
+
+/// <summary>
+/// Frame coalescer for the live shape preview (weak-PC report:
+/// shape invisible while dragging, pen smooth). Pen ink already
+/// paints at most once per display frame (CompositionTarget.
+/// Rendering); shape drag repainted on EVERY input sample —
+/// raw WM_POINTER history alone can deliver dozens of samples
+/// per update, plus the WPF touch/mouse move for the same
+/// position — and each repaint built a new DrawingVisual,
+/// churned the visual tree and invalidated the whole canvas.
+/// On a weak PC the UI/render queue never caught up until lift,
+/// so no preview frame was ever presented mid-drag. Samples now
+/// only update the stroke points (cheap); this coalescer turns
+/// any number of requests between frames into exactly one
+/// paint of the latest state, in the next frame — the same
+/// contract live ink uses. Pure logic, covered by LogicTests.
+/// </summary>
+public sealed class FrameCoalescer
+{
+    private bool _queued;
+
+    /// <summary>True when the caller must hook the next frame;
+    /// false when a paint is already queued for it (this request
+    /// folds into that paint, which reads the latest state).</summary>
+    public bool Request()
+    {
+        if (_queued) return false;
+        _queued = true;
+        return true;
+    }
+
+    /// <summary>Frame arrived: clear the queue. True when a paint
+    /// was pending and must run now.</summary>
+    public bool Consume()
+    {
+        bool was = _queued;
+        _queued = false;
+        return was;
+    }
+
+    /// <summary>Drop a queued paint (drag ended/cancelled and the
+    /// caller painted or cleared synchronously instead).</summary>
+    public void Cancel() => _queued = false;
+
+    public bool Queued => _queued;
+}

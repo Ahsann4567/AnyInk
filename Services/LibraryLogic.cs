@@ -11,7 +11,7 @@ namespace AhsAnnotate.Services;
 public static class LibraryLogic
 {
     public static readonly string[] SupportedExtensions =
-        { ".pdf", ".png", ".jpg", ".jpeg", ".bmp", ".gif", ".webp" };
+        { ".pdf", ".pptx", ".png", ".jpg", ".jpeg", ".bmp", ".gif", ".webp" };
 
     public static bool IsSupportedPath(string path) =>
         SupportedExtensions.Contains(Path.GetExtension(path).ToLowerInvariant());

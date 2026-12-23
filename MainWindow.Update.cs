@@ -341,6 +341,9 @@ public partial class MainWindow
         {
             ErrorLog.Append(ex, "RestartForUpdate:" + step);
             _closing = false; // app is still running; keep it fully usable
+            // Session was marked clean for the restart that never
+            // happened: restore crash-recovery journaling.
+            try { SaveSession(cleanShutdown: false); } catch { }
             ShowUpdateFallback(info, downloaded,
                 $"Update could not restart (failed while {step}).\n\n{ex.Message}");
         }

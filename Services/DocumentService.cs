@@ -12,6 +12,10 @@ public sealed class OpenDocument
     public required string SourcePath { get; init; }
     public required string DisplayName { get; init; }
     public bool IsImage { get; init; }
+    /// <summary>Imported .pptx: PdfBytes holds the slide PDF the
+    /// PPTX section generated; SourcePath stays the .pptx so
+    /// autosave identity follows the presentation file.</summary>
+    public bool IsPptx { get; init; }
     public byte[]? PdfBytes { get; init; }
     public BitmapSource? ImageBitmap { get; init; }
     /// <summary>Original image file bytes (image documents), kept so a
@@ -30,7 +34,7 @@ public sealed class OpenDocument
 
 public static class DocumentService
 {
-    public static readonly string[] PdfExtensions = { ".pdf" };
+    public static readonly string[] PdfExtensions = { ".pdf", ".pptx" };
     public static readonly string[] ImageExtensions = { ".png", ".jpg", ".jpeg", ".bmp", ".gif", ".webp" };
     public static bool IsSupported(string path)
     {
@@ -79,6 +83,89 @@ public static class DocumentService
         return OpenPdf(sourcePath, ms.ToArray(), "Blank page");
     }
 
+    /// <summary>PPTX section entry: only ever called for a .pptx
+    /// import. Conversion runs in the backend worker process
+    /// (adaptive: weak PC downscales slide images, strong PC full
+    /// quality); any worker problem falls back to the same
+    /// self-contained converter in-process. The result is a slide
+    /// PDF, so annotation/autosave/export work unchanged.</summary>
+    public static OpenDocument OpenPptx(string path, string displayName)
+    {
+        bool weak = GraphicsInfo.Profile.IsWeak;
+        // Converted-deck cache: reopening the same PPTX used to
+        // reconvert every slide (parse + font sync + shaping +
+        // raster) before the first slide could show. Identity
+        // key (path+size+mtime+profile) reconverts on any edit.
+        string? cachePath = null;
+        try
+        {
+            var info = new FileInfo(path);
+            cachePath = Path.Combine(AnnotationStore.CacheDir,
+                Models.OpenSpeedLogic.PptxCacheName(
+                    info.FullName, info.Length,
+                    info.LastWriteTimeUtc.Ticks, weak));
+            if (File.Exists(cachePath))
+            {
+                byte[] cached = File.ReadAllBytes(cachePath);
+                if (cached.Length > 4 && cached[0] == (byte)'%' &&
+                    cached[1] == (byte)'P' && cached[2] == (byte)'D' &&
+                    cached[3] == (byte)'F')
+                {
+                    var hit = OpenPdf(path, cached, displayName);
+                    return new OpenDocument
+                    {
+                        SourcePath = hit.SourcePath,
+                        DisplayName = hit.DisplayName,
+                        IsPptx = true,
+                        PdfBytes = hit.PdfBytes,
+                        PageSizes = hit.PageSizes
+                    };
+                }
+            }
+        }
+        catch { cachePath = null; /* cache is best-effort */ }
+        byte[] pdfBytes;
+        var converted = BackendWorker.TryConvertPptx(path, weak);
+        if (converted != null)
+        {
+            pdfBytes = converted.Value.PdfBytes;
+            ErrorLog.AppendInfo(
+                $"PPTX converted in worker: {converted.Value.Slides} slides, " +
+                $"{converted.Value.Animations} animations (final state)",
+                "DocumentService.OpenPptx");
+        }
+        else
+        {
+            var local = PptxService.ConvertToPdf(path, weak);
+            pdfBytes = local.PdfBytes;
+            ErrorLog.AppendInfo(
+                $"PPTX converted in-process: {local.SlideCount} slides, " +
+                $"{local.AnimationCount} animations (final state)",
+                "DocumentService.OpenPptx");
+        }
+        var doc = OpenPdf(path, pdfBytes, displayName);
+        if (cachePath != null)
+        {
+            try
+            {
+                Directory.CreateDirectory(
+                    Path.GetDirectoryName(cachePath)!);
+                string tmp = cachePath + ".tmp";
+                File.WriteAllBytes(tmp, pdfBytes);
+                File.Move(tmp, cachePath, overwrite: true);
+            }
+            catch { /* cache write never blocks opening */ }
+        }
+        return new OpenDocument
+        {
+            SourcePath = doc.SourcePath,
+            DisplayName = doc.DisplayName,
+            IsPptx = true,
+            PdfBytes = doc.PdfBytes,
+            PageSizes = doc.PageSizes
+        };
+    }
+
     public static OpenDocument OpenImage(string path) =>
         OpenImageBytes(path, File.ReadAllBytes(path), Path.GetFileName(path));
 
@@ -110,14 +197,37 @@ public static class DocumentService
     /// Safe to call from a background thread (PDFium calls are serialised
     /// inside PDFtoImage).
     /// </summary>
-    public static BitmapSource RenderPage(OpenDocument doc, int page, int dpi)
+    // PDFium serialises internally, so a background render
+    // (prefetch/thumbnail) already running blocks the page the
+    // teacher just flipped to. Background renders therefore
+    // wait while any urgent render is active or queued.
+    private static int _urgentRenders;
+
+    public static BitmapSource RenderPage(OpenDocument doc, int page,
+                                          int dpi,
+                                          bool background = false)
     {
         if (doc.IsImage)
             return doc.ImageBitmap!;
-
-        using SKBitmap bitmap = Conversion.ToImage(doc.PdfBytes!, page, password: null,
-            new RenderOptions(Dpi: Math.Clamp(dpi, 36, 600), WithAnnotations: true, WithFormFill: true));
-        return ToBitmapSource(bitmap);
+        if (background)
+        {
+            while (Volatile.Read(ref _urgentRenders) > 0)
+                Thread.Sleep(10);
+        }
+        else Interlocked.Increment(ref _urgentRenders);
+        try
+        {
+            using SKBitmap bitmap = Conversion.ToImage(
+                doc.PdfBytes!, page, password: null,
+                new RenderOptions(Dpi: Math.Clamp(dpi, 36, 600),
+                    WithAnnotations: true, WithFormFill: true));
+            return ToBitmapSource(bitmap);
+        }
+        finally
+        {
+            if (!background)
+                Interlocked.Decrement(ref _urgentRenders);
+        }
     }
 
     /// <summary>
@@ -125,10 +235,15 @@ public static class DocumentService
     /// source, or an added blank page as a solid fill of its detected
     /// slide colour. Safe on a background thread.
     /// </summary>
-    public static BitmapSource RenderEntry(OpenDocument doc, Models.PageEntry entry, int dpi)
+    public static BitmapSource RenderEntry(OpenDocument doc,
+                                           Models.PageEntry entry,
+                                           int dpi,
+                                           bool background = false)
     {
         if (entry.OriginalIndex is int index)
-            return RenderPage(doc, Math.Clamp(index, 0, doc.PageCount - 1), dpi);
+            return RenderPage(doc,
+                Math.Clamp(index, 0, doc.PageCount - 1), dpi,
+                background);
         if (entry.IsImagePage)
         {
             var image = LoadPageImage(doc.SourcePath, entry);
