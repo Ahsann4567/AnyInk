@@ -49,6 +49,10 @@ public static class ErrorLog
     }
 
     private static readonly object Gate = new();
+    // Serialises the actual file read/append/trim across every caller
+    // (AppendInfo's background writes and synchronous Append calls used
+    // to race on the same file, which can drop an entry or throw).
+    private static readonly object FileGate = new();
     private static Task _chain = Task.CompletedTask;
 
     /// <summary>Info logging off the UI/input thread (pen-down
@@ -69,13 +73,16 @@ public static class ErrorLog
     {
         try
         {
-            Directory.CreateDirectory(AnnotationStore.AppDataDir);
-            if (File.Exists(LogPath) && new FileInfo(LogPath).Length > MaxBytes)
+            lock (FileGate)
             {
-                string kept = TrimToTail(File.ReadAllText(LogPath), (int)(MaxBytes / 2));
-                File.WriteAllText(LogPath, kept);
+                Directory.CreateDirectory(AnnotationStore.AppDataDir);
+                if (File.Exists(LogPath) && new FileInfo(LogPath).Length > MaxBytes)
+                {
+                    string kept = TrimToTail(File.ReadAllText(LogPath), (int)(MaxBytes / 2));
+                    File.WriteAllText(LogPath, kept);
+                }
+                File.AppendAllText(LogPath, entry);
             }
-            File.AppendAllText(LogPath, entry);
         }
         catch { /* logging must never crash the app */ }
     }
@@ -84,15 +91,9 @@ public static class ErrorLog
     {
         try
         {
-            Directory.CreateDirectory(AnnotationStore.AppDataDir);
             string entry = Format(ex, context, DateTimeOffset.Now,
                                   UpdateService.CurrentVersion.ToString());
-            if (File.Exists(LogPath) && new FileInfo(LogPath).Length > MaxBytes)
-            {
-                string kept = TrimToTail(File.ReadAllText(LogPath), (int)(MaxBytes / 2));
-                File.WriteAllText(LogPath, kept);
-            }
-            File.AppendAllText(LogPath, entry);
+            WriteEntry(entry);
         }
         catch { /* logging must never crash the app */ }
     }

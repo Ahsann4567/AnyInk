@@ -24,8 +24,11 @@ public partial class App : Application
         {
             RenderOptions.ProcessRenderMode = RenderMode.Default;
             ErrorLog.AppendInfo(
-                $"{GraphicsInfo.Label}; ProcessRenderMode=Default",
+                $"{GraphicsInfo.Label}; {GraphicsInfo.Describe()}; " +
+                "ProcessRenderMode=Default",
                 "Startup");
+            // Weak PC only: managed-heap cap (see GraphicsInfo).
+            GraphicsInfo.ApplyGcLimitIfWeak();
             RenderCapability.TierChanged += (_, _) =>
                 ErrorLog.AppendInfo(GraphicsInfo.Label, "TierChanged");
         }

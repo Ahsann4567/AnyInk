@@ -462,6 +462,13 @@ public partial class ScreenAnnotateWindow : Window
     public ScreenAnnotateWindow()
     {
         InitializeComponent();
+        // Weak PC: no shadow blur on the floating toolbar/status
+        // pill (uncached BlurRadius-30/22 re-raster per move).
+        if (!GraphicsInfo.Profile.ShadowsEnabled)
+        {
+            if (OverlayToolbar != null) OverlayToolbar.Effect = null;
+            if (StatusPill != null) StatusPill.Effect = null;
+        }
         // Same glossy Screen icon as the main toolbar, verbatim.
         OvScreenBtn.Content = MainWindow.MakeScreenIcon();
         BuildColorAndThickness();
@@ -751,11 +758,13 @@ public partial class ScreenAnnotateWindow : Window
                     (Color)ColorConverter.ConvertFromString(colorHex)),
                 Stroke = new SolidColorBrush(Color.FromArgb(70, 0, 0, 0)),
                 StrokeThickness = 1,
-                Effect = new System.Windows.Media.Effects.DropShadowEffect
-                {
-                    BlurRadius = 5, ShadowDepth = 1.6,
-                    Opacity = 0.5, Color = Colors.Black
-                },
+                Effect = GraphicsInfo.Profile.ShadowsEnabled
+                    ? new System.Windows.Media.Effects.DropShadowEffect
+                    {
+                        BlurRadius = 5, ShadowDepth = 1.6,
+                        Opacity = 0.5, Color = Colors.Black
+                    }
+                    : null,
             };
             var button = new Button
             {

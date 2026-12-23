@@ -442,8 +442,7 @@ public sealed partial class PageCanvas : FrameworkElement
     // Live shape preview raster cache: DrawLiveLayer runs on every
     // render, so only a changed shape/view re-rasterises.
     private DrawingVisual? _liveShapeRaster;
-    private (Stroke? Stroke, int Points, double LastX, double LastY,
-             double Scale, double OffX, double OffY) _liveShapeKey;
+    private ShapePreviewKey _liveShapeKey;
     private readonly DrawingVisual _liveInkVisual = new();
     private readonly DrawingVisual _predictedVisual = new();
     private readonly DrawingVisual _liveVisual = new();
@@ -485,8 +484,9 @@ public sealed partial class PageCanvas : FrameworkElement
 
     private void ApplyScaling(bool interacting)
     {
-        var mode = ToWpfScaling(
-            RenderPolicy.ScalingFor(GraphicsInfo.Tier, interacting));
+        var mode = ToWpfScaling(RenderPolicy.ScalingFor(
+            GraphicsInfo.Tier, interacting,
+            GraphicsInfo.Profile.PageScalingAlwaysLinear));
         // Base page bitmap ONLY (v0.7.15): setting this on the
         // whole canvas let Linear scaling touch cached ink
         // visuals while writing — a blurred/fringed stroke edge
@@ -1246,7 +1246,9 @@ public sealed partial class PageCanvas : FrameworkElement
         // software rendering. See NoteInteraction / RenderPolicy.
         // Ink is vector geometry, unaffected — AA stays on below.
         RenderOptions.SetBitmapScalingMode(_baseVisual, ToWpfScaling(
-            RenderPolicy.ScalingFor(GraphicsInfo.Tier, interacting: false)));
+            RenderPolicy.ScalingFor(
+                GraphicsInfo.Tier, interacting: false,
+                GraphicsInfo.Profile.PageScalingAlwaysLinear)));
         _scalingSettleTimer = new DispatcherTimer
         {
             Interval = TimeSpan.FromMilliseconds(RenderPolicy.SettleDelayMs),
@@ -1260,6 +1262,8 @@ public sealed partial class PageCanvas : FrameworkElement
             // so edges stay sharp, never upscaled-soft (v0.7.16).
             // Never mid-drag or mid-erase: those own the visuals.
             if (_drag == DragMode.None && _eraseSnapshot == null
+                && GraphicsInfo.Profile.InkSupersampleFactor(
+                       GraphicsInfo.Tier) > 1
                 && InkSupersample.NeedsReRender(
                     _inkBitmapScale, InkDisplayScale))
                 RebuildInkVisuals();
@@ -1479,13 +1483,14 @@ public sealed partial class PageCanvas : FrameworkElement
 
     private void QueueSupersampleUpgrade(Stroke stroke)
     {
-        if (InkSupersample.FactorForTier(GraphicsInfo.Tier) <= 1)
-            return; // Tier 0: vector is the final quality
+        if (GraphicsInfo.Profile.InkSupersampleFactor(
+                GraphicsInfo.Tier) <= 1)
+            return; // weak PC / Tier 0: vector is the final quality
         _pendingSupersample.Add(stroke);
         _supersampleTimer ??= new DispatcherTimer();
         _supersampleTimer.Stop();
         _supersampleTimer.Interval = TimeSpan.FromMilliseconds(
-            PerfPolicy.SupersampleUpgradeDelayMs);
+            GraphicsInfo.Profile.SupersampleUpgradeDelayMs);
         _supersampleTimer.Tick -= SupersampleUpgradeTick;
         _supersampleTimer.Tick += SupersampleUpgradeTick;
         _supersampleTimer.Start();
@@ -1502,13 +1507,13 @@ public sealed partial class PageCanvas : FrameworkElement
             if (_pendingSupersample.Count > 0)
             {
                 _supersampleTimer!.Interval = TimeSpan.FromMilliseconds(
-                    PerfPolicy.SupersampleUpgradeDelayMs);
+                    GraphicsInfo.Profile.SupersampleUpgradeDelayMs);
                 _supersampleTimer.Start();
             }
             return;
         }
         var batch = _pendingSupersample
-            .Take(PerfPolicy.SupersampleUpgradeBatch).ToList();
+            .Take(GraphicsInfo.Profile.SupersampleUpgradeBatch).ToList();
         foreach (var st in batch) _pendingSupersample.Remove(st);
         // Only strokes still on the page with a sole visual:
         // shared erase visuals keep vector until a full rebuild
@@ -1525,7 +1530,7 @@ public sealed partial class PageCanvas : FrameworkElement
         if (_pendingSupersample.Count > 0)
         {
             _supersampleTimer!.Interval = TimeSpan.FromMilliseconds(
-                PerfPolicy.SupersampleUpgradeBatchDelayMs);
+                GraphicsInfo.Profile.SupersampleUpgradeBatchDelayMs);
             _supersampleTimer.Start();
         }
     }
@@ -1786,6 +1791,18 @@ public sealed partial class PageCanvas : FrameworkElement
             _inkVisuals.Clear();
             _visualPixels.Clear();
             _inkBitmapPixels = 0;
+            // Drop every visual/stroke reference the closed document
+            // left in the erase/supersample bookkeeping: these maps
+            // otherwise keep the old page's visuals and strokes alive
+            // until the next rebuild.
+            _inkVisual.OpacityMask = null;
+            _eraseMaskedVisuals.Clear();
+            _eraseDirtyVisuals.Clear();
+            _eraseDirtyVisualSet.Clear();
+            _visualMembers.Clear();
+            _pendingSupersample.Clear();
+            _supersampleTimer?.Stop();
+            _eraseMaskShown = false;
             return;
         }
         DrawPageLayer();
@@ -1808,13 +1825,17 @@ public sealed partial class PageCanvas : FrameworkElement
         // to learn bounds, so on Tier 0 every stroke was outlined
         // twice per rebuild on exactly the weak PCs it protects.
         if (supersample &&
-            InkSupersample.FactorForTier(GraphicsInfo.Tier) > 1 &&
-            _inkBitmapPixels < InkSupersample.MaxCanvasPixels)
+            GraphicsInfo.Profile.InkSupersampleFactor(
+                GraphicsInfo.Tier) > 1 &&
+            _inkBitmapPixels <
+                GraphicsInfo.Profile.InkBitmapBudgetPixels)
         {
             var raster = SupersampledInk.TryRender(
                 dc => ExportService.DrawStrokeWpf(dc, stroke, 1.0),
-                InkDisplayScale, out long pixels);
-            if (raster != null && _inkBitmapPixels + pixels <= InkSupersample.MaxCanvasPixels)
+                InkDisplayScale, out long pixels,
+                budgetPixels: GraphicsInfo.Profile.InkBitmapBudgetPixels - _inkBitmapPixels);
+            if (raster != null && _inkBitmapPixels + pixels <=
+                    GraphicsInfo.Profile.InkBitmapBudgetPixels)
             {
                 _inkBitmapPixels += pixels;
                 _visualPixels[raster] = pixels;
@@ -1917,28 +1938,45 @@ public sealed partial class PageCanvas : FrameworkElement
     /// stroke costs the same per point as a short one.</summary>
     private void DrawLiveLayer()
     {
-        _liveVisual.Children.Clear();
-        using (_liveVisual.RenderOpen()) { }
         if (_liveStroke == null || PageSizePt.Width <= 0 ||
             _drag == DragMode.Draw)
+        {
+            // Clear once, not per render: mutating the visual
+            // tree inside OnRender schedules another render pass,
+            // and on a weak PC that churn starved the very frames
+            // meant to show the live shape.
+            if (_liveVisual.Children.Count > 0)
+            {
+                _liveVisual.Children.Clear();
+                using (_liveVisual.RenderOpen()) { }
+            }
+            _liveShapeRaster = null;
             return;
+        }
         var stroke = _liveStroke;
-        var last = stroke.Points.Count > 0 ? stroke.Points[^1] : null;
-        var key = (stroke, stroke.Points.Count,
-                   last?.X ?? 0, last?.Y ?? 0,
-                   ViewScale, ViewOffset.X, ViewOffset.Y);
+        // Full shape key (ShapePreviewLogic): the old last-point
+        // key froze a horizontally-dragged table at its start
+        // size, so the shape only appeared on lift.
+        var key = ShapePreviewKey.For(
+            stroke, ViewScale, ViewOffset.X, ViewOffset.Y);
+        if (_liveShapeRaster != null && _liveShapeKey == key
+            && _liveVisual.Children.Count == 1
+            && _liveVisual.Children.Contains(_liveShapeRaster))
+            return; // already showing exactly this: no churn
         if (_liveShapeRaster == null || _liveShapeKey != key)
         {
             // Vector preview while dragging: supersampling here
             // allocated/rasterised a fresh bitmap per mouse move.
-            // The committed stroke still gets supersampling.
+            // Weak PCs keep this exact vector preview (committed
+            // ink is vector there too); it is never deferred.
             _liveShapeRaster = VectorVisual(
                 dc => ExportService.DrawStrokeWpf(dc, stroke, 1.0, live: true));
             _liveShapeRaster.Transform = ViewTransform();
             _liveShapeKey = key;
         }
-        if (!_liveVisual.Children.Contains(_liveShapeRaster))
-            _liveVisual.Children.Add(_liveShapeRaster);
+        _liveVisual.Children.Clear();
+        using (_liveVisual.RenderOpen()) { }
+        _liveVisual.Children.Add(_liveShapeRaster);
     }
 
     /// <summary>Page-to-screen transform for live ink visuals.</summary>
@@ -3350,8 +3388,15 @@ public sealed partial class PageCanvas : FrameworkElement
                                               _liveStroke.Points[0], end);
             SetShapeEnd(end);
         }
-        DrawLiveLayer();
-        InvalidateVisual();
+        // Same-frame preview on every profile (weak included):
+        // paint the preview visual now and invalidate, never a
+        // timer/deferred polish queue. Mouse, finger (touch
+        // editing) and raw-pointer moves all land here.
+        if (GraphicsInfo.Profile.ShapePreviewImmediate)
+        {
+            DrawLiveLayer();
+            InvalidateVisual();
+        }
     }
 
     /// <summary>Click exactly on a table line (Pointer or Pen):
@@ -5355,6 +5400,11 @@ public sealed partial class PageCanvas : FrameworkElement
         if (_eraseDirtyVisuals.Count == 0) return;
         foreach (var visual in _eraseDirtyVisuals)
         {
+            // Re-recording replaces a supersampled bitmap visual with
+            // fresh content: release its pixel budget so a long erase
+            // session does not permanently shrink the canvas budget.
+            if (_visualPixels.Remove(visual, out long oldPixels))
+                _inkBitmapPixels -= oldPixels;
             using var dc = visual.RenderOpen();
             if (_visualMembers.TryGetValue(visual, out var members))
                 foreach (var member in members)
@@ -5422,7 +5472,8 @@ public sealed partial class PageCanvas : FrameworkElement
             mergeTolerance: EraseWorkQueue.MergeDeviationTolerance / scale);
         double budget = EraseBudgetPolicy.BudgetMs(
             _eraseQueue.Count, drainingAfterLift: false,
-            _eraseFrameIntervalMs);
+            _eraseFrameIntervalMs,
+            GraphicsInfo.Profile.EraseBudgetScale);
         double allowance = _eraseGate.Allowance(
             NowMs, budget, _eraseFrameIntervalMs);
         if (allowance > 0.05)
@@ -5481,7 +5532,8 @@ public sealed partial class PageCanvas : FrameworkElement
         _eraseGate.BeginFrame(NowMs);
         double budget = EraseBudgetPolicy.BudgetMs(
             _eraseQueue.Count, _eraseCommitPending,
-            _eraseFrameIntervalMs);
+            _eraseFrameIntervalMs,
+            GraphicsInfo.Profile.EraseBudgetScale);
         _eraseGate.Record(ProcessEraseQueue(budget));
         if (!_eraseQueue.IsEmpty || _eraseCurrent != null) return;
         CompositionTarget.Rendering -= OnEraseFrame;

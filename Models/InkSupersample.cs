@@ -42,6 +42,15 @@ public static class InkSupersample
         _ => 1.0,
     };
 
+    /// <summary>Tier factor capped by the hardware profile
+    /// (HardwareProfile): a weak PC reporting Tier 2 (UHD iGPU,
+    /// 4 GB RAM) caps at 1 = vector-only committed ink. An invalid
+    /// cap never raises the factor above the tier's own.</summary>
+    public static double EffectiveFactor(int tier, double factorCap) =>
+        double.IsFinite(factorCap) && factorCap > 0
+            ? Math.Min(FactorForTier(tier), factorCap)
+            : FactorForTier(tier);
+
     /// <summary>One rasterisation plan: bitmap pixel size plus the
     /// effective factor actually achieved after caps. UseBitmap is
     /// false when the caller must keep plain vector rendering
@@ -66,9 +75,17 @@ public static class InkSupersample
     /// <see cref="MaxBitmapDimension"/> with aspect preserved.
     /// </summary>
     public static Plan PlanFor(double boundsWidth, double boundsHeight,
-                               double displayScale, int tier)
+                               double displayScale, int tier) =>
+        PlanFor(boundsWidth, boundsHeight, displayScale, tier,
+                factorCap: double.PositiveInfinity);
+
+    /// <summary>PlanFor with a hardware-profile factor cap
+    /// (weak PC cap 1 always returns the vector plan).</summary>
+    public static Plan PlanFor(double boundsWidth, double boundsHeight,
+                               double displayScale, int tier,
+                               double factorCap)
     {
-        double factor = FactorForTier(tier);
+        double factor = EffectiveFactor(tier, factorCap);
         if (factor <= 1.0) return Vector;
         if (!double.IsFinite(boundsWidth) || !double.IsFinite(boundsHeight)
             || !double.IsFinite(displayScale)

@@ -42,11 +42,15 @@ public sealed class ScreenInkCanvas : FrameworkElement
                                              bool supersample = true)
     {
         if (supersample &&
-            _inkBitmapPixels < InkSupersample.MaxCanvasPixels)
+            GraphicsInfo.Profile.InkSupersampleFactor(
+                GraphicsInfo.Tier) > 1 &&
+            _inkBitmapPixels <
+                GraphicsInfo.Profile.InkBitmapBudgetPixels)
         {
             var raster = SupersampledInk.TryRender(
                 dc => DrawStroke(dc, stroke),
-                SupersampledInk.DpiScale(this), out long pixels);
+                SupersampledInk.DpiScale(this), out long pixels,
+                budgetPixels: GraphicsInfo.Profile.InkBitmapBudgetPixels - _inkBitmapPixels);
             if (raster != null)
             {
                 _inkBitmapPixels += pixels;
@@ -64,12 +68,15 @@ public sealed class ScreenInkCanvas : FrameworkElement
     /// upgrade runs on idle in small batches.</summary>
     private void QueueSupersampleUpgrade(Stroke stroke)
     {
+        if (GraphicsInfo.Profile.InkSupersampleFactor(
+                GraphicsInfo.Tier) <= 1)
+            return; // weak PC / Tier 0: vector is the final quality
         _pendingSupersample.Add(stroke);
         _supersampleTimer ??=
             new System.Windows.Threading.DispatcherTimer();
         _supersampleTimer.Stop();
         _supersampleTimer.Interval = TimeSpan.FromMilliseconds(
-            PerfPolicy.SupersampleUpgradeDelayMs);
+            GraphicsInfo.Profile.SupersampleUpgradeDelayMs);
         _supersampleTimer.Tick -= SupersampleUpgradeTick;
         _supersampleTimer.Tick += SupersampleUpgradeTick;
         _supersampleTimer.Start();
@@ -86,13 +93,13 @@ public sealed class ScreenInkCanvas : FrameworkElement
             if (_pendingSupersample.Count > 0)
             {
                 _supersampleTimer!.Interval = TimeSpan.FromMilliseconds(
-                    PerfPolicy.SupersampleUpgradeDelayMs);
+                    GraphicsInfo.Profile.SupersampleUpgradeDelayMs);
                 _supersampleTimer.Start();
             }
             return;
         }
         var batch = _pendingSupersample
-            .Take(PerfPolicy.SupersampleUpgradeBatch).ToList();
+            .Take(GraphicsInfo.Profile.SupersampleUpgradeBatch).ToList();
         foreach (var st in batch) _pendingSupersample.Remove(st);
         foreach (var st in batch)
         {
@@ -115,7 +122,7 @@ public sealed class ScreenInkCanvas : FrameworkElement
         if (_pendingSupersample.Count > 0)
         {
             _supersampleTimer!.Interval = TimeSpan.FromMilliseconds(
-                PerfPolicy.SupersampleUpgradeBatchDelayMs);
+                GraphicsInfo.Profile.SupersampleUpgradeBatchDelayMs);
             _supersampleTimer.Start();
         }
     }
@@ -206,7 +213,8 @@ public sealed class ScreenInkCanvas : FrameworkElement
             from.X, from.Y, centre.X, centre.Y, radius, partial: true);
         double budget = EraseBudgetPolicy.BudgetMs(
             _eraseQueue.Count, drainingAfterLift: false,
-            _eraseFrameIntervalMs);
+            _eraseFrameIntervalMs,
+            GraphicsInfo.Profile.EraseBudgetScale);
         double allowance = _eraseGate.Allowance(
             NowMs, budget, _eraseFrameIntervalMs);
         if (allowance > 0.05)
@@ -282,7 +290,8 @@ public sealed class ScreenInkCanvas : FrameworkElement
         _eraseGate.BeginFrame(NowMs);
         double budget = EraseBudgetPolicy.BudgetMs(
             _eraseQueue.Count, drainingAfterLift: _eraseLast == null,
-            _eraseFrameIntervalMs);
+            _eraseFrameIntervalMs,
+            GraphicsInfo.Profile.EraseBudgetScale);
         _eraseGate.Record(ProcessEraseQueue(budget));
         if (ErasePending) return;
         CompositionTarget.Rendering -= OnEraseFrame;

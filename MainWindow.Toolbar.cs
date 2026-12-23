@@ -383,11 +383,15 @@ public partial class MainWindow
             Stroke = new SolidColorBrush(Color.FromArgb(70, 0, 0, 0)),
             StrokeThickness = 1,
             IsHitTestVisible = false,
-            Effect = new System.Windows.Media.Effects.DropShadowEffect
-            {
-                BlurRadius = 5, ShadowDepth = 1.6,
-                Opacity = 0.5, Color = Colors.Black
-            }
+            // Weak PC: no shadow blur (inside the toolbar cache,
+            // every cache invalidation re-rasters it).
+            Effect = Services.GraphicsInfo.Profile.ShadowsEnabled
+                ? new System.Windows.Media.Effects.DropShadowEffect
+                {
+                    BlurRadius = 5, ShadowDepth = 1.6,
+                    Opacity = 0.5, Color = Colors.Black
+                }
+                : null
         };
         var gloss = new Ellipse
         {

@@ -71,7 +71,9 @@ public partial class MainWindow
     }
 
     private static bool DockAnimated =>
-        Services.GraphicsInfo.Tier >= 1 && SystemParameters.ClientAreaAnimation;
+        Services.GraphicsInfo.Tier >= 1
+        && Services.GraphicsInfo.Profile.AnimationsEnabled
+        && SystemParameters.ClientAreaAnimation;
 
     private static void ApplyDockTransform(Button button, DockTransform t,
                                            bool animate)

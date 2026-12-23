@@ -235,11 +235,16 @@ public partial class MainWindow : Window
         // clear touch/palm state so no phantom contact survives.
         Deactivated += (_, _) => Canvas?.ResetTouchInput();
 
-        _renderTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(220) };
+        _renderTimer = new DispatcherTimer
+        { Interval = TimeSpan.FromMilliseconds(
+              Services.GraphicsInfo.Profile.RenderDelayMs) };
         _renderTimer.Tick += (_, _) => { _renderTimer.Stop(); _ = RenderCurrentPageAsync(); };
 
-        // Strong autosave: at most ~150 ms after every ink change.
-        _autosaveTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(150) };
+        // Strong autosave: at most ~150 ms after every ink change
+        // (weak PC: 600 ms debounce, see HardwareProfile).
+        _autosaveTimer = new DispatcherTimer
+        { Interval = TimeSpan.FromMilliseconds(
+              Services.GraphicsInfo.Profile.AutosaveDelayMs) };
         _autosaveTimer.Tick += (_, _) =>
         {
             _autosaveTimer.Stop();
@@ -503,19 +508,14 @@ public partial class MainWindow : Window
     private int DesiredDpi()
     {
         if (_doc == null || CurrentEntry == null) return 150;
-        double dpiScale = VisualTreeHelper.GetDpi(this).DpiScaleX;
-        double pageWidthPt = CurrentEntry.WidthPt;
-        double targetPx = pageWidthPt * Canvas.ViewScale * dpiScale * 1.15;
-        targetPx = Math.Min(targetPx, 6500);
-        // Total-pixel cap too: tall pages at high zoom were 65 MiB+.
-        double heightPx = CurrentEntry.HeightPt * Canvas.ViewScale * dpiScale * 1.15;
-        if (targetPx * heightPx > 16_000_000)
-            targetPx *= Math.Sqrt(16_000_000 / (targetPx * heightPx));
-        int dpi = (int)Math.Round(targetPx / pageWidthPt * 72);
-        dpi = Math.Clamp(dpi, 72, 420);
-        // Bucket to 25-DPI steps so small zoom changes reuse the cache
-        // instead of invalidating prev/current/next every notch.
-        return (int)Math.Ceiling(dpi / 25.0) * 25;
+        // HardwareProfile.PageRenderDpi: strong reproduces the old
+        // formula exactly (1.15 overshoot, 6500 px / 16 Mpx / 420
+        // DPI caps); weak drops overshoot and caps lower so one
+        // page bitmap cannot eat a 4 GB machine's memory bandwidth.
+        return Services.GraphicsInfo.Profile.PageRenderDpi(
+            CurrentEntry.WidthPt, CurrentEntry.HeightPt,
+            Canvas.ViewScale,
+            VisualTreeHelper.GetDpi(this).DpiScaleX);
     }
 
     /// <summary>
@@ -646,6 +646,9 @@ public partial class MainWindow : Window
     /// the next slide change is an instant cache swap.</summary>
     private async Task PrefetchNeighborsAsync(OpenDocument doc, int dpi)
     {
+        // Weak PC: no neighbour prefetch at all (two extra page
+        // bitmaps + PDFium renders competing with the hand).
+        if (!Services.GraphicsInfo.Profile.PrefetchNeighbors) return;
         // Let the just-opened page paint and the UI settle before
         // neighbour renders compete for PDFium/CPU.
         if (dpi > 250) return; // neighbours at zoom DPI: pure waste
@@ -749,8 +752,20 @@ public partial class MainWindow : Window
             // on a 500-page document instead of page 1..N in order.
             var order = Enumerable.Range(0, pages.Count)
                 .OrderBy(i => Math.Abs(i - _page)).ToList();
+            var profile = Services.GraphicsInfo.Profile;
+            int renderedThisLoad = 0;
             foreach (int page in order)
             {
+                // Weak-PC thumbnail budget: nearest pages first,
+                // at most ThumbnailMaxPerLoad per panel opening;
+                // closing/reopening resumes where this stopped
+                // (_thumbsLoaded stays false). Far thumbs keep
+                // their page-number label and stay tappable.
+                if (renderedThisLoad >= profile.ThumbnailMaxPerLoad)
+                {
+                    _thumbsLoaded = false;
+                    return;
+                }
                 if (token.IsCancellationRequested) return;
                 // Panel closed mid-load: stop rendering hundreds of
                 // thumbnails in the background competing with ink.
@@ -765,7 +780,7 @@ public partial class MainWindow : Window
                     _thumbs[page].PageId == entry.Id &&
                     _thumbs[page].Thumbnail != null)
                     continue; // resume: already rendered
-                int dpi = (int)Math.Clamp(260.0 / entry.WidthPt * 72, 24, 150);
+                int dpi = profile.ThumbnailDpi(entry.WidthPt);
                 BitmapSource? image;
                 try
                 {
@@ -782,6 +797,20 @@ public partial class MainWindow : Window
                 // never stamp a thumbnail onto the wrong slide.
                 if (page < _thumbs.Count && _thumbs[page].PageId == entry.Id)
                     _thumbs[page].Thumbnail = image;
+                renderedThisLoad++;
+                // Weak PC: breathe between batches so thumbnail
+                // PDFium renders never starve ink/input frames.
+                if (profile.ThumbnailBatchYieldEvery > 0
+                    && renderedThisLoad
+                       % profile.ThumbnailBatchYieldEvery == 0)
+                {
+                    try
+                    {
+                        await Task.Delay(
+                            profile.ThumbnailBatchYieldMs, token);
+                    }
+                    catch (OperationCanceledException) { return; }
+                }
             }
             _thumbsLoaded = true; // only on completion: reopen retries
         }
@@ -1691,7 +1720,8 @@ public partial class MainWindow : Window
         var now = DateTime.UtcNow;
         if (!_autosaveTimer.IsEnabled)
             _autosaveFirstPendingUtc = now;
-        else if ((now - _autosaveFirstPendingUtc).TotalMilliseconds >= 1000)
+        else if ((now - _autosaveFirstPendingUtc).TotalMilliseconds >=
+                 Services.GraphicsInfo.Profile.AutosaveMaxDelayMs)
             return; // pending tick fires within its interval
         else
         {

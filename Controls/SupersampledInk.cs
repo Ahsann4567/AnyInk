@@ -46,11 +46,20 @@ internal static class SupersampledInk
     /// <paramref name="pixels"/> reports the bitmap size so callers
     /// can enforce the canvas budget. Null = stay vector.
     /// </summary>
+    /// <param name="budgetPixels">Largest bitmap still allowed by the
+    /// caller's canvas budget; bigger plans stay vector instead of
+    /// allocating a raster that would immediately be discarded.</param>
     public static DrawingVisual? TryRender(
         Action<DrawingContext> draw, double displayScale,
-        out long pixels)
+        out long pixels, long budgetPixels = long.MaxValue)
     {
         pixels = 0;
+        // Weak PC / Tier 0: vector is the final quality. Return
+        // BEFORE recording, so a weak PC never outlines every
+        // stroke twice just to learn it stays vector.
+        if (GraphicsInfo.Profile.InkSupersampleFactor(
+                GraphicsInfo.Tier) <= 1)
+            return null;
         // Record once as vector to learn the exact ink bounds.
         var source = new DrawingVisual();
         using (var dc = source.RenderOpen()) draw(dc);
@@ -63,8 +72,9 @@ internal static class SupersampledInk
         bounds.Inflate(pad, pad);
 
         var plan = InkSupersample.PlanFor(
-            bounds.Width, bounds.Height, displayScale, GraphicsInfo.Tier);
-        if (!plan.UseBitmap) return null;
+            bounds.Width, bounds.Height, displayScale, GraphicsInfo.Tier,
+            GraphicsInfo.Profile.InkSupersampleFactorCap);
+        if (!plan.UseBitmap || plan.Pixels > budgetPixels) return null;
 
         // Scale local units to bitmap pixels exactly: the bitmap
         // covers bounds, so px-per-unit derives from the plan.

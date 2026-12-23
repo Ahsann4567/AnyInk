@@ -56,24 +56,30 @@ public partial class MainWindow
         if (Toolbar == null) return;
         _toolbarCache = new System.Windows.Media.BitmapCache
         {
-            RenderAtScale = RenderPolicy.CacheRenderAtScale(_uiScale),
+            RenderAtScale = RenderPolicy.CacheRenderAtScale(
+                _uiScale, Services.GraphicsInfo.Profile.ToolbarCacheMaxScale),
             EnableClearType = false, // translucent glass: ClearType off
             SnapsToDevicePixels = true,
         };
         Toolbar.CacheMode = _toolbarCache;
-        // Tier 0 software rendering: drop the shadow blur entirely
-        // (weak-PC auto-reduce, no feature loss).
-        if (ToolbarGlass != null &&
-            !RenderPolicy.ToolbarShadowEnabled(Services.GraphicsInfo.Tier))
-            ToolbarGlass.Effect = null;
-        // Same Tier-0 rule for popovers/panel: their uncached
-        // BlurRadius-24 shadow re-rastered on every in-popover
-        // invalidation (wheel/slider ticks) on weak PCs.
-        if (!RenderPolicy.ToolbarShadowEnabled(Services.GraphicsInfo.Tier))
+        // Tier 0 / weak PC: drop the shadow blur entirely
+        // (weak-PC auto-reduce, no feature loss). A Tier 2 UHD
+        // iGPU with 4 GB RAM is weak here even though the old
+        // tier-only rule kept every BlurRadius-24/30 shadow.
+        if (!RenderPolicy.ToolbarShadowEnabled(
+                Services.GraphicsInfo.Tier,
+                Services.GraphicsInfo.Profile.IsWeak))
+        {
+            if (ToolbarGlass != null) ToolbarGlass.Effect = null;
+            // Same rule for popovers/panels/overlays: their
+            // uncached shadow re-rastered on every in-popover
+            // invalidation (wheel/slider ticks) on weak PCs.
             foreach (var pop in new Border?[]
                      { PenPop, HighlighterPop, EraserPop, ShapesPop,
-                       SelectPop, PageColourPop, ThumbsPanel })
+                       SelectPop, PageColourPop, ThumbsPanel,
+                       GoToOverlay, AboutOverlay, SelectionBar })
                 if (pop != null) pop.Effect = null;
+        }
     }
 
     private void InitChrome()
@@ -294,7 +300,8 @@ public partial class MainWindow
         // Pan/zoom fires ViewChanged per move; sampling allocates a
         // pixel buffer each call. 120 ms throttle is invisible.
         var now = DateTime.UtcNow;
-        if ((now - _lastClockColourAt).TotalMilliseconds < 120) return;
+        if ((now - _lastClockColourAt).TotalMilliseconds <
+            Services.GraphicsInfo.Profile.ClockSampleThrottleMs) return;
         _lastClockColourAt = now;
         try
         {
@@ -369,7 +376,8 @@ public partial class MainWindow
     {
         if (ToolbarGlass == null || Canvas == null || _closing) return;
         var now = DateTime.UtcNow;
-        if ((now - _lastGlassAt).TotalMilliseconds < 150) return;
+        if ((now - _lastGlassAt).TotalMilliseconds <
+            Services.GraphicsInfo.Profile.GlassSampleThrottleMs) return;
         _lastGlassAt = now;
         try
         {

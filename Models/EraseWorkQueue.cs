@@ -211,7 +211,8 @@ public sealed class EraseWorkQueue
 public static class EraseBudgetPolicy
 {
     public static double BudgetMs(
-        int queueDepth, bool drainingAfterLift, double frameIntervalMs)
+        int queueDepth, bool drainingAfterLift, double frameIntervalMs,
+        double budgetScale = 1.0)
     {
         double budget = EraseWorkQueue.FrameBudgetMs;
         if (queueDepth > 48) budget = 8.0;
@@ -222,7 +223,14 @@ public static class EraseBudgetPolicy
         // cutting, mask preview covers the rest instantly.
         double interval = frameIntervalMs > 0 ? frameIntervalMs : 16.7;
         double cap = Math.Clamp(interval * 0.55, 3.0, 12.0);
-        return Math.Min(budget, cap);
+        // Hardware profile scale (weak PC 0.75): a smaller cutting
+        // slice per frame leaves input/render more of a slow frame;
+        // the mask preview still hides erased ink instantly. An
+        // invalid scale never inflates the budget.
+        double scale = double.IsFinite(budgetScale) && budgetScale > 0
+            ? Math.Min(budgetScale, 1.0)
+            : 1.0;
+        return Math.Min(budget, cap) * scale;
     }
 }
 

@@ -47,11 +47,26 @@ public static class RenderPolicy
     /// page bitmap is rendered well above display resolution.
     /// </summary>
     public static PageScaling ScalingFor(int tier, bool interacting) =>
-        tier <= 0 || interacting ? PageScaling.Linear : PageScaling.HighQuality;
+        ScalingFor(tier, interacting, alwaysLinear: false);
+
+    /// <summary>ScalingFor with the hardware profile: a weak PC
+    /// (e.g. Tier 2 UHD + 4 GB RAM) stays Linear even when settled,
+    /// exactly like Tier 0 — Fant re-scaling a multi-megapixel page
+    /// bitmap is memory-bandwidth the weak iGPU does not have.</summary>
+    public static PageScaling ScalingFor(int tier, bool interacting,
+                                         bool alwaysLinear) =>
+        tier <= 0 || interacting || alwaysLinear
+            ? PageScaling.Linear
+            : PageScaling.HighQuality;
 
     /// <summary>Drop shadows are a per-frame blur raster; on Tier 0
     /// software rendering the toolbar shadow is dropped entirely.</summary>
     public static bool ToolbarShadowEnabled(int tier) => tier >= 1;
+
+    /// <summary>Shadow rule with the hardware profile: weak PCs
+    /// drop every panel/toolbar shadow blur, whatever the tier.</summary>
+    public static bool ToolbarShadowEnabled(int tier, bool weakPc) =>
+        tier >= 1 && !weakPc;
 
     /// <summary>
     /// BitmapCache RenderAtScale for the toolbar under the responsive
@@ -61,7 +76,17 @@ public static class RenderPolicy
     /// to bound cache memory.
     /// </summary>
     public static double CacheRenderAtScale(double uiScale) =>
-        double.IsFinite(uiScale) && uiScale > 0
-            ? Math.Clamp(uiScale, 1.0, 2.0)
+        CacheRenderAtScale(uiScale, cap: 2.0);
+
+    /// <summary>CacheRenderAtScale with a profile cap (weak PC
+    /// caps at 1: the cache bitmap is a quarter of the pixels it
+    /// would be at RenderAtScale 2, at a small crispness cost
+    /// under a large UiScale).</summary>
+    public static double CacheRenderAtScale(double uiScale, double cap)
+    {
+        double hi = double.IsFinite(cap) && cap >= 1.0 ? cap : 2.0;
+        return double.IsFinite(uiScale) && uiScale > 0
+            ? Math.Clamp(uiScale, 1.0, hi)
             : 1.0;
+    }
 }

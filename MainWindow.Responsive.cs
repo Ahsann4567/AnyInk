@@ -90,7 +90,9 @@ public partial class MainWindow
             // invalidates the cache for one re-raster).
             if (_toolbarCache != null)
             {
-                double want = RenderPolicy.CacheRenderAtScale(_uiScale);
+                double want = RenderPolicy.CacheRenderAtScale(
+                    _uiScale,
+                    Services.GraphicsInfo.Profile.ToolbarCacheMaxScale);
                 if (Math.Abs(_toolbarCache.RenderAtScale - want) > 0.01)
                     _toolbarCache.RenderAtScale = want;
             }

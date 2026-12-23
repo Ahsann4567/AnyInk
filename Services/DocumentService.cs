@@ -192,16 +192,28 @@ public static class DocumentService
         var (_, r, g, b) = Models.ColorMath.SplitHex(entry.FillColor);
         var bitmap = new WriteableBitmap(widthPx, heightPx, 96, 96,
             System.Windows.Media.PixelFormats.Bgra32, null);
-        var pixels = new byte[widthPx * heightPx * 4];
-        for (int i = 0; i < pixels.Length; i += 4)
+        // One scanline buffer copied into every row: the old full-frame
+        // byte[] was a second, duplicated solid-colour bitmap on the LOH
+        // (several MiB) allocated on every added-page render.
+        var row = new byte[widthPx * 4];
+        for (int i = 0; i < row.Length; i += 4)
         {
-            pixels[i] = b;
-            pixels[i + 1] = g;
-            pixels[i + 2] = r;
-            pixels[i + 3] = 255;
+            row[i] = b;
+            row[i + 1] = g;
+            row[i + 2] = r;
+            row[i + 3] = 255;
         }
-        bitmap.WritePixels(new Int32Rect(0, 0, widthPx, heightPx),
-            pixels, widthPx * 4, 0);
+        bitmap.Lock();
+        try
+        {
+            int stride = bitmap.BackBufferStride;
+            IntPtr buffer = bitmap.BackBuffer;
+            for (int y = 0; y < heightPx; y++)
+                System.Runtime.InteropServices.Marshal.Copy(
+                    row, 0, IntPtr.Add(buffer, y * stride), row.Length);
+            bitmap.AddDirtyRect(new Int32Rect(0, 0, widthPx, heightPx));
+        }
+        finally { bitmap.Unlock(); }
         bitmap.Freeze();
         return bitmap;
     }

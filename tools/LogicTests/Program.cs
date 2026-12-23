@@ -2824,5 +2824,153 @@ Check(PerfPolicy.ToolSelectIsNoOp(true, false)
       && !PerfPolicy.ToolSelectIsNoOp(false, false),
       "perf: re-selecting active tool is no-op unless popover intent");
 
+
+// ----- Weak-PC hardware profile -----
+// The board case: i5-10210U, 4 GB RAM, UHD iGPU reporting Tier 2
+// must classify weak (tier alone called it strong); the i7-13800H
+// 16 GB trial machine must stay strong with every old constant.
+{
+    long GiB = HardwareProfile.GiB;
+    var weak = HardwareProfile.For(tier: 2, ramBytes: 4 * GiB, logicalCores: 8);
+    var strong = HardwareProfile.For(tier: 2, ramBytes: 16 * GiB, logicalCores: 20);
+    Check(weak.IsWeak && !strong.IsWeak,
+          "profile: 4GB Tier2 UHD weak, 16GB Tier2 strong");
+    Check(HardwareProfile.IsWeakHardware(2, 6 * GiB, 8)
+          && !HardwareProfile.IsWeakHardware(2, 6 * GiB + 1, 8),
+          "profile: RAM threshold is 6 GiB on Tier 2");
+    Check(HardwareProfile.IsWeakHardware(1, 8 * GiB, 8)
+          && !HardwareProfile.IsWeakHardware(1, 8 * GiB + 1, 8)
+          && !HardwareProfile.IsWeakHardware(2, 8 * GiB, 8),
+          "profile: Tier 1 + <=8 GiB weak, 8 GiB Tier 2 strong");
+    Check(HardwareProfile.IsWeakHardware(0, 16 * GiB, 20)
+          && HardwareProfile.IsWeakHardware(2, 16 * GiB, 2)
+          && !HardwareProfile.IsWeakHardware(2, 16 * GiB, 3),
+          "profile: Tier 0 or <=2 cores weak regardless of RAM");
+    Check(!HardwareProfile.IsWeakHardware(2, 0, 8)
+          && !HardwareProfile.IsWeakHardware(2, 16 * GiB, 0)
+          && HardwareProfile.IsWeakHardware(0, 0, 0),
+          "profile: unknown RAM/cores fail open to strong");
+    // Weak: vector-only ink, Linear page, no shadow/animation.
+    Check(weak.InkSupersampleFactor(2) == 1.0
+          && weak.InkBitmapBudgetPixels == 0
+          && !InkSupersample.PlanFor(200, 40, 3.2, 2,
+                 weak.InkSupersampleFactorCap).UseBitmap,
+          "weak: committed ink vector-only even on Tier 2");
+    Check(RenderPolicy.ScalingFor(2, interacting: false,
+              weak.PageScalingAlwaysLinear) == PageScaling.Linear
+          && !RenderPolicy.ToolbarShadowEnabled(2, weak.IsWeak)
+          && !weak.ShadowsEnabled && !weak.AnimationsEnabled
+          && !weak.PrefetchNeighbors,
+          "weak: Linear always, shadows/animations/prefetch off");
+    Eq(RenderPolicy.CacheRenderAtScale(1.5, weak.ToolbarCacheMaxScale), 1,
+       "weak: toolbar cache RenderAtScale capped at 1");
+    Check(weak.SupersampleUpgradeDelayMs > PerfPolicy.SupersampleUpgradeDelayMs
+          && weak.SupersampleUpgradeBatch == 1
+          && weak.AutosaveDelayMs == 600 && weak.AutosaveMaxDelayMs == 3000
+          && weak.ThumbnailMaxPerLoad == 150
+          && weak.EraseBudgetScale == 0.75,
+          "weak: deferred work later/smaller, autosave less often");
+    Check(weak.GcHeapHardLimitBytes == 4 * GiB * 30 / 100
+          && strong.GcHeapHardLimitBytes == 0
+          && HardwareProfile.For(0, 0, 8).GcHeapHardLimitBytes == 0,
+          "weak: GC heap limit 30% RAM, strong/unknown untouched");
+    // Strong: every pre-profile constant, verbatim.
+    Check(strong.InkSupersampleFactor(2) == 3.0
+          && strong.InkBitmapBudgetPixels == InkSupersample.MaxCanvasPixels
+          && !strong.PageScalingAlwaysLinear && strong.ShadowsEnabled
+          && strong.AnimationsEnabled && strong.PrefetchNeighbors
+          && strong.ToolbarCacheMaxScale == 2.0
+          && strong.PageRenderOvershoot == 1.15
+          && strong.PageRenderMaxWidthPx == 6500
+          && strong.PageRenderMaxPixels == 16_000_000
+          && strong.PageRenderMaxDpi == 420
+          && strong.ThumbnailTargetWidthPx == 260
+          && strong.ThumbnailMaxPerLoad == int.MaxValue
+          && strong.SupersampleUpgradeDelayMs
+                 == PerfPolicy.SupersampleUpgradeDelayMs
+          && strong.SupersampleUpgradeBatch
+                 == PerfPolicy.SupersampleUpgradeBatch
+          && strong.AutosaveDelayMs == 150
+          && strong.AutosaveMaxDelayMs == 1000
+          && strong.RenderDelayMs == 220
+          && strong.GlassSampleThrottleMs == 150
+          && strong.ClockSampleThrottleMs == 120
+          && strong.EraseBudgetScale == 1.0,
+          "strong: profile reproduces every old constant exactly");
+    // Page render DPI: fit-width A4 on a 1920 board, then deep zoom.
+    double fit = 1920.0 / 595;
+    Check(strong.PageRenderDpi(595, 842, fit, 1.0) == 275
+          && weak.PageRenderDpi(595, 842, fit, 1.0) == 250,
+          "page DPI fit-width A4: strong 275, weak 250");
+    Check(strong.PageRenderDpi(595, 842, 10, 1.0) == 400
+          && weak.PageRenderDpi(595, 842, 10, 1.0) <= 275
+          && weak.PageRenderDpi(595, 842, 10, 1.0)
+             < strong.PageRenderDpi(595, 842, 10, 1.0),
+          "page DPI deep zoom: weak capped well below strong");
+    Check(strong.PageRenderDpi(0, 842, fit, 1.0) == 150
+          && weak.PageRenderDpi(double.NaN, 842, fit, 1.0) == 150,
+          "page DPI degenerate input safe");
+    // Thumbnails.
+    Check(strong.ThumbnailDpi(595) == 31 && weak.ThumbnailDpi(595) == 19
+          && strong.ThumbnailDpi(960) == 24 && weak.ThumbnailDpi(960) == 12
+          && strong.ThumbnailDpi(100) == 150 && weak.ThumbnailDpi(100) == 90,
+          "thumbnail DPI: weak smaller target and clamps");
+    // Erase budget scale + factor cap guards.
+    Eq(EraseBudgetPolicy.BudgetMs(2, false, 16.7, 0.75),
+       EraseBudgetPolicy.BudgetMs(2, false, 16.7) * 0.75,
+       "erase budget scales on weak PC");
+    Eq(EraseBudgetPolicy.BudgetMs(2, false, 16.7, 2.0),
+       EraseBudgetPolicy.BudgetMs(2, false, 16.7),
+       "erase budget scale never inflates");
+    Eq(EraseBudgetPolicy.BudgetMs(2, false, 16.7, double.NaN),
+       EraseBudgetPolicy.BudgetMs(2, false, 16.7),
+       "erase budget NaN scale safe");
+    Check(InkSupersample.EffectiveFactor(2, 1.0) == 1.0
+          && InkSupersample.EffectiveFactor(2, 1.5) == 1.5
+          && InkSupersample.EffectiveFactor(2, double.NaN) == 3.0
+          && InkSupersample.EffectiveFactor(0, 3.0) == 1.0,
+          "supersample effective factor = min(tier, cap), guarded");
+    Check(weak.ShapePreviewImmediate && strong.ShapePreviewImmediate,
+          "shape preview immediate on weak and strong, never deferred");
+    // Live shape preview key: every drag change must change it.
+    {
+        var table = new Stroke
+        {
+            Kind = ShapeKind.Table, Width = 2,
+            Points = { new InkPoint(10, 10), new InkPoint(10, 10),
+                       new InkPoint(10, 10), new InkPoint(10, 10) }
+        };
+        var k0 = ShapePreviewKey.For(table, 3.2, 0, 0);
+        Check(ShapePreviewKey.For(table, 3.2, 0, 0) == k0,
+              "shape preview key stable when nothing changed");
+        // Horizontal table drag: corners become (10,10),(90,10),
+        // (90,10),(10,10) — last point (10,10) is UNCHANGED, the
+        // old last-point key froze the preview at zero size.
+        table.Points[1] = new InkPoint(90, 10);
+        table.Points[2] = new InkPoint(90, 10);
+        Check(ShapePreviewKey.For(table, 3.2, 0, 0) != k0,
+              "shape preview key changes on horizontal table drag");
+        var k1 = ShapePreviewKey.For(table, 3.2, 0, 0);
+        table.Points[2] = new InkPoint(90, 70);
+        table.Points[3] = new InkPoint(10, 70);
+        Check(ShapePreviewKey.For(table, 3.2, 0, 0) != k1
+              && ShapePreviewKey.For(table, 3.2, 5, 0)
+                 != ShapePreviewKey.For(table, 3.2, 0, 0),
+              "shape preview key changes on vertical drag and pan");
+        var rect = new Stroke
+        {
+            Kind = ShapeKind.Rectangle, Width = 2,
+            Points = { new InkPoint(0, 0), new InkPoint(0, 0) }
+        };
+        var rk0 = ShapePreviewKey.For(rect, 1, 0, 0);
+        rect.Points[1] = new InkPoint(50, 0);
+        Check(ShapePreviewKey.For(rect, 1, 0, 0) != rk0,
+              "shape preview key changes on rectangle drag");
+    }
+    Check(weak.Describe().Contains("Weak-PC")
+          && strong.Describe().Contains("Strong"),
+          "profile describe names the chosen mode");
+}
+
 Console.WriteLine(failures == 0 ? "ALL PASS" : $"{failures} FAILURES");
 return failures == 0 ? 0 : 1;

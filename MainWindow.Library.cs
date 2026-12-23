@@ -313,26 +313,34 @@ public partial class MainWindow
 
     // Background autosave (audit H3): serialize+write off the UI
     // thread, single-flight, coalescing to the latest snapshot.
+    // Every snapshot gets a monotonic sequence number; writers hold
+    // _autosaveWriteGate around AnnotationStore.Save (shared .tmp/.bak
+    // paths) and skip any job a newer save has already superseded, so
+    // a slow background write can never overwrite a sync save.
     private readonly object _autosaveLock = new();
+    private readonly object _autosaveWriteGate = new();
     private Task? _autosaveTask;
-    private (string Path, List<Models.Stroke> Strokes,
+    private long _autosaveSeq;
+    private long _autosaveWrittenSeq;
+    private (long Seq, string Path, List<Models.Stroke> Strokes,
              List<Models.PageEntry> Pages, int Count)? _autosavePending;
 
     private void SaveCurrentBackground()
     {
         if (_doc == null || string.IsNullOrEmpty(_doc.SourcePath)) return;
-        var snapshot = (_activeTab?.ProjectPath ?? _doc.SourcePath,
-            (_strokes ?? new List<Models.Stroke>()).Select(s => s.Clone()).ToList(),
-            _pages.Select(p => p.Clone()).ToList(), _doc.PageCount);
+        var strokes = (_strokes ?? new List<Models.Stroke>()).Select(s => s.Clone()).ToList();
+        var pages = _pages.Select(p => p.Clone()).ToList();
         if (_activeEntry != null)
         {
             _activeEntry.Page = _page;
-            _activeEntry.HasAnnotations = snapshot.Item2.Count > 0 ||
-                Models.PageSequence.IsModified(_pages, _doc.PageCount);
+            _activeEntry.HasAnnotations = strokes.Count > 0 ||
+                Models.PageSequence.IsModified(pages, _doc.PageCount);
         }
+        string path = _activeTab?.ProjectPath ?? _doc.SourcePath;
+        int count = _doc.PageCount;
         lock (_autosaveLock)
         {
-            _autosavePending = snapshot;
+            _autosavePending = (++_autosaveSeq, path, strokes, pages, count);
             _autosaveTask ??= Task.Run(DrainAutosave);
         }
     }
@@ -341,33 +349,69 @@ public partial class MainWindow
     {
         while (true)
         {
-            (string, List<Models.Stroke>, List<Models.PageEntry>, int) job;
+            (long Seq, string Path, List<Models.Stroke> Strokes,
+             List<Models.PageEntry> Pages, int Count) job;
             lock (_autosaveLock)
             {
                 if (_autosavePending == null) { _autosaveTask = null; return; }
                 job = _autosavePending.Value;
                 _autosavePending = null;
+                if (job.Seq <= _autosaveWrittenSeq) continue; // superseded
             }
-            AnnotationStore.Save(job.Item1, job.Item2, job.Item3, job.Item4);
+            try
+            {
+                lock (_autosaveWriteGate)
+                {
+                    // A sync save (or a newer job) may have written while
+                    // this worker waited for the gate: never let an older
+                    // snapshot land after a newer one.
+                    lock (_autosaveLock)
+                        if (job.Seq <= _autosaveWrittenSeq) continue;
+                    AnnotationStore.Save(job.Path, job.Strokes, job.Pages, job.Count);
+                    lock (_autosaveLock)
+                        if (job.Seq > _autosaveWrittenSeq) _autosaveWrittenSeq = job.Seq;
+                }
+            }
+            catch (Exception ex)
+            {
+                // Never let one failed write kill the drain loop (a dead
+                // task used to stop autosave for the rest of the session).
+                ErrorLog.Append(ex, "DrainAutosave");
+                lock (_autosaveLock)
+                    if (job.Seq > _autosaveWrittenSeq) _autosaveWrittenSeq = job.Seq;
+            }
         }
     }
 
     private void SaveCurrentSync()
     {
-        // Flush: wait for any background save, then write the latest
-        // state synchronously (switch/close/emergency correctness).
-        Task? pending;
-        lock (_autosaveLock) { pending = _autosaveTask; _autosavePending = null; }
-        try { pending?.Wait(5000); } catch { }
+        // Flush: snapshot the current state, then write it under the
+        // same write gate as the background drain. The pending flag is
+        // cleared and the sequence advanced first, so an unstarted
+        // background job is skipped instead of racing (and an in-flight
+        // one finishes before this newer write begins, never after).
         if (_doc == null || string.IsNullOrEmpty(_doc.SourcePath)) return;
-        AnnotationStore.Save(_activeTab?.ProjectPath ?? _doc.SourcePath,
-            (_strokes ?? new List<Models.Stroke>()).Select(s => s.Clone()).ToList(),
-            _pages.Select(p => p.Clone()).ToList(), _doc.PageCount);
+        var strokes = (_strokes ?? new List<Models.Stroke>()).Select(s => s.Clone()).ToList();
+        var pages = _pages.Select(p => p.Clone()).ToList();
+        string path = _activeTab?.ProjectPath ?? _doc.SourcePath;
+        int count = _doc.PageCount;
+        long seq;
+        lock (_autosaveLock)
+        {
+            _autosavePending = null;
+            seq = ++_autosaveSeq;
+        }
+        lock (_autosaveWriteGate)
+        {
+            AnnotationStore.Save(path, strokes, pages, count);
+            lock (_autosaveLock)
+                if (seq > _autosaveWrittenSeq) _autosaveWrittenSeq = seq;
+        }
         if (_activeEntry != null)
         {
             _activeEntry.Page = _page;
-            _activeEntry.HasAnnotations = (_strokes?.Count ?? 0) > 0 ||
-                Models.PageSequence.IsModified(_pages, _doc.PageCount);
+            _activeEntry.HasAnnotations = strokes.Count > 0 ||
+                Models.PageSequence.IsModified(pages, count);
         }
     }
 
@@ -872,8 +916,13 @@ public partial class MainWindow
                 try
                 {
                     string output = LibraryLogic.BatchOutputPath(outputFolder, entry.Path, claimed);
-                    var activeStrokes = isActive ? _strokes.ToList() : null;
-                    var activePages = isActive ? _pages.ToList() : null;
+                    // Deep clone like single export: the UI stays live
+                    // while ExportPdf runs on the worker and may mutate
+                    // the active strokes/pages.
+                    var activeStrokes = isActive
+                        ? _strokes.Select(s => s.Clone()).ToList() : null;
+                    var activePages = isActive
+                        ? _pages.Select(p => p.Clone()).ToList() : null;
                     await Task.Run(() =>
                     {
                         string ext = Path.GetExtension(entry.Path).ToLowerInvariant();
