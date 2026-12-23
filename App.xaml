@@ -3,6 +3,30 @@
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
     <Application.Resources>
         <BooleanToVisibilityConverter x:Key="BoolToVisibility"/>
+        <!-- Palette (mockup v3 dark theme). MUST stay above every
+             style that StaticResources these brushes: a forward
+             StaticResource inside one dictionary resolves to
+             DependencyProperty.UnsetValue and crashes layout
+             (v1.0.7 BorderBrush/Foreground crash). -->
+        <Color x:Key="BgColor">#0B1220</Color>
+        <Color x:Key="PanelColor">#111E36</Color>
+        <Color x:Key="PanelAltColor">#1B2B4A</Color>
+        <Color x:Key="BorderColor">#5B7296</Color>
+        <Color x:Key="TextColor">#FFFFFF</Color>
+        <Color x:Key="MutedColor">#D7E3F4</Color>
+        <Color x:Key="AccentColor">#4F46E5</Color>
+        <Color x:Key="AccentSoftColor">#C7D2FE</Color>
+
+        <SolidColorBrush x:Key="BgBrush" Color="{StaticResource BgColor}"/>
+        <SolidColorBrush x:Key="PanelBrush" Color="#FA16263F"/>
+        <SolidColorBrush x:Key="PanelAltBrush" Color="{StaticResource PanelAltColor}"/>
+        <SolidColorBrush x:Key="BorderBrush2" Color="{StaticResource BorderColor}"/>
+        <SolidColorBrush x:Key="TextBrush" Color="{StaticResource TextColor}"/>
+        <SolidColorBrush x:Key="MutedBrush" Color="{StaticResource MutedColor}"/>
+        <SolidColorBrush x:Key="AccentBrush" Color="{StaticResource AccentColor}"/>
+        <SolidColorBrush x:Key="AccentSoftBrush" Color="{StaticResource AccentSoftColor}"/>
+        <SolidColorBrush x:Key="HoverBrush" Color="#2B4066"/>
+
         <!-- Design tokens: one font stack (Bangla-safe), radius and
              focus language for every surface. -->
         <FontFamily x:Key="AppFontFamily">Segoe UI, Nirmala UI, Hind Siliguri, Noto Sans Bengali, sans-serif</FontFamily>
@@ -68,26 +92,6 @@
             <Setter Property="Background" Value="{StaticResource PanelAltBrush}"/>
             <Setter Property="BorderBrush" Value="{StaticResource BorderBrush2}"/>
         </Style>
-
-        <!-- Palette (mockup v3 dark theme) -->
-        <Color x:Key="BgColor">#0B1220</Color>
-        <Color x:Key="PanelColor">#111E36</Color>
-        <Color x:Key="PanelAltColor">#1B2B4A</Color>
-        <Color x:Key="BorderColor">#5B7296</Color>
-        <Color x:Key="TextColor">#FFFFFF</Color>
-        <Color x:Key="MutedColor">#D7E3F4</Color>
-        <Color x:Key="AccentColor">#4F46E5</Color>
-        <Color x:Key="AccentSoftColor">#C7D2FE</Color>
-
-        <SolidColorBrush x:Key="BgBrush" Color="{StaticResource BgColor}"/>
-        <SolidColorBrush x:Key="PanelBrush" Color="#FA16263F"/>
-        <SolidColorBrush x:Key="PanelAltBrush" Color="{StaticResource PanelAltColor}"/>
-        <SolidColorBrush x:Key="BorderBrush2" Color="{StaticResource BorderColor}"/>
-        <SolidColorBrush x:Key="TextBrush" Color="{StaticResource TextColor}"/>
-        <SolidColorBrush x:Key="MutedBrush" Color="{StaticResource MutedColor}"/>
-        <SolidColorBrush x:Key="AccentBrush" Color="{StaticResource AccentColor}"/>
-        <SolidColorBrush x:Key="AccentSoftBrush" Color="{StaticResource AccentSoftColor}"/>
-        <SolidColorBrush x:Key="HoverBrush" Color="#2B4066"/>
 
         <!-- Toolbar icon button (40px: smartboard finger target).
              Colourful 3D chip (v0.7.7): gradient body (hue set per

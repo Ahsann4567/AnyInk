@@ -6,7 +6,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <ApplicationId>com.ahsann4567.anyink</ApplicationId>
     <ApplicationVersion>10005</ApplicationVersion>
-    <ApplicationDisplayVersion>1.0.7</ApplicationDisplayVersion>
+    <ApplicationDisplayVersion>1.0.8</ApplicationDisplayVersion>
     <AndroidPackageFormat>apk</AndroidPackageFormat>
     <!-- Verified combo (Avalonia template + Microsoft TFM docs):
          .NET 9 SDK + plain net9.0-android. The default

@@ -28,6 +28,24 @@ for path, keys in defined.items():
         app_keys = keys
 
 failures = []
+# Forward reference inside App.xaml itself: a style above the brush it
+# StaticResources resolves to DependencyProperty.UnsetValue at runtime
+# and crashes layout (v1.0.7). Keys must be defined before first use
+# in App.xaml. (Other files resolve against the finished App dictionary,
+# so order there does not matter.)
+app_path = next((p for p in files if os.path.basename(p) == "App.xaml"), None)
+if app_path:
+    text = open(app_path, encoding="utf-8").read()
+    first_def = {}
+    for m in re.finditer(r'x:Key="([^"]+)"', text):
+        first_def.setdefault(m.group(1), m.start())
+    for m in re.finditer(r"\{StaticResource ([A-Za-z0-9_]+)\}", text):
+        key = m.group(1)
+        if key in first_def and first_def[key] > m.start():
+            line = text[:m.start()].count("\n") + 1
+            failures.append(f"App.xaml:{line}: forward StaticResource "
+                            f"'{key}' (defined later in same dictionary)")
+
 for path in files:
     text = open(path, encoding="utf-8").read()
     refs = set(re.findall(r"\{StaticResource ([A-Za-z0-9_]+)\}", text))
