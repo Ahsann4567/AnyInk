@@ -7,8 +7,20 @@ namespace AhsAnnotate.Models;
 /// moves away/toward (common pinch).</summary>
 public static class PinchZoomLogic
 {
-    public const double QualifyDistanceChangeDip = 14.0;
+    /// <summary>Separation must change at least this much (DIP)
+    /// before a candidate pair may zoom. Raised from 14: a
+    /// one-finger portrait pan plus a ghost/second blob easily
+    /// drifted separation 14 DIP and zoomed instead of panning.</summary>
+    public const double QualifyDistanceChangeDip = 20.0;
     public const double MinSeparationDip = 36.0;
+    /// <summary>Relative floor too: wide-apart fingers jitter more
+    /// in absolute DIP, so the change must also be a real fraction
+    /// of the starting separation.</summary>
+    public const double QualifyRelativeChange = 0.07;
+    /// <summary>Consecutive qualifying moves required to activate:
+    /// one noisy sample never zooms; activation catch-up still
+    /// applies the full accumulated travel, so nothing is lost.</summary>
+    public const int QualifyStreakMoves = 2;
 
     public static double Distance(double ax, double ay, double bx, double by)
     {
@@ -22,9 +34,12 @@ public static class PinchZoomLogic
         if (startDistance < MinSeparationDip || distance <= 0) return false;
         double change = Math.Abs(distance - startDistance);
         // Separation change must dominate: a rub/pan moves the
-        // centroid far while separation barely changes.
+        // centroid far while separation barely changes. A genuine
+        // pinch moves the fingers apart/together, so the centroid
+        // stays comparatively still.
         return change >= QualifyDistanceChangeDip
-               && change >= centroidTravelDip * 0.55;
+               && change >= startDistance * QualifyRelativeChange
+               && change >= centroidTravelDip * 0.75;
     }
 
     /// <summary>Per-move zoom factor, clamped so one noisy sample
@@ -40,7 +55,7 @@ public static class PinchZoomLogic
     /// finger travel over many samples, not one noisy sample, so it
     /// is applied in full when the pinch activates instead of being
     /// discarded (the old code re-anchored at activation and the
-    /// first 14+ DIP of pinch did nothing). Only a sanity bound
+    /// first qualifying travel of pinch did nothing). Only a sanity bound
     /// applies, far outside any qualifying travel.</summary>
     public static double ActivationFactor(double startDistance,
                                           double distance)

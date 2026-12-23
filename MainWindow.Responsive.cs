@@ -31,7 +31,7 @@ public partial class MainWindow
         if (_responsiveInit) return;
         _responsiveInit = true;
         // Popovers scroll instead of clipping on short stages.
-        foreach (var pop in new[] { PenPop, HighlighterPop, EraserPop, SelectPop, ShapesPop, PageColourPop, AboutOverlay })
+        foreach (var pop in new[] { PenPop, HighlighterPop, EraserPop, SelectPop, ShapesPop, LockPop, PageColourPop, AboutOverlay })
             MakeScrollable(pop);
         SizeChanged += (_, _) => ApplyResponsive();
         ApplyResponsive();
@@ -74,7 +74,7 @@ public partial class MainWindow
                      {
                          TopBarContent, TabBarContent, Toolbar, SelectionBar, ThumbsPanel,
                          LibraryPanel, PenPop, HighlighterPop, EraserPop, SelectPop, ShapesPop,
-                         PageColourPop, AboutOverlay, StartScreen,
+                         LockPop, PageColourPop, AboutOverlay, StartScreen,
                          RestoreBanner, UpdateBanner, BatchOverlay,
                          GoToOverlay, BusyOverlay, ToolbarPill, ClockText,
                      })
@@ -146,6 +146,7 @@ public partial class MainWindow
         ClampPop(EraserPop, 340, AnchorLeft(EraserBtn, 340, 230), stageW, stageH, bottom: true);
         ClampPop(SelectPop, 320, AnchorLeft(SelectBtn, 320, 330), stageW, stageH, bottom: true);
         ClampPop(ShapesPop, 580, AnchorLeft(ShapesBtn, 580, 140), stageW, stageH, bottom: true);
+        ClampPop(LockPop, 320, AnchorLeft(LockBtn, 320, 900), stageW, stageH, bottom: true);
         ClampPop(PageColourPop, 286, 256, stageW, stageH, bottom: false);
         if (AboutOverlay != null)
         {

@@ -149,6 +149,57 @@ public static class ViewGeometry
 }
 
 /// <summary>
+/// Page-movement lock rules (pure, headless-testable). Fullscreen
+/// default follows the page: portrait (incl. square) scrolls
+/// VerticalOnly, landscape is Locked. Entering fullscreen saves
+/// the prior mode; leaving restores it — unless the teacher
+/// manually chose a mode during that fullscreen session (lock
+/// menu or K cycle), in which case the manual choice sticks
+/// across page swaps and out of fullscreen. While not manual,
+/// a page swap in fullscreen reapplies the new page's default.
+/// </summary>
+public static class MoveLockLogic
+{
+    /// <summary>Fullscreen default for a page size. Unknown size
+    /// (no page yet) keeps <paramref name="current"/>; the first
+    /// page swap in fullscreen then applies the real default.</summary>
+    public static MoveLock DefaultForPage(double widthPt, double heightPt,
+                                          MoveLock current) =>
+        widthPt <= 0 || heightPt <= 0 ? current
+        : widthPt > heightPt ? MoveLock.Locked
+        : MoveLock.VerticalOnly;
+
+    /// <summary>K-key cycle: Free -> VerticalOnly -> Locked -> Free.</summary>
+    public static MoveLock Next(MoveLock mode) => mode switch
+    {
+        MoveLock.Free => MoveLock.VerticalOnly,
+        MoveLock.VerticalOnly => MoveLock.Locked,
+        _ => MoveLock.Free,
+    };
+
+    /// <summary>Enter fullscreen: apply the page default, remember
+    /// the prior mode, manual flag cleared.</summary>
+    public static (MoveLock Mode, MoveLock Prior, bool Manual)
+        EnterFullscreen(MoveLock current, double widthPt, double heightPt) =>
+        (DefaultForPage(widthPt, heightPt, current), current, false);
+
+    /// <summary>Exit fullscreen: restore the prior mode unless the
+    /// teacher manually chose one during fullscreen.</summary>
+    public static MoveLock ExitFullscreen(MoveLock current, MoveLock prior,
+                                          bool manual) =>
+        manual ? current : prior;
+
+    /// <summary>Page swapped: in fullscreen with no manual choice,
+    /// reapply the new page's default; otherwise unchanged.</summary>
+    public static MoveLock PageSwap(MoveLock current, double widthPt,
+                                    double heightPt, bool fullscreen,
+                                    bool manual) =>
+        fullscreen && !manual
+            ? DefaultForPage(widthPt, heightPt, current)
+            : current;
+}
+
+/// <summary>
 /// Toolbar zoom +/- steps (pure, headless-testable). One click moves
 /// the zoom label by exactly ONE percent point (100% -> 101%), never
 /// the old x1.25 jump. Press-and-hold: after a short delay the zoom

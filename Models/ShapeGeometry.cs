@@ -202,8 +202,9 @@ public static class ShapeGeometry
     }
 
     /// <summary>Nearest table line within tolerance, or null.
-    /// Interior click (cell) hits nothing: only a line itself
-    /// selects, whole-table selection is lasso/rectangle's job.</summary>
+    /// Interior click (cell) hits no line: Pointer/Pen modify
+    /// only the line itself. (Shapes instead takes the whole
+    /// table via <see cref="TableContains"/>.)</summary>
     public static (bool IsRow, int Index, double Distance)? TableLineHit(
         Stroke s, double x, double y, double tolerancePt)
     {
@@ -222,6 +223,21 @@ public static class ShapeGeometry
             }
         }
         return best;
+    }
+
+    /// <summary>True when the page point is inside the table box
+    /// (cell interior or grid line), solved on the corner
+    /// parallelogram so a rotated table contains exactly its own
+    /// interior. The Shapes tool uses this to select/move/scale
+    /// the whole table from anywhere inside it; Pointer/Pen keep
+    /// the line-only rule (<see cref="TableLineHit"/>).</summary>
+    public static bool TableContains(Stroke s, double x, double y)
+    {
+        if (s.Kind != ShapeKind.Table || s.Points.Count < 4)
+            return false;
+        return TableLocal(s, x, y) is { } local &&
+               local.U >= 0 && local.U <= 1 &&
+               local.V >= 0 && local.V <= 1;
     }
 
     /// <summary>Table-local (u across, v down) coordinates of a
@@ -403,29 +419,29 @@ public static class ShapeGeometry
     }
 
     /// <summary>Hit test for click-select: near the outline, or inside
-    /// a closed shape's bounds (rectangle/ellipse/circle/triangle).</summary>
-    public static bool HitTest(Stroke s, double x, double y, double tolerancePt)
+    /// a closed shape's bounds (rectangle/ellipse/circle/triangle).
+    /// A table's cell interior counts only when
+    /// <paramref name="includeTableInterior"/> is set (Shapes tool:
+    /// interior/grid press selects and moves the whole table);
+    /// by default it selects nothing, so Pointer keeps its
+    /// line-only modify and Select keeps lasso/rectangle for the
+    /// whole table.</summary>
+    public static bool HitTest(Stroke s, double x, double y,
+                               double tolerancePt,
+                               bool includeTableInterior = false)
     {
+        if (includeTableInterior && TableContains(s, x, y))
+            return true;
         if (DistanceToOutline(s, x, y) <= tolerancePt + s.Width / 2) return true;
         if (s.Kind is ShapeKind.Rectangle or ShapeKind.Square or ShapeKind.Trapezoid
                 or ShapeKind.Ellipse or ShapeKind.Circle
                 or ShapeKind.Triangle or ShapeKind.RightTriangle
                 or ShapeKind.Stamp)
-            // Table deliberately excluded: a cell-interior click
-            // selects nothing (line click = that line only;
-            // whole table = lasso/rectangle selection).
         {
             var b = Bounds(s);
             return x >= b.MinX && x <= b.MaxX && y >= b.MinY && y <= b.MaxY;
         }
         return false;
-    }
-
-    /// <summary>True if the stroke's bounds intersect the given page-space rectangle.</summary>
-    public static bool IntersectsRect(Stroke s, double minX, double minY, double maxX, double maxY)
-    {
-        var b = Bounds(s);
-        return b.MaxX >= minX && b.MinX <= maxX && b.MaxY >= minY && b.MinY <= maxY;
     }
 
     /// <summary>Distance from a page point to the nearest outline segment.</summary>

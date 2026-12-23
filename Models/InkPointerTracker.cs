@@ -220,6 +220,16 @@ public sealed class InkPointerTracker
         return _entries.Count;
     }
 
+    /// <summary>Drop every entry whose primary key is not in
+    /// <paramref name="keys"/> (pinch stale prune: a pinch member
+    /// whose real touch contact is gone is a phantom from a missed
+    /// lift, whatever its last event time). Returns remaining.</summary>
+    public int RetainKeys(IReadOnlySet<string> keys)
+    {
+        _entries.RemoveAll(e => !keys.Contains(e.PrimaryKey));
+        return _entries.Count;
+    }
+
     public void Clear() => _entries.Clear();
 
     private static string KeyOf(string source, int id) => $"{source}:{id}";
@@ -288,15 +298,21 @@ public sealed class InkPointerTracker
     /// <summary>Register a pointer move. Unknown keys are judged
     /// by position: near an active pointer = same finger alias,
     /// far = a second finger whose down was suppressed. A known
-    /// shared id alternating between two positions splits.</summary>
+    /// shared id alternating between two positions splits.
+    /// <paramref name="createUnknown"/> false (pinch): an unknown
+    /// move NEVER creates or aliases an entry — only a real
+    /// pointer-down may form a pinch pair, so a lagging promoted
+    /// flavour move cannot invent the second pinch finger.</summary>
     public InkPointerEvent Move(string source, int id,
                                 double x, double y, double nowMs,
-                                double contactSizeDip = 0)
+                                double contactSizeDip = 0,
+                                bool createUnknown = true)
     {
         string key = KeyOf(source, id);
         var entry = Find(key);
         if (entry == null)
         {
+            if (!createUnknown) return InkPointerEvent.None;
             if (_entries.Count == 0) return InkPointerEvent.None;
             if (Nearest(x, y, DuplicateRadiusDip) is { } same)
             {

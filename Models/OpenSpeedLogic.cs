@@ -45,8 +45,21 @@ public static class OpenSpeedLogic
             hash ^= c;
             hash *= 1099511628211UL;
         }
-        // v3: bullet/bodyStyle + anchor/metrics alignment fix
-        // must not serve decks cached by the old converter.
-        return "pptx3-" + hash.ToString("x16") + ".pdf";
+        // v4: white-slide fix (background-shape guard, trigger
+        // entrances, duplicate-id keying, blank-slide retry) must
+        // not serve decks cached blank/white by the old converter.
+        return "pptx4-" + hash.ToString("x16") + ".pdf";
     }
+
+    /// <summary>May a converted deck be written to the cache?
+    /// Never cache a failed or blank conversion: a white result
+    /// (every slide blank, or any slide failed and substituted
+    /// with a blank page) must reconvert on the next open, when
+    /// the cause may be gone, instead of serving white forever.
+    /// One legitimately blank slide in a real deck still caches.
+    /// A genuinely all-blank deck simply reconverts each open —
+    /// cheap, and correctness beats the cache hit.</summary>
+    public static bool PptxCacheable(int slideCount, int failedSlides,
+                                     int blankSlides) =>
+        slideCount > 0 && failedSlides == 0 && blankSlides < slideCount;
 }

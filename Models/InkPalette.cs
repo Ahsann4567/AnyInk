@@ -94,6 +94,14 @@ public static class InkPalette
     /// <summary>Shape/geometry stroke thickness: its own slider in the
     /// shapes picker, independent of pen thickness.</summary>
     public const double ShapeThicknessDefault = 4.5;
+
+    /// <summary>Same front three circles while Shapes is the active
+    /// tool: they set shape thickness (and restyle the selected
+    /// shape/table), never pen thickness. Default is the middle
+    /// preset, matching <see cref="ShapeThicknessDefault"/>; the
+    /// shapes-picker slider still gives more/less.</summary>
+    public static readonly double[] ShapeThicknessPresets =
+        { 2.0, 4.5, 8.0 };
     public static double ClampShapeThickness(double value) =>
         ClampPenThickness(value);
 

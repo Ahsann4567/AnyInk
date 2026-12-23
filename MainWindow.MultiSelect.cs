@@ -602,11 +602,14 @@ public partial class MainWindow
 
     private void DoneSelection_Click(object sender, RoutedEventArgs e)
     {
-        // Dismiss bar + handles at once, then back to pen writing.
+        // Dismiss bar + handles at once. In Shapes, Done stays in
+        // Shapes (next shape/table right away); from Select/Lasso/
+        // Pointer/compass it returns to pen writing as before.
         _compassSelectionActive = false;
         if (SelectionBar != null) SelectionBar.Visibility = Visibility.Collapsed;
         Canvas?.ClearSelection();
-        SelectTool(ToolKind.Pen); // back to writing
+        if (_tool != ToolKind.Shapes)
+            SelectTool(ToolKind.Pen); // back to writing
         UpdateSelectionBar();
     }
 }

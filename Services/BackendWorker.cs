@@ -49,6 +49,16 @@ public static class BackendWorker
         public string? PdfBytesBase64 { get; set; }
         public int SlideCount { get; set; }
         public int AnimationCount { get; set; }
+        /// <summary>ConvertPptx white-slide diagnostics: the UI
+        /// must not cache a blank/failed conversion, and the
+        /// shape counts go to the diagnostics summary.</summary>
+        public bool PptxCacheable { get; set; }
+        public int PptxFailedSlides { get; set; }
+        public int PptxBlankSlides { get; set; }
+        public int PptxShapesTotal { get; set; }
+        public int PptxShapesDrawn { get; set; }
+        public int PptxShapesHidden { get; set; }
+        public int PptxShapesFailed { get; set; }
     }
 
     private static readonly object Gate = new();
@@ -125,7 +135,10 @@ public static class BackendWorker
     /// <summary>PPTX section: convert in the worker process so
     /// slide parsing/rendering never touches the UI process.
     /// Null on any worker problem; caller converts in-process.</summary>
-    public static (byte[] PdfBytes, int Slides, int Animations)?
+    public static (byte[] PdfBytes, int Slides, int Animations,
+                   bool Cacheable, int FailedSlides, int BlankSlides,
+                   int ShapesTotal, int ShapesDrawn,
+                   int ShapesHidden, int ShapesFailed)?
         TryConvertPptx(string path, bool weakPc)
     {
         if (!WorkerProtocol.IsPptxPath(path)) return null;
@@ -139,7 +152,11 @@ public static class BackendWorker
         try
         {
             return (Convert.FromBase64String(reply.PdfBytesBase64),
-                    reply.SlideCount, reply.AnimationCount);
+                    reply.SlideCount, reply.AnimationCount,
+                    reply.PptxCacheable, reply.PptxFailedSlides,
+                    reply.PptxBlankSlides, reply.PptxShapesTotal,
+                    reply.PptxShapesDrawn, reply.PptxShapesHidden,
+                    reply.PptxShapesFailed);
         }
         catch { return null; }
     }
@@ -360,6 +377,20 @@ public static class BackendWorker
                     Convert.ToBase64String(converted.PdfBytes);
                 reply.SlideCount = converted.SlideCount;
                 reply.AnimationCount = converted.AnimationCount;
+                reply.PptxCacheable = converted.Cacheable;
+                reply.PptxFailedSlides = converted.FailedSlides;
+                reply.PptxBlankSlides = converted.BlankSlides;
+                reply.PptxShapesTotal = converted.ShapesTotal;
+                reply.PptxShapesDrawn = converted.ShapesDrawn;
+                reply.PptxShapesHidden = converted.ShapesHidden;
+                reply.PptxShapesFailed = converted.ShapesFailed;
+                // Per-slide shape counts, one log entry (rapid
+                // per-slide entries would be dropped by the
+                // info-log backlog guard).
+                ErrorLog.AppendInfo(
+                    "PPTX conversion per-slide:\n" + string.Join(
+                        "\n", converted.Slides.Select(d => d.Summary())),
+                    "PptxService.ConvertToPdf (worker)");
                 return;
             }
             default:

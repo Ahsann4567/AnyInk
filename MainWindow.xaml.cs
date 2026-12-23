@@ -36,6 +36,12 @@ public partial class MainWindow : Window
     private bool _applyingFit;
     private bool _pendingFit;
     private bool _fullscreen;
+    // Movement-lock fullscreen session: prior mode to restore on
+    // exit, and whether the teacher manually chose a mode during
+    // this fullscreen session (menu/K) — manual sticks across
+    // page swaps and out of fullscreen (MoveLockLogic).
+    private MoveLock _lockBeforeFullscreen = MoveLock.Free;
+    private bool _lockManualInFullscreen;
     private WindowState _prevState;
     private WindowStyle _prevStyle;
     private ResizeMode _prevResize;
@@ -133,6 +139,12 @@ public partial class MainWindow : Window
         ProtractorBtn ??= FindName("ProtractorBtn") as Button;
         LockBtn ??= FindName("LockBtn") as Button;
         LockIcon ??= FindName("LockIcon") as System.Windows.Shapes.Path;
+        LockPop ??= FindName("LockPop") as Border;
+        LockFreeBtn ??= FindName("LockFreeBtn") as Button;
+        LockVerticalBtn ??= FindName("LockVerticalBtn") as Button;
+        LockLockedBtn ??= FindName("LockLockedBtn") as Button;
+        FlipToolbarBtn ??= FindName("FlipToolbarBtn") as Button;
+        FlipToolbarStateText ??= FindName("FlipToolbarStateText") as TextBlock;
         FitWidthBtn ??= FindName("FitWidthBtn") as Button;
         FitPageBtn ??= FindName("FitPageBtn") as Button;
         FreeZoomBtn ??= FindName("FreeZoomBtn") as Button;
@@ -712,6 +724,12 @@ public partial class MainWindow : Window
         _displayedPageId = entry.Id;
         Canvas.SetPage(image, new Size(entry.WidthPt, entry.HeightPt),
                        CurrentPageStrokes());
+        // Fullscreen lock default follows the page (portrait
+        // VerticalOnly / landscape Locked) on every swap, unless
+        // the teacher manually chose a mode this session.
+        SetLockMode(MoveLockLogic.PageSwap(Canvas.LockMode,
+            entry.WidthPt, entry.HeightPt,
+            _fullscreen, _lockManualInFullscreen));
         if (_pendingTabView is { } tabView)
         {
             // Tab switch / project reopen: land at that tab's exact
@@ -1462,19 +1480,42 @@ public partial class MainWindow : Window
             _zoomSuppress.Clear(direction, generation));
     }
 
+    /// <summary>Lock button opens the movement menu (Free /
+    /// Vertical only / Locked + Flip toolbar). K still cycles.</summary>
     private void Lock_Click(object sender, RoutedEventArgs e)
     {
-        Canvas.LockMode = Canvas.LockMode switch
+        bool wasOpen = LockPop?.Visibility == Visibility.Visible;
+        ClosePopovers();
+        if (LockPop != null && !wasOpen)
         {
-            MoveLock.Free => MoveLock.VerticalOnly,
-            MoveLock.VerticalOnly => MoveLock.Locked,
-            _ => MoveLock.Free
-        };
-        UpdateLockButton();
+            UpdateLockMenuButtons();
+            LockPop.Visibility = Visibility.Visible;
+            ApplyResponsive(); // anchor to the live Lock button
+        }
     }
+
+    private void LockFree_Click(object sender, RoutedEventArgs e) =>
+        ChooseLockMode(MoveLock.Free);
+    private void LockVertical_Click(object sender, RoutedEventArgs e) =>
+        ChooseLockMode(MoveLock.VerticalOnly);
+    private void LockLocked_Click(object sender, RoutedEventArgs e) =>
+        ChooseLockMode(MoveLock.Locked);
+
+    /// <summary>Manual lock choice (menu or K cycle): in
+    /// fullscreen it sticks across page swaps and is not
+    /// restored away on exit.</summary>
+    private void ChooseLockMode(MoveLock mode)
+    {
+        if (_fullscreen) _lockManualInFullscreen = true;
+        SetLockMode(mode);
+    }
+
+    private void CycleLockMode() =>
+        ChooseLockMode(MoveLockLogic.Next(Canvas.LockMode));
 
     private void SetLockMode(MoveLock mode)
     {
+        if (Canvas == null || Canvas.LockMode == mode) return;
         Canvas.LockMode = mode;
         UpdateLockButton();
     }
@@ -1485,15 +1526,36 @@ public partial class MainWindow : Window
         var (icon, tip) = Canvas.LockMode switch
         {
             MoveLock.VerticalOnly => ("IconVertical",
-                "Movement: Vertical only — page moves up/down, never left/right. Click for Locked (K)"),
+                "Movement: Vertical only — page moves up/down, never left/right. Click for movement menu (K cycles)"),
             MoveLock.Locked => ("IconLock",
-                "Movement: Locked — page fixed; move/resize annotations with Select (S). Click for Free (K)"),
+                "Movement: Locked — page fixed; move/resize annotations with Select (S). Click for movement menu (K cycles)"),
             _ => ("IconUnlock",
-                "Movement: Free — click for Vertical only (K)")
+                "Movement: Free — click for movement menu (K cycles)")
         };
         if (LockIcon != null) LockIcon.Data = (Geometry)Application.Current.Resources[icon];
         if (LockBtn != null) LockBtn.ToolTip = tip;
         SetToolButtonActive(LockBtn, Canvas.LockMode != MoveLock.Free);
+        UpdateLockMenuButtons();
+    }
+
+    /// <summary>Menu rows mirror the current lock mode and the
+    /// persisted flip state.</summary>
+    private void UpdateLockMenuButtons()
+    {
+        if (Canvas != null)
+        {
+            SetPickerButtonActive(LockFreeBtn,
+                Canvas.LockMode == MoveLock.Free);
+            SetPickerButtonActive(LockVerticalBtn,
+                Canvas.LockMode == MoveLock.VerticalOnly);
+            SetPickerButtonActive(LockLockedBtn,
+                Canvas.LockMode == MoveLock.Locked);
+        }
+        SetPickerButtonActive(FlipToolbarBtn, _toolbarFlipped);
+        if (FlipToolbarStateText != null)
+            FlipToolbarStateText.Text = _toolbarFlipped
+                ? "Toolbar flipped — tap to flip back"
+                : "Mirror the toolbar left-right";
     }
 
     private void Fullscreen_Click(object sender, RoutedEventArgs e) => ToggleFullscreen();
@@ -1558,10 +1620,16 @@ public partial class MainWindow : Window
             Services.WindowsTouchGestures.Apply(System.Windows.PresentationSource.FromVisual(this) as System.Windows.Interop.HwndSource, "fullscreen");
             ReclampAfterResize();
 
-            // Fullscreen: page moves up/down only, never left/right —
-            // unless the user deliberately chose Locked.
-            if (Canvas.LockMode != MoveLock.Locked)
-                SetLockMode(MoveLock.VerticalOnly);
+            // Fullscreen default by page orientation: portrait
+            // VerticalOnly, landscape Locked. Prior mode is saved
+            // and restored on exit unless manually changed here.
+            var (enterMode, prior, manual) =
+                MoveLockLogic.EnterFullscreen(Canvas.LockMode,
+                    CurrentEntry?.WidthPt ?? Canvas.PageSizePt.Width,
+                    CurrentEntry?.HeightPt ?? Canvas.PageSizePt.Height);
+            _lockBeforeFullscreen = prior;
+            _lockManualInFullscreen = manual;
+            SetLockMode(enterMode);
         }
         else
         {
@@ -1598,8 +1666,12 @@ public partial class MainWindow : Window
             RestoreUpdateBanner();
             ReclampAfterResize();
 
-            if (Canvas.LockMode != MoveLock.Locked)
-                SetLockMode(MoveLock.Free);
+            // Restore the pre-fullscreen mode, unless the teacher
+            // manually chose one during fullscreen (it sticks).
+            SetLockMode(MoveLockLogic.ExitFullscreen(
+                Canvas.LockMode, _lockBeforeFullscreen,
+                _lockManualInFullscreen));
+            _lockManualInFullscreen = false;
         }
         AnchorToolbar(); // fixed bottom-centre in both modes
         _lastMouseMoveAt = DateTime.UtcNow;
@@ -2003,7 +2075,7 @@ public partial class MainWindow : Window
             case Key.T when !ctrl: SelectTool(ToolKind.Shapes); break;
             case Key.L when ctrl: Library_Click(this, e); break;
             case Key.L when !ctrl: SelectTool(ToolKind.Laser); break;
-            case Key.K when !ctrl: Lock_Click(this, e); break;
+            case Key.K when !ctrl: CycleLockMode(); break;
             case Key.G when ctrl: ShowGoToOverlay(); break;
             case Key.Delete when ThumbsList?.IsKeyboardFocusWithin == true
                     && (_thumbCheckedIds.Count > 0 || ThumbsList.SelectedIndex >= 0):
@@ -2059,6 +2131,7 @@ public partial class MainWindow : Window
                     EraserPop?.Visibility == Visibility.Visible ||
                     ShapesPop?.Visibility == Visibility.Visible ||
                     SelectPop?.Visibility == Visibility.Visible ||
+                    LockPop?.Visibility == Visibility.Visible ||
                     ThumbsPanel?.Visibility == Visibility.Visible ||
                     LibraryPanel?.Visibility == Visibility.Visible ||
                     GoToOverlay?.Visibility == Visibility.Visible ||

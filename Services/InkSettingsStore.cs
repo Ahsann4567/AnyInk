@@ -84,6 +84,11 @@ public sealed class InkSettings
     /// <summary>Last selection flavour: Lasso (priority) or Rectangle.</summary>
     public bool SelectionLasso { get; set; } = true;
 
+    /// <summary>Toolbar flipped left-right (canonical children in
+    /// exact reverse order, icons upright). Persisted so the
+    /// teacher's handedness choice survives restart.</summary>
+    public bool ToolbarFlipped { get; set; }
+
     /// <summary>Apply the one-time pen-default restore (see
     /// <see cref="PenThicknessDefaultRestored"/>). Only the exact
     /// shifted-up default 4.5 is reset; any other saved thickness

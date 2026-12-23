@@ -79,4 +79,114 @@ public static class LassoGeometry
         polygon.Count < 3
             ? new List<Stroke>()
             : strokes.Where(s => IsStrokeInside(s, polygon)).ToList();
+
+    // ----- Rectangle selection: lasso's sibling -----
+    // A box selects ink/shapes/tables the way a teacher expects
+    // from dragging over them: the stroke's actual outline
+    // intersects the box (contained ink included), or the box
+    // sits inside a closed shape/table interior. Outline-based,
+    // not bounds-based: a diagonal line whose bounding box
+    // overlaps the selection box but whose ink never enters it
+    // is NOT taken, and neither is the empty corner of a circle.
+
+    /// <summary>True when the stroke should be taken by a
+    /// rectangle selection box (page points, min/max any order).</summary>
+    public static bool RectSelects(Stroke stroke, double x1, double y1,
+                                   double x2, double y2)
+    {
+        if (stroke.Points.Count == 0) return false;
+        double minX = Math.Min(x1, x2), maxX = Math.Max(x1, x2);
+        double minY = Math.Min(y1, y2), maxY = Math.Max(y1, y2);
+        // Bounds disjoint: outline and interior are inside the
+        // bounds (arrowheads may poke a little outside, so pad).
+        var b = ShapeGeometry.Bounds(stroke);
+        double pad = stroke.Width + 30;
+        if (b.MaxX + pad < minX || b.MinX - pad > maxX ||
+            b.MaxY + pad < minY || b.MinY - pad > maxY)
+            return false;
+        foreach (var seg in ShapeGeometry.Segments(stroke))
+            if (SegmentIntersectsRect(seg, minX, minY, maxX, maxY))
+                return true;
+        // No outline in the box: the box may sit wholly inside a
+        // closed shape/table (dragging a small box inside a big
+        // table cell or rectangle still takes that table/shape).
+        return InteriorContains(stroke,
+            (minX + maxX) / 2, (minY + maxY) / 2);
+    }
+
+    /// <summary>Every stroke taken by the rectangle box, page order.</summary>
+    public static List<Stroke> SelectInRect(IEnumerable<Stroke> strokes,
+                                            double x1, double y1,
+                                            double x2, double y2) =>
+        strokes.Where(s => RectSelects(s, x1, y1, x2, y2)).ToList();
+
+    private static bool PointInRect(double x, double y, double minX,
+                                    double minY, double maxX, double maxY) =>
+        x >= minX && x <= maxX && y >= minY && y <= maxY;
+
+    private static bool SegmentIntersectsRect(ShapeGeometry.Seg seg,
+        double minX, double minY, double maxX, double maxY)
+    {
+        if (PointInRect(seg.X1, seg.Y1, minX, minY, maxX, maxY) ||
+            PointInRect(seg.X2, seg.Y2, minX, minY, maxX, maxY))
+            return true;
+        // Liang-Barsky clip: segment crosses the box at all?
+        double dx = seg.X2 - seg.X1, dy = seg.Y2 - seg.Y1;
+        double t0 = 0, t1 = 1;
+        foreach (var (p, q) in new[]
+                 {
+                     (-dx, seg.X1 - minX), (dx, maxX - seg.X1),
+                     (-dy, seg.Y1 - minY), (dy, maxY - seg.Y1),
+                 })
+        {
+            if (Math.Abs(p) < 1e-12)
+            {
+                if (q < 0) return false; // parallel and outside
+                continue;
+            }
+            double t = q / p;
+            if (p < 0) t0 = Math.Max(t0, t);
+            else t1 = Math.Min(t1, t);
+            if (t0 > t1) return false;
+        }
+        return true;
+    }
+
+    /// <summary>Exact-ish interior test for closed shapes/tables
+    /// (open ink/lines/axes have no interior).</summary>
+    private static bool InteriorContains(Stroke s, double x, double y)
+    {
+        switch (s.Kind)
+        {
+            case ShapeKind.Table:
+                return ShapeGeometry.TableContains(s, x, y);
+            case ShapeKind.Ellipse:
+            case ShapeKind.Circle:
+            {
+                var (cx, cy, rx, ry) = ShapeGeometry.EllipseParams(s);
+                if (rx <= 0 || ry <= 0) return false;
+                double nx = (x - cx) / rx, ny = (y - cy) / ry;
+                return nx * nx + ny * ny <= 1;
+            }
+            case ShapeKind.Rectangle:
+            case ShapeKind.Square:
+            case ShapeKind.Stamp:
+            {
+                var b = ShapeGeometry.Bounds(s);
+                return PointInRect(x, y, b.MinX, b.MinY, b.MaxX, b.MaxY);
+            }
+            case ShapeKind.Triangle:
+            case ShapeKind.RightTriangle:
+            case ShapeKind.Trapezoid:
+            {
+                // Outline segments are emitted in polygon order;
+                // their start points are the vertices.
+                var polygon = ShapeGeometry.Segments(s)
+                    .Select(seg => new InkPoint(seg.X1, seg.Y1)).ToList();
+                return Contains(polygon, x, y);
+            }
+            default:
+                return false;
+        }
+    }
 }

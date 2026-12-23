@@ -118,6 +118,22 @@ public static class DiagnosticsLog
               $"duration={durationMs:0}ms");
     }
 
+    /// <summary>One committed freehand stroke: chosen vs laid
+    /// width and stored pressure, so thin-ink reports carry data.</summary>
+    public static void StrokeSession(string pen, double width,
+                                     double meanEffWidth,
+                                     double meanPressure,
+                                     double minPressure, int points)
+    {
+        Stats.StrokeDone(width, meanEffWidth, meanPressure,
+                         minPressure, points);
+        Event("stroke",
+              $"pen={pen} width={width:0.00} " +
+              $"effWidth={meanEffWidth:0.00} " +
+              $"pressure mean={meanPressure:0.00} " +
+              $"min={minPressure:0.00} points={points}");
+    }
+
     public static void ToolPress(string button, string source,
                                  double applyMs, bool applied)
     {
@@ -134,6 +150,12 @@ public static class DiagnosticsLog
         Event("autosave",
               $"ok={ok} {ms:0}ms strokes={strokes} {context}");
     }
+
+    /// <summary>One PPTX conversion: slide/animation counts and
+    /// shape total/drawn/hidden/failed, so a white-slide report
+    /// carries the numbers (per-slide lines go to error.log).</summary>
+    public static void PptxConversion(string detail) =>
+        Event("pptx", detail);
 
     public static void Error(string context, string detail)
     {

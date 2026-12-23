@@ -94,6 +94,25 @@ public sealed class DiagnosticsStats
     public long EraserProcessCalls { get; private set; }
     public int EraserQueueMax { get; private set; }
 
+    // Committed freehand strokes: chosen width vs laid width, so a
+    // "thickness feels thin" report is visible in data (mean
+    // effective width = width x pressure width-scale, taper
+    // excluded; mean/min stored pressure alongside).
+    public long StrokeCount { get; private set; }
+    public long StrokePoints { get; private set; }
+    private double _strokeWidthSum;
+    private double _strokeEffWidthSum;
+    private double _strokePressureSum;
+    private double _strokePressureMinSum;
+    public double StrokeMeanWidth =>
+        StrokeCount == 0 ? 0 : _strokeWidthSum / StrokeCount;
+    public double StrokeMeanEffWidth =>
+        StrokeCount == 0 ? 0 : _strokeEffWidthSum / StrokeCount;
+    public double StrokeMeanPressure =>
+        StrokeCount == 0 ? 0 : _strokePressureSum / StrokeCount;
+    public double StrokeMeanMinPressure =>
+        StrokeCount == 0 ? 0 : _strokePressureMinSum / StrokeCount;
+
     public long AutosaveOk { get; private set; }
     public long AutosaveFailed { get; private set; }
     public long Errors { get; private set; }
@@ -185,6 +204,25 @@ public sealed class DiagnosticsStats
         }
     }
 
+    /// <summary>One committed freehand stroke's width/pressure
+    /// summary (computed once on lift, never per sample).</summary>
+    public void StrokeDone(double width, double meanEffWidth,
+                           double meanPressure, double minPressure,
+                           int points)
+    {
+        if (!double.IsFinite(width) || width <= 0 || points <= 0)
+            return;
+        lock (_gate)
+        {
+            StrokeCount++;
+            StrokePoints += points;
+            _strokeWidthSum += width;
+            _strokeEffWidthSum += Math.Max(0, meanEffWidth);
+            _strokePressureSum += Math.Clamp(meanPressure, 0, 1);
+            _strokePressureMinSum += Math.Clamp(minPressure, 0, 1);
+        }
+    }
+
     public void AutosaveDone(bool ok, double ms)
     {
         lock (_gate)
@@ -216,6 +254,10 @@ public sealed class DiagnosticsStats
                 $"p95~{ToolPress.ApproxPercentile(95):0.0}ms max={ToolPress.MaxMs:0.0}ms | " +
                 $"eraser samples={EraserSamples} process={EraserProcessCalls} " +
                 $"queueMax={EraserQueueMax} max={EraserProcess.MaxMs:0.0}ms | " +
+                $"strokes n={StrokeCount} width={StrokeMeanWidth:0.00} " +
+                $"effWidth={StrokeMeanEffWidth:0.00} " +
+                $"pressure mean={StrokeMeanPressure:0.00} " +
+                $"minMean={StrokeMeanMinPressure:0.00} | " +
                 $"autosave ok={AutosaveOk} failed={AutosaveFailed} | " +
                 $"errors={Errors} dropped={DroppedEvents}";
         }
@@ -247,6 +289,12 @@ public sealed class DiagnosticsStats
             sb.AppendLine("[Eraser]");
             sb.AppendLine($"samples={EraserSamples} process calls={EraserProcessCalls} queue max={EraserQueueMax}");
             sb.AppendLine(EraserProcess.Describe("erase process slice"));
+            sb.AppendLine();
+            sb.AppendLine("[Ink strokes]");
+            sb.AppendLine($"strokes={StrokeCount} points={StrokePoints}");
+            sb.AppendLine($"chosen width mean={StrokeMeanWidth:0.00} laid width mean={StrokeMeanEffWidth:0.00} (pressure width-scale applied, end taper excluded)");
+            sb.AppendLine($"stored pressure mean={StrokeMeanPressure:0.00} per-stroke min mean={StrokeMeanMinPressure:0.00}");
+            sb.AppendLine("laid << chosen with low pressure: velocity/duplicate thinning or light contact, not the slider.");
             sb.AppendLine();
             sb.AppendLine("[Autosave]");
             sb.AppendLine($"ok={AutosaveOk} failed={AutosaveFailed}");

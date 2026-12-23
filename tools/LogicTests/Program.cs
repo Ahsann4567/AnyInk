@@ -3201,8 +3201,17 @@ Check(PerfPolicy.ToolSelectIsNoOp(true, false)
           && k1 != OpenSpeedLogic.PptxCacheName(@"C:\Decks\A.pptx", 101, 5, false)
           && k1 != OpenSpeedLogic.PptxCacheName(@"C:\Decks\A.pptx", 100, 6, false)
           && k1 != OpenSpeedLogic.PptxCacheName(@"C:\Decks\A.pptx", 100, 5, true)
-          && k1.EndsWith(".pdf"),
+          && k1.EndsWith(".pdf") && k1.StartsWith("pptx4-"),
           "fast open: PPTX cache key stable, edit/profile reconverts");
+    // pptx4: decks cached blank/white by older converters are
+    // orphaned by the version bump, and a blank/failed conversion
+    // is never cached in the first place.
+    Check(OpenSpeedLogic.PptxCacheable(3, failedSlides: 0, blankSlides: 1)
+          && !OpenSpeedLogic.PptxCacheable(3, failedSlides: 1, blankSlides: 0)
+          && !OpenSpeedLogic.PptxCacheable(3, failedSlides: 0, blankSlides: 3)
+          && !OpenSpeedLogic.PptxCacheable(1, failedSlides: 0, blankSlides: 1)
+          && !OpenSpeedLogic.PptxCacheable(0, failedSlides: 0, blankSlides: 0),
+          "pptx white: blank/failed conversion never cached");
 }
 
 // ----- PPTX alignment: autofit/baseline policy -----
@@ -3242,10 +3251,16 @@ Check(PerfPolicy.ToolSelectIsNoOp(true, false)
         "http://schemas.openxmlformats.org/drawingml/2006/main";
     string Para(string text) =>
         $"<a:p><a:r><a:t>{text}</a:t></a:r></a:p>";
-    string Shape(int id, bool hidden = false, int paras = 1) =>
+    string Shape(int id, bool hidden = false, int paras = 1,
+                 long extCx = 0, long extCy = 0) =>
         $"<p:sp><p:nvSpPr><p:cNvPr id=\"{id}\" name=\"S{id}\"" +
         (hidden ? " hidden=\"1\"" : "") +
-        "/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:txBody><a:bodyPr/>" +
+        "/><p:cNvSpPr/><p:nvPr/></p:nvSpPr>" +
+        (extCx > 0
+            ? $"<p:spPr><a:xfrm><a:off x=\"0\" y=\"0\"/>" +
+              $"<a:ext cx=\"{extCx}\" cy=\"{extCy}\"/></a:xfrm></p:spPr>"
+            : "") +
+        "<p:txBody><a:bodyPr/>" +
         "<a:lstStyle/>" +
         string.Concat(Enumerable.Range(0, paras)
             .Select(i => Para($"t{id}-{i}"))) +
@@ -3295,51 +3310,51 @@ Check(PerfPolicy.ToolSelectIsNoOp(true, false)
 
     // Entrance ends visible; exit after it ends hidden; count both.
     var r = Resolve(Shape(2), Timing(Eff("entr", 2)));
-    Check(r.EffectCount == 1 && r.Shapes[2].Visible,
+    Check(r.EffectCount == 1 && r.State(2)!.Visible,
           "pptx anim: entrance final visible, counted");
     r = Resolve(Shape(2), Timing(Eff("entr", 2) + Eff("exit", 2)));
-    Check(r.EffectCount == 2 && !r.Shapes[2].Visible,
+    Check(r.EffectCount == 2 && !r.State(2)!.Visible,
           "pptx anim: exit after entrance final hidden");
     r = Resolve(Shape(2), Timing(Eff("exit", 2) + Eff("entr", 2)));
-    Check(r.Shapes[2].Visible,
+    Check(r.State(2)!.Visible,
           "pptx anim: re-entrance after exit final visible");
     // Emphasis/path classes alone never change visibility.
     r = Resolve(Shape(2), Timing(
         Eff("emph", 2, inner: SetVis(2, "hidden"))));
-    Check(r.Shapes[2].Visible,
+    Check(r.State(2)!.Visible,
           "pptx anim: emph visibility set cannot hide shape");
     // Held visibility set inside entr/exit beats the class.
     r = Resolve(Shape(2), Timing(
         Eff("exit", 2, inner: SetVis(2, "visible"))));
-    Check(r.Shapes[2].Visible,
+    Check(r.State(2)!.Visible,
           "pptx anim: held set visible overrides exit class");
     r = Resolve(Shape(2), Timing(
         Eff("entr", 2, inner: SetVis(2, "hidden"))));
-    Check(!r.Shapes[2].Visible,
+    Check(!r.State(2)!.Visible,
           "pptx anim: held set hidden overrides entr class");
     r = Resolve(Shape(2), Timing(
         Eff("exit", 2, inner: SetVis(2, "visible", held: false))));
-    Check(!r.Shapes[2].Visible,
+    Check(!r.State(2)!.Visible,
           "pptx anim: unheld set does not override exit class");
     // Authored-hidden: stays hidden untouched, entrance reveals it,
     // and its paragraphs start hidden until entered.
     r = Resolve(Shape(2, hidden: true, paras: 2), "");
-    Check(r.EffectCount == 0 && !r.Shapes[2].Visible
-          && r.Shapes[2].HiddenParagraphs.Count == 2,
+    Check(r.EffectCount == 0 && !r.State(2)!.Visible
+          && r.State(2)!.HiddenParagraphs.Count == 2,
           "pptx anim: authored-hidden stays hidden, no timing");
     r = Resolve(Shape(2, hidden: true, paras: 2),
                 Timing(Eff("entr", 2)));
-    Check(r.Shapes[2].Visible
-          && r.Shapes[2].HiddenParagraphs.Count == 0,
+    Check(r.State(2)!.Visible
+          && r.State(2)!.HiddenParagraphs.Count == 0,
           "pptx anim: entrance reveals authored-hidden shape+text");
     r = Resolve(Shape(2, hidden: true, paras: 2),
                 Timing(Eff("entr", 2, para: "0-0")));
-    Check(r.Shapes[2].Visible
-          && r.Shapes[2].HiddenParagraphs.SetEquals(new[] { 1 }),
+    Check(r.State(2)!.Visible
+          && r.State(2)!.HiddenParagraphs.SetEquals(new[] { 1 }),
           "pptx anim: paragraph entrance reveals only that paragraph");
     // Trigger-sequence effects count but do not apply.
     r = Resolve(Shape(2), Timing("", Eff("exit", 2)));
-    Check(r.EffectCount == 1 && r.Shapes[2].Visible
+    Check(r.EffectCount == 1 && r.State(2)!.Visible
           && !r.Effects[0].InMainSequence,
           "pptx anim: trigger exit counted, not applied");
     // Paragraph build: three nodes, one pane item; paragraph exit
@@ -3347,28 +3362,28 @@ Check(PerfPolicy.ToolSelectIsNoOp(true, false)
     r = Resolve(Shape(2, paras: 3), Timing(
         Eff("entr", 2, para: "0-0") + Eff("entr", 2, para: "1-1") +
         Eff("entr", 2, para: "2-2")));
-    Check(r.EffectCount == 1 && r.Shapes[2].Visible
-          && r.Shapes[2].HiddenParagraphs.Count == 0,
+    Check(r.EffectCount == 1 && r.State(2)!.Visible
+          && r.State(2)!.HiddenParagraphs.Count == 0,
           "pptx anim: paragraph build counted once");
     r = Resolve(Shape(2, paras: 2), Timing(Eff("exit", 2, para: "0-0")));
-    Check(r.Shapes[2].Visible
-          && r.Shapes[2].HiddenParagraphs.SetEquals(new[] { 0 }),
+    Check(r.State(2)!.Visible
+          && r.State(2)!.HiddenParagraphs.SetEquals(new[] { 0 }),
           "pptx anim: paragraph exit hides paragraph, not shape");
     r = Resolve(Shape(2, paras: 2), Timing(
         Eff("exit", 2, para: "0-0") + Eff("exit", 2, para: "1-1")));
-    Check(r.Shapes[2].Visible
-          && r.Shapes[2].HiddenParagraphs.Count == 2,
+    Check(r.State(2)!.Visible
+          && r.State(2)!.HiddenParagraphs.Count == 2,
           "pptx anim: all paragraphs exited, frame still final");
     // Character-range exit must not hide the whole shape.
     r = Resolve(Shape(2), Timing(Eff("exit", 2, para: "char")));
-    Check(r.Shapes[2].Visible
-          && r.Shapes[2].HiddenParagraphs.Count == 0,
+    Check(r.State(2)!.Visible
+          && r.State(2)!.HiddenParagraphs.Count == 0,
           "pptx anim: char-range exit leaves shape visible");
     // Nested preset is part of its outer effect: counted once, and
     // only the outer class drives the final state.
     r = Resolve(Shape(2, hidden: true), Timing(
         Eff("emph", 2, inner: Eff("entr", 2))));
-    Check(r.EffectCount == 1 && !r.Shapes[2].Visible,
+    Check(r.EffectCount == 1 && !r.State(2)!.Visible,
           "pptx anim: nested preset counted/applied once (outer)");
     // Preset id/subtype/nodeType/target are parsed for the record.
     r = Resolve(Shape(7), Timing(
@@ -3380,24 +3395,24 @@ Check(PerfPolicy.ToolSelectIsNoOp(true, false)
           "pptx anim: presetID/subtype/nodeType/target parsed");
     // Standalone held set in mainSeq applies; unheld reverts.
     r = Resolve(Shape(2), Timing(SetVis(2, "hidden")));
-    Check(r.EffectCount == 0 && !r.Shapes[2].Visible,
+    Check(r.EffectCount == 0 && !r.State(2)!.Visible,
           "pptx anim: standalone held visibility set applies");
     r = Resolve(Shape(2), Timing(SetVis(2, "hidden", held: false)));
-    Check(r.Shapes[2].Visible,
+    Check(r.State(2)!.Visible,
           "pptx anim: unheld visibility set reverts, ignored");
     // Motion path end displacement, accumulation, curve, relative,
     // rAng rotation, and by-fallback.
     r = Resolve(Shape(2), Timing(Eff("path", 2,
         inner: Motion(2, "M 0 0 L 0.25 -0.1 E"))));
-    Check(Math.Abs(r.Shapes[2].OffsetXPt - 240) < 1e-9
-          && Math.Abs(r.Shapes[2].OffsetYPt + 54) < 1e-9
-          && r.Shapes[2].Visible,
+    Check(Math.Abs(r.State(2)!.OffsetXPt - 240) < 1e-9
+          && Math.Abs(r.State(2)!.OffsetYPt + 54) < 1e-9
+          && r.State(2)!.Visible,
           "pptx anim: motion path end offset in points");
     r = Resolve(Shape(2), Timing(
         Eff("path", 2, inner: Motion(2, "M 0 0 L 0.1 0 E")) +
         Eff("path", 2, inner: Motion(2, "M 0 0 L 0 0.1 E"))));
-    Check(Math.Abs(r.Shapes[2].OffsetXPt - 96) < 1e-9
-          && Math.Abs(r.Shapes[2].OffsetYPt - 54) < 1e-9,
+    Check(Math.Abs(r.State(2)!.OffsetXPt - 96) < 1e-9
+          && Math.Abs(r.State(2)!.OffsetYPt - 54) < 1e-9,
           "pptx anim: sequential motion paths accumulate");
     Check(PptxAnimationLogic.TryMotionPathOffset(
               "M 0 0 C 0.1 0.1 0.2 0.1 0.3 0.2 E", out double cdx,
@@ -3411,19 +3426,19 @@ Check(PerfPolicy.ToolSelectIsNoOp(true, false)
           "pptx anim: curve/relative path ends, junk rejected");
     r = Resolve(Shape(2), Timing(Eff("path", 2,
         inner: Motion(2, "M 0 0 L 0.1 0 E", rAng: 5400000))));
-    Check(Math.Abs(r.Shapes[2].OffsetXPt) < 1e-6
-          && Math.Abs(r.Shapes[2].OffsetYPt - 96) < 1e-6,
+    Check(Math.Abs(r.State(2)!.OffsetXPt) < 1e-6
+          && Math.Abs(r.State(2)!.OffsetYPt - 96) < 1e-6,
           "pptx anim: motion rAng rotates displacement");
     r = Resolve(Shape(2), Timing(Eff("path", 2, inner:
         "<p:animMotion origin=\"layout\"><p:cBhvr><p:cTn/>" +
         Tgt(2) + "</p:cBhvr><p:by x=\"25000\" y=\"0\"/></p:animMotion>")));
-    Check(Math.Abs(r.Shapes[2].OffsetXPt - 240) < 1e-9,
+    Check(Math.Abs(r.State(2)!.OffsetXPt - 240) < 1e-9,
           "pptx anim: pathless motion by= fallback");
     r = Resolve(Shape(2), Timing(
         Eff("emph", 2, inner: Motion(2, "M 0 0 L 0.25 0 E")) +
         Eff("path", 2, fill: "remove",
             inner: Motion(2, "M 0 0 L 0.25 0 E"))));
-    Check(r.Shapes[2].OffsetXPt == 0 && r.Shapes[2].OffsetYPt == 0,
+    Check(r.State(2)!.OffsetXPt == 0 && r.State(2)!.OffsetYPt == 0,
           "pptx anim: unheld emph motion / fill=remove path revert");
     // Hidden group seeds hidden; its child keeps its own state
     // (renderer skips the group subtree as a whole).
@@ -3432,21 +3447,114 @@ Check(PerfPolicy.ToolSelectIsNoOp(true, false)
         "hidden=\"1\"/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr>" +
         "<p:grpSpPr/>" + Shape(11) + "</p:grpSp>";
     r = Resolve(group, "");
-    Check(!r.Shapes[10].Visible && r.Shapes[11].Visible,
+    Check(!r.State(10)!.Visible && r.State(11)!.Visible,
           "pptx anim: authored-hidden group seeded hidden");
+
+    // Trigger entrances reveal authored-hidden shapes
+    // (click-to-reveal); trigger exits still never apply, and a
+    // held set hidden inside a trigger entrance negates it.
+    r = Resolve(Shape(2, hidden: true, paras: 2),
+                Timing("", Eff("entr", 2)));
+    Check(r.EffectCount == 1 && r.State(2)!.Visible
+          && r.State(2)!.HiddenParagraphs.Count == 0,
+          "pptx white: trigger entrance reveals authored-hidden");
+    r = Resolve(Shape(2, hidden: true, paras: 2),
+                Timing("", Eff("entr", 2, para: "1-1")));
+    Check(r.State(2)!.Visible
+          && r.State(2)!.HiddenParagraphs.SetEquals(new[] { 0 }),
+          "pptx white: trigger paragraph entrance reveals paragraph");
+    r = Resolve(Shape(2, hidden: true),
+                Timing("", Eff("entr", 2, inner: SetVis(2, "hidden"))));
+    Check(!r.State(2)!.Visible,
+          "pptx white: held set hidden negates trigger entrance");
+    r = Resolve(Shape(2, hidden: true), Timing("", Eff("exit", 2)));
+    Check(!r.State(2)!.Visible,
+          "pptx white: trigger exit never reveals or applies");
+
+    // >=90% background guard: exit / authored-hidden / held set /
+    // motion must never remove the full-slide background; just
+    // under the threshold the same exit still hides.
+    // Slide is 960x540 pt = 12192000x6858000 EMU.
+    r = Resolve(Shape(2, extCx: 12192000, extCy: 6858000),
+                Timing(Eff("exit", 2)));
+    Check(r.State(2)!.Visible && r.State(2)!.ProtectedBackground
+          && r.ProtectedBackgrounds == 1,
+          "pptx white: exit never removes full-slide background");
+    r = Resolve(Shape(2, extCx: 10972800, extCy: 6858000),
+                Timing(Eff("exit", 2)));
+    Check(r.State(2)!.Visible
+          && Math.Abs(r.State(2)!.Coverage - 0.90) < 1e-9,
+          "pptx white: exactly 90% coverage is protected");
+    r = Resolve(Shape(2, extCx: 10850880, extCy: 6858000),
+                Timing(Eff("exit", 2)));
+    Check(!r.State(2)!.Visible && !r.State(2)!.ProtectedBackground,
+          "pptx white: 89% shape exit still hides");
+    r = Resolve(Shape(2, hidden: true, paras: 2,
+                      extCx: 12192000, extCy: 6858000), "");
+    Check(r.State(2)!.Visible
+          && r.State(2)!.HiddenParagraphs.Count == 0,
+          "pptx white: authored-hidden background still drawn");
+    r = Resolve(Shape(2, extCx: 12192000, extCy: 6858000),
+                Timing(SetVis(2, "hidden")));
+    Check(r.State(2)!.Visible,
+          "pptx white: held set hidden cannot remove background");
+    r = Resolve(Shape(2, extCx: 12192000, extCy: 6858000),
+                Timing(Eff("path", 2,
+                           inner: Motion(2, "M 0 0 L 0.5 0 E"))));
+    Check(r.State(2)!.Visible && r.State(2)!.OffsetXPt == 0,
+          "pptx white: motion path cannot slide background away");
+    // Paragraph exit on a background shape hides only the text;
+    // the background fill itself stays.
+    r = Resolve(Shape(2, paras: 2, extCx: 12192000, extCy: 6858000),
+                Timing(Eff("exit", 2, para: "0-0")));
+    Check(r.State(2)!.Visible
+          && r.State(2)!.HiddenParagraphs.SetEquals(new[] { 0 }),
+          "pptx white: paragraph exit on background hides text only");
+
+    // Duplicate ids: each occurrence keeps its own authored
+    // state; animation targets resolve to the first occurrence.
+    r = Resolve(Shape(2, hidden: true) + Shape(2), "");
+    Check(!r.State(2, 0)!.Visible && r.State(2, 1)!.Visible
+          && r.DuplicateShapeIds == 1,
+          "pptx white: hidden duplicate does not poison visible twin");
+    r = Resolve(Shape(2) + Shape(2), Timing(Eff("exit", 2)));
+    Check(!r.State(2, 0)!.Visible && r.State(2, 1)!.Visible,
+          "pptx white: exit targets first duplicate only");
+    r = Resolve(Shape(2, hidden: true) + Shape(2, hidden: true),
+                Timing(Eff("entr", 2)));
+    Check(r.State(2, 0)!.Visible && !r.State(2, 1)!.Visible,
+          "pptx white: entrance reveals first duplicate only");
+
+    // Authored-only fallback (Resolve failure / blank retry):
+    // timing counted, never applied; background guard holds.
+    var authored = PptxAnimationLogic.ResolveAuthoredOnly(
+        XElement.Parse(
+            $"<p:sld xmlns:p=\"{pns}\" xmlns:a=\"{ans}\"><p:cSld>" +
+            "<p:spTree>" + Shape(2) + Shape(3, hidden: true) +
+            Shape(4, hidden: true, extCx: 12192000, extCy: 6858000) +
+            "</p:spTree></p:cSld>" +
+            Timing(Eff("exit", 2) + Eff("entr", 3)) + "</p:sld>"),
+        960, 540);
+    Check(authored.EffectCount == 2 && authored.State(2)!.Visible
+          && !authored.State(3)!.Visible && authored.State(4)!.Visible,
+          "pptx white: authored fallback ignores timing, keeps guard");
 
     // Synthetic deck end-to-end: exited shape is not drawn, so the
     // PDF is smaller than the same deck without timing, and the
     // notice count survives conversion.
-    string FullShape(int id, string text, int y) =>
-        $"<p:sp><p:nvSpPr><p:cNvPr id=\"{id}\" name=\"S{id}\"/>" +
+    string FullShape(int id, string text, int y, bool hidden = false,
+                     long extCx = 4572000, long extCy = 914400,
+                     int offX = 914400) =>
+        $"<p:sp><p:nvSpPr><p:cNvPr id=\"{id}\" name=\"S{id}\"" +
+        (hidden ? " hidden=\"1\"" : "") + "/>" +
         "<p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm>" +
-        $"<a:off x=\"914400\" y=\"{y}\"/><a:ext cx=\"4572000\" " +
-        "cy=\"914400\"/></a:xfrm><a:prstGeom prst=\"rect\"/>" +
+        $"<a:off x=\"{offX}\" y=\"{y}\"/><a:ext cx=\"{extCx}\" " +
+        $"cy=\"{extCy}\"/></a:xfrm><a:prstGeom prst=\"rect\"/>" +
         "<a:solidFill><a:srgbClr val=\"FF0000\"/></a:solidFill>" +
         "</p:spPr><p:txBody><a:bodyPr/><a:lstStyle/>" +
         Para(text) + "</p:txBody></p:sp>";
-    byte[] Deck(string timing)
+    byte[] Deck(string timing, string? shapes = null,
+                string? slideXml = null)
     {
         using var ms = new MemoryStream();
         using (var zip = new ZipArchive(ms, ZipArchiveMode.Create, true))
@@ -3470,13 +3578,14 @@ Check(PerfPolicy.ToolSelectIsNoOp(true, false)
                 "<Relationship Id=\"rId1\" Type=\"http://schemas." +
                 "openxmlformats.org/officeDocument/2006/relationships" +
                 "/slide\" Target=\"slides/slide1.xml\"/></Relationships>");
-            Entry("ppt/slides/slide1.xml",
-                $"<p:sld xmlns:p=\"{pns}\" xmlns:a=\"{ans}\"><p:cSld>" +
-                "<p:spTree>" + FullShape(2, "Keep this text", 914400) +
-                FullShape(3, "Exited shape with plenty of text to " +
-                             "make the drawn version clearly bigger",
-                          2743200) +
-                "</p:spTree></p:cSld>" + timing + "</p:sld>");
+            Entry("ppt/slides/slide1.xml", slideXml ??
+                ($"<p:sld xmlns:p=\"{pns}\" xmlns:a=\"{ans}\"><p:cSld>" +
+                "<p:spTree>" + (shapes ??
+                    FullShape(2, "Keep this text", 914400) +
+                    FullShape(3, "Exited shape with plenty of text to " +
+                                 "make the drawn version clearly bigger",
+                              2743200)) +
+                "</p:spTree></p:cSld>" + timing + "</p:sld>"));
         }
         return ms.ToArray();
     }
@@ -3492,6 +3601,116 @@ Check(PerfPolicy.ToolSelectIsNoOp(true, false)
                  withExit.PdfBytes, 0, 4) == "%PDF"
           && withExit.PdfBytes.Length < noTiming.PdfBytes.Length,
           "pptx anim: synthetic deck exit not drawn, count kept");
+    // Diagnostics shape counts ride along per slide, and a
+    // healthy conversion is cacheable.
+    Check(withExit.Slides.Count == 1
+          && withExit.Slides[0].ShapesTotal == 2
+          && withExit.Slides[0].ShapesDrawn == 1
+          && withExit.Slides[0].ShapesHidden == 1
+          && withExit.Slides[0].ShapesFailed == 0
+          && withExit.Slides[0].Animations == 1
+          && withExit.Cacheable && withExit.FailedSlides == 0
+          && withExit.BlankSlides == 0
+          && withExit.Slides[0].Summary().Contains("shapes 1/2 drawn"),
+          "pptx white: per-slide diagnostics shape counts");
+    // Every shape exited: blank after final state, so the slide
+    // retries with animation disabled and the content shows
+    // instead of a white page.
+    var allExit = PptxService.ConvertToPdf(
+        new MemoryStream(Deck(Timing(Eff("exit", 2) + Eff("exit", 3)))),
+        weakPc: false, "synthetic");
+    Check(allExit.Slides[0].Retried
+          && allExit.Slides[0].AnimationDisabled
+          && allExit.Slides[0].ShapesDrawn == 2
+          && allExit.AnimationCount == 2 && allExit.Cacheable
+          && allExit.PdfBytes.Length >= noTiming.PdfBytes.Length,
+          "pptx white: all-exited slide retries animation disabled");
+    // Full-slide background exited + content kept: background
+    // guard draws both, no retry needed.
+    var bgDeck = PptxService.ConvertToPdf(
+        new MemoryStream(Deck(Timing(Eff("exit", 2)),
+            shapes: FullShape(2, "Background", 0,
+                              extCx: 12192000, extCy: 6858000,
+                              offX: 0) +
+                    FullShape(3, "Content on top", 914400))),
+        weakPc: false, "synthetic");
+    Check(bgDeck.Slides[0].ShapesDrawn == 2
+          && bgDeck.Slides[0].ShapesHidden == 0
+          && bgDeck.Slides[0].ProtectedBackgrounds == 1
+          && !bgDeck.Slides[0].Retried,
+          "pptx white: exited background deck draws background+content");
+    // Authored-hidden full-slide background, no timing at all.
+    var hiddenBg = PptxService.ConvertToPdf(
+        new MemoryStream(Deck("",
+            shapes: FullShape(2, "Background", 0, hidden: true,
+                              extCx: 12192000, extCy: 6858000,
+                              offX: 0) +
+                    FullShape(3, "Content on top", 914400))),
+        weakPc: false, "synthetic");
+    Check(hiddenBg.Slides[0].ShapesDrawn == 2
+          && hiddenBg.Slides[0].ShapesHidden == 0,
+          "pptx white: authored-hidden background deck not white");
+    // Trigger entrance reveals the authored-hidden answer shape.
+    var triggerDeck = PptxService.ConvertToPdf(
+        new MemoryStream(Deck(Timing("", Eff("entr", 3)),
+            shapes: FullShape(2, "Question", 914400) +
+                    FullShape(3, "Hidden answer", 2743200,
+                              hidden: true))),
+        weakPc: false, "synthetic");
+    Check(triggerDeck.Slides[0].ShapesDrawn == 2
+          && triggerDeck.Slides[0].ShapesHidden == 0
+          && triggerDeck.AnimationCount == 1,
+          "pptx white: trigger-reveal deck draws hidden answer");
+    // Duplicate ids end-to-end: hidden twin + visible twin.
+    var dupDeck = PptxService.ConvertToPdf(
+        new MemoryStream(Deck("",
+            shapes: FullShape(2, "Hidden twin", 914400, hidden: true) +
+                    FullShape(2, "Visible twin", 2743200))),
+        weakPc: false, "synthetic");
+    Check(dupDeck.Slides[0].ShapesTotal == 2
+          && dupDeck.Slides[0].ShapesDrawn == 1
+          && dupDeck.Slides[0].ShapesHidden == 1
+          && dupDeck.Slides[0].DuplicateShapeIds == 1
+          && dupDeck.Cacheable,
+          "pptx white: duplicate-id deck draws visible twin");
+    // Visible group, every child exited: still blank, so the
+    // animation-disabled retry must fire (group itself does not
+    // count as drawn content).
+    string groupDeckShapes =
+        "<p:grpSp><p:nvGrpSpPr><p:cNvPr id=\"10\" name=\"G\"/>" +
+        "<p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm>" +
+        "<a:off x=\"0\" y=\"0\"/><a:ext cx=\"12192000\" " +
+        "cy=\"6858000\"/><a:chOff x=\"0\" y=\"0\"/>" +
+        "<a:chExt cx=\"12192000\" cy=\"6858000\"/></a:xfrm>" +
+        "</p:grpSpPr>" + FullShape(11, "Grouped content", 914400) +
+        "</p:grpSp>";
+    var groupDeck = PptxService.ConvertToPdf(
+        new MemoryStream(Deck(Timing(Eff("exit", 11)),
+                              shapes: groupDeckShapes)),
+        weakPc: false, "synthetic");
+    Check(groupDeck.Slides[0].Retried
+          && groupDeck.Slides[0].ShapesDrawn == 1
+          && groupDeck.Slides[0].ShapesTotal == 1,
+          "pptx white: group with all children exited retries");
+    // Corrupt slide part: blank page, failed + blank counted,
+    // conversion uncacheable so the next open reconverts.
+    var corrupt = PptxService.ConvertToPdf(
+        new MemoryStream(Deck("", slideXml: "<p:sld><unclosed")),
+        weakPc: false, "synthetic");
+    Check(corrupt.SlideCount == 1 && corrupt.FailedSlides == 1
+          && corrupt.BlankSlides == 1 && !corrupt.Cacheable
+          && corrupt.Slides[0].Failed
+          && corrupt.Slides[0].Error != null,
+          "pptx white: corrupt slide failed, blank, uncacheable");
+    // Genuinely empty slide: blank, uncacheable, but not failed.
+    var empty = PptxService.ConvertToPdf(
+        new MemoryStream(Deck("", shapes: "")),
+        weakPc: false, "synthetic");
+    Check(empty.BlankSlides == 1 && empty.FailedSlides == 0
+          && !empty.Cacheable
+          && empty.Slides[0].ShapesTotal == 0,
+          "pptx white: empty deck blank and uncacheable, not failed");
+
 }
 
 
@@ -3927,6 +4146,277 @@ Check(PerfPolicy.ToolSelectIsNoOp(true, false)
     h.Record(double.NaN); h.Record(-1);
     Check(h.Count == 0, "diagnostics: junk histogram values rejected");
 }
+
+// ----- Thickness / pinch / slider-input round -----
+{
+    // Standard pens: NO velocity thinning at any speed (chosen
+    // thickness is laid thickness); brush keeps its thinning.
+    Eq(InkDynamics.EffectivePressure(0.5, 0.0, InkProfile.Standard),
+       0.5, "standard pen slow full pressure");
+    Eq(InkDynamics.EffectivePressure(0.5, 4.0, InkProfile.Standard),
+       0.5, "standard pen fast still full pressure");
+    Eq(InkDynamics.EffectivePressure(0.8, 3.0, InkProfile.Standard),
+       0.8, "standard pen real pressure untouched by speed");
+    Check(InkDynamics.EffectivePressure(0.5, 4.0, InkProfile.Brush)
+          < 0.5 * 0.65,
+          "brush still thins strongly when fast");
+    // EMA speed: one short-interval spike cannot jump the speed;
+    // sustained speed converges.
+    double ema = InkDynamics.SmoothSpeed(0.5, 8.0, 2.0);
+    Check(ema > 0.5 && ema < 1.2,
+          "speed EMA absorbs one duplicate-interval spike");
+    for (int i = 0; i < 40; i++)
+        ema = InkDynamics.SmoothSpeed(ema, 2.0, 8.0);
+    Check(Math.Abs(ema - 2.0) < 0.05,
+          "speed EMA converges to sustained speed");
+    Eq(InkDynamics.SmoothSpeed(1.0, 1.0, 16.0), 1.0,
+       "speed EMA steady state exact");
+    // Duplicate sample predicate: same target again (another
+    // flavour) or on top of the stored point = duplicate; a real
+    // step = not.
+    Check(InkDynamics.IsDuplicateSample(10, 10, 12, 10, 12.1, 10),
+          "duplicate flavour sample at last target dropped");
+    Check(InkDynamics.IsDuplicateSample(10, 10, 12, 10, 10.1, 10.1),
+          "sample on stored point dropped");
+    Check(!InkDynamics.IsDuplicateSample(10, 10, 12, 10, 14, 10),
+          "real step is not a duplicate");
+    Check(!InkDynamics.IsDuplicateSample(10, 10, 12, 10, 12, 12),
+          "turn away from last target is not a duplicate");
+    // Pinch stronger qualification: small drift / pan-dominant
+    // separation change never zooms; genuine pinch still does.
+    Check(!PinchZoomLogic.Qualifies(200, 214, 0),
+          "pinch 14 DIP drift no longer qualifies");
+    Check(!PinchZoomLogic.Qualifies(200, 224, 40),
+          "pinch pan-dominant travel rejected");
+    Check(!PinchZoomLogic.Qualifies(400, 424, 0),
+          "pinch wide fingers need relative change too");
+    Check(PinchZoomLogic.Qualifies(200, 232, 10),
+          "genuine pinch still qualifies");
+    Check(PinchZoomLogic.QualifyStreakMoves >= 2,
+          "pinch needs consecutive qualifying moves");
+    // Unknown move never creates a pinch member; known move and
+    // ink-path unknown creation still work.
+    var pt = new InkPointerTracker();
+    pt.Down("touch", 1, 100, 100, 0);
+    Check(pt.Move("touch", 2, 300, 100, 16,
+                  createUnknown: false) == InkPointerEvent.None
+          && pt.Count == 1,
+          "pinch unknown move creates no second finger");
+    Check(pt.Move("touch", 2, 104, 100, 32,
+                  createUnknown: false) == InkPointerEvent.None
+          && pt.Count == 1,
+          "pinch unknown near move aliases nothing");
+    pt.Down("touch", 2, 300, 100, 48);
+    Check(pt.Count == 2
+          && pt.Move("touch", 2, 320, 100, 64,
+                     createUnknown: false)
+             == InkPointerEvent.Moved,
+          "pinch pair forms on real downs, moves tracked");
+    // Stale prune by live-contact set: phantom member dropped.
+    Check(pt.RetainKeys(new HashSet<string> { "touch:2" }) == 1
+          && pt.Contains("touch:2") && !pt.Contains("touch:1"),
+          "pinch stale member pruned by live contacts");
+    // Stroke width/pressure diagnostics aggregation.
+    var ds = new DiagnosticsStats();
+    ds.StrokeDone(2.0, 1.95, 0.5, 0.42, 120);
+    ds.StrokeDone(3.0, 2.1, 0.35, 0.2, 80);
+    ds.StrokeDone(0, 0, 0, 0, 0); // junk rejected
+    Check(ds.StrokeCount == 2 && ds.StrokePoints == 200
+          && Math.Abs(ds.StrokeMeanWidth - 2.5) < 1e-9
+          && Math.Abs(ds.StrokeMeanPressure - 0.425) < 1e-9
+          && ds.SummaryText("h").Contains("[Ink strokes]")
+          && ds.SummaryLine().Contains("effWidth="),
+          "diagnostics: stroke width/pressure summary");
+}
+
+
+// ----- Point 3: Shapes table + front thickness -----
+Check(InkPalette.ShapeThicknessPresets.SequenceEqual(
+        new[] { 2.0, 4.5, 8.0 }),
+      "shape front presets 2/4.5/8");
+Check(InkPalette.ShapeThicknessPresets[1] ==
+        InkPalette.ShapeThicknessDefault,
+      "shape default is middle preset 4.5");
+Check(InkPalette.NearestPresetIndex(
+        InkPalette.ShapeThicknessPresets, 8.0) == 2 &&
+      InkPalette.NearestPresetIndex(
+        InkPalette.ShapeThicknessPresets, 2.0) == 0,
+      "shape preset circles light small/large");
+{
+    var table = new Stroke { Kind = ShapeKind.Table,
+        TableRows = 2, TableCols = 3,
+        Points = { new InkPoint(0,0), new InkPoint(300,0),
+                   new InkPoint(300,100), new InkPoint(0,100) } };
+    // Shapes: cell interior and grid line both take whole table.
+    Check(ShapeGeometry.TableContains(table, 150, 25),
+          "shapes: table cell interior contained");
+    Check(ShapeGeometry.TableContains(table, 150, 50),
+          "shapes: table grid line contained");
+    Check(!ShapeGeometry.TableContains(table, 350, 50),
+          "shapes: outside table not contained");
+    Check(ShapeGeometry.HitTest(table, 150, 25, 2,
+            includeTableInterior: true),
+          "shapes: interior hit selects whole table");
+    // Pointer/Select default unchanged: interior no hit, line hit.
+    Check(!ShapeGeometry.HitTest(table, 150, 25, 2),
+          "pointer: table interior still no hit");
+    Check(ShapeGeometry.HitTest(table, 150, 50, 2),
+          "pointer: table grid line still hits");
+    Check(ShapeGeometry.TableLineHit(table, 150, 50, 2) != null,
+          "pointer/pen: table line modify target unchanged");
+    // Rotated table interior follows the parallelogram.
+    var rot = new Stroke { Kind = ShapeKind.Table,
+        TableRows = 2, TableCols = 2,
+        Points = { new InkPoint(100,0), new InkPoint(200,100),
+                   new InkPoint(100,200), new InkPoint(0,100) } };
+    Check(ShapeGeometry.TableContains(rot, 100, 100) &&
+          !ShapeGeometry.TableContains(rot, 10, 10),
+          "shapes: rotated table interior exact");
+}
+
+// ----- Point 7: rectangle selection like lasso -----
+{
+    Stroke Ink(params (double X, double Y)[] pts) => new()
+    {
+        Kind = ShapeKind.Freehand,
+        Points = pts.Select(pt => new InkPoint(pt.X, pt.Y)).ToList(),
+    };
+    var inkIn = Ink((20, 20), (60, 60));
+    var inkCross = Ink((0, 50), (200, 50));
+    var inkOut = Ink((300, 300), (340, 340));
+    // Bounds overlap the box, ink itself never enters it.
+    var diagonal = new Stroke { Kind = ShapeKind.Line,
+        Points = { new InkPoint(0, 100), new InkPoint(100, 0) } };
+    var rectShape = new Stroke { Kind = ShapeKind.Rectangle,
+        Points = { new InkPoint(20, 20), new InkPoint(80, 80) } };
+    var table = new Stroke { Kind = ShapeKind.Table,
+        TableRows = 2, TableCols = 3,
+        Points = { new InkPoint(0,0), new InkPoint(300,0),
+                   new InkPoint(300,100), new InkPoint(0,100) } };
+    var ellipse = new Stroke { Kind = ShapeKind.Ellipse,
+        Points = { new InkPoint(0, 0), new InkPoint(100, 100) } };
+
+    Check(LassoGeometry.RectSelects(inkIn, 10, 10, 70, 70),
+          "rect select: contained ink taken");
+    Check(LassoGeometry.RectSelects(inkCross, 80, 40, 120, 60),
+          "rect select: crossing ink taken");
+    Check(!LassoGeometry.RectSelects(inkOut, 10, 10, 70, 70),
+          "rect select: outside ink left");
+    Check(!LassoGeometry.RectSelects(diagonal, 0, 0, 40, 40),
+          "rect select: bounds-only diagonal not taken");
+    Check(LassoGeometry.RectSelects(rectShape, 10, 10, 90, 90),
+          "rect select: contained shape taken");
+    Check(LassoGeometry.RectSelects(rectShape, 70, 70, 120, 120),
+          "rect select: shape outline crossing taken");
+    Check(LassoGeometry.RectSelects(table, 110, 10, 140, 40),
+          "rect select: box inside table cell takes table");
+    Check(LassoGeometry.RectSelects(table, 90, 40, 210, 60),
+          "rect select: box over table grid takes table");
+    Check(!LassoGeometry.RectSelects(table, 310, 10, 360, 60),
+          "rect select: box outside table leaves table");
+    Check(LassoGeometry.RectSelects(ellipse, 40, 40, 60, 60),
+          "rect select: box inside ellipse takes ellipse");
+    Check(!LassoGeometry.RectSelects(ellipse, 0, 0, 10, 10),
+          "rect select: ellipse bounds corner not taken");
+    // Mixed box: ink + shape + table together, outside ink left.
+    var mixed = LassoGeometry.SelectInRect(
+        new[] { inkIn, rectShape, table, inkOut }, 10, 10, 90, 90);
+    Check(mixed.Count == 3 && mixed.Contains(inkIn) &&
+          mixed.Contains(rectShape) && mixed.Contains(table),
+          "rect select: ink+shape+table together");
+    Check(LassoGeometry.SelectInRect(
+            new[] { inkOut }, 10, 10, 70, 70).Count == 0,
+          "rect select: empty box selects nothing");
+    // Corner order does not matter (drag up-left).
+    Check(LassoGeometry.RectSelects(inkIn, 70, 70, 10, 10),
+          "rect select: reversed drag corners");
+}
+
+// ----- Point 5: fullscreen lock default/restore/manual -----
+Check(MoveLockLogic.DefaultForPage(595, 842, MoveLock.Free) ==
+        MoveLock.VerticalOnly,
+      "lock: fullscreen portrait default VerticalOnly");
+Check(MoveLockLogic.DefaultForPage(960, 540, MoveLock.Free) ==
+        MoveLock.Locked,
+      "lock: fullscreen landscape default Locked");
+Check(MoveLockLogic.DefaultForPage(500, 500, MoveLock.Free) ==
+        MoveLock.VerticalOnly,
+      "lock: square page defaults VerticalOnly");
+Check(MoveLockLogic.DefaultForPage(0, 0, MoveLock.Free) ==
+        MoveLock.Free,
+      "lock: unknown page keeps current");
+Check(MoveLockLogic.Next(MoveLock.Free) == MoveLock.VerticalOnly &&
+      MoveLockLogic.Next(MoveLock.VerticalOnly) == MoveLock.Locked &&
+      MoveLockLogic.Next(MoveLock.Locked) == MoveLock.Free,
+      "lock: K cycles Free/Vertical/Locked");
+{
+    // Enter portrait from Free, exit restores Free.
+    var (mode, prior, manual) = MoveLockLogic.EnterFullscreen(
+        MoveLock.Free, 595, 842);
+    Check(mode == MoveLock.VerticalOnly && prior == MoveLock.Free &&
+          !manual, "lock: enter portrait applies default, saves prior");
+    Check(MoveLockLogic.ExitFullscreen(mode, prior, manual) ==
+            MoveLock.Free,
+          "lock: exit restores prior when not manual");
+    // Enter landscape from a manual windowed Locked: default is
+    // Locked anyway; prior still restored on exit.
+    (mode, prior, manual) = MoveLockLogic.EnterFullscreen(
+        MoveLock.VerticalOnly, 960, 540);
+    Check(mode == MoveLock.Locked &&
+          MoveLockLogic.ExitFullscreen(mode, prior, manual) ==
+            MoveLock.VerticalOnly,
+          "lock: enter landscape Locked, exit restores prior");
+    // Manual choice in fullscreen sticks out of fullscreen.
+    Check(MoveLockLogic.ExitFullscreen(
+            MoveLock.Free, MoveLock.VerticalOnly, manual: true) ==
+            MoveLock.Free,
+          "lock: manual choice not restored away on exit");
+    // Page swap reapplies only fullscreen + not manual.
+    Check(MoveLockLogic.PageSwap(MoveLock.VerticalOnly, 960, 540,
+            fullscreen: true, manual: false) == MoveLock.Locked,
+          "lock: swap to landscape reapplies Locked");
+    Check(MoveLockLogic.PageSwap(MoveLock.Locked, 595, 842,
+            fullscreen: true, manual: false) ==
+            MoveLock.VerticalOnly,
+          "lock: swap to portrait reapplies VerticalOnly");
+    Check(MoveLockLogic.PageSwap(MoveLock.Free, 960, 540,
+            fullscreen: true, manual: true) == MoveLock.Free,
+          "lock: manual choice survives page swap");
+    Check(MoveLockLogic.PageSwap(MoveLock.Free, 960, 540,
+            fullscreen: false, manual: false) == MoveLock.Free,
+          "lock: windowed page swap never reapplies");
+}
+
+// ----- Point 5: flip toolbar canonical order + persist -----
+Check(ChromeLogic.ToolbarOrder(5, flipped: false)
+        .SequenceEqual(new[] { 0, 1, 2, 3, 4 }),
+      "flip: unflipped colour order canonical");
+Check(ChromeLogic.ToolbarOrder(5, flipped: true)
+        .SequenceEqual(new[] { 4, 3, 2, 1, 0 }),
+      "flip: colour children exact reverse");
+Check(ChromeLogic.ToolbarOrder(3, flipped: true)
+        .SequenceEqual(new[] { 2, 1, 0 }),
+      "flip: thickness children exact reverse");
+Check(ChromeLogic.ToolbarOrder(0, flipped: true).Length == 0 &&
+      ChromeLogic.ToolbarOrder(1, flipped: true)
+        .SequenceEqual(new[] { 0 }),
+      "flip: empty/single panel safe");
+{
+    // Flip twice from canonical = original order exactly.
+    var canonical = Enumerable.Range(0, 27).ToList();
+    var once = ChromeLogic.ToolbarOrder(canonical.Count, true)
+        .Select(i => canonical[i]).ToList();
+    var back = ChromeLogic.ToolbarOrder(canonical.Count, false)
+        .Select(i => canonical[i]).ToList();
+    Check(once[0] == 26 && once[^1] == 0 &&
+          back.SequenceEqual(canonical),
+          "flip: toolbar reverse then canonical restore");
+}
+Check(!new InkSettings().Normalized().ToolbarFlipped,
+      "flip: default unflipped");
+Check(new InkSettings { ToolbarFlipped = true }
+        .Normalized().ToolbarFlipped,
+      "flip: persisted setting survives normalize");
 
 Console.WriteLine(failures == 0 ? "ALL PASS" : $"{failures} FAILURES");
 return failures == 0 ? 0 : 1;

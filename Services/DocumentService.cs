@@ -99,10 +99,13 @@ public static class DocumentService
     public static OpenDocument OpenPptx(string path, string displayName)
     {
         bool weak = GraphicsInfo.Profile.IsWeak;
-        // Converted-deck cache: reopening the same PPTX used to
-        // reconvert every slide (parse + font sync + shaping +
-        // raster) before the first slide could show. Identity
-        // key (path+size+mtime+profile) reconverts on any edit.
+        // Converted-deck cache (pptx4 converter version in the
+        // name): reopening the same PPTX used to reconvert every
+        // slide (parse + font sync + shaping + raster) before the
+        // first slide could show. Identity key
+        // (path+size+mtime+profile) reconverts on any edit, and
+        // the version bump orphans decks cached blank/white by
+        // older converters.
         string? cachePath = null;
         try
         {
@@ -111,47 +114,85 @@ public static class DocumentService
                 Models.OpenSpeedLogic.PptxCacheName(
                     info.FullName, info.Length,
                     info.LastWriteTimeUtc.Ticks, weak));
-            if (File.Exists(cachePath))
-            {
-                byte[] cached = File.ReadAllBytes(cachePath);
-                if (cached.Length > 4 && cached[0] == (byte)'%' &&
-                    cached[1] == (byte)'P' && cached[2] == (byte)'D' &&
-                    cached[3] == (byte)'F')
-                {
-                    var hit = OpenPdf(path, cached, displayName);
-                    return new OpenDocument
-                    {
-                        SourcePath = hit.SourcePath,
-                        DisplayName = hit.DisplayName,
-                        IsPptx = true,
-                        PdfBytes = hit.PdfBytes,
-                        PageSizes = hit.PageSizes
-                    };
-                }
-            }
         }
         catch { cachePath = null; /* cache is best-effort */ }
+        if (cachePath != null)
+        {
+            try
+            {
+                if (File.Exists(cachePath))
+                {
+                    byte[] cached = File.ReadAllBytes(cachePath);
+                    if (cached.Length > 4 && cached[0] == (byte)'%' &&
+                        cached[1] == (byte)'P' && cached[2] == (byte)'D' &&
+                        cached[3] == (byte)'F')
+                    {
+                        var hit = OpenPdf(path, cached, displayName);
+                        ErrorLog.AppendInfo(
+                            $"PPTX cache hit: {hit.PageCount} slides " +
+                            $"({Path.GetFileName(cachePath)})",
+                            "DocumentService.OpenPptx");
+                        return new OpenDocument
+                        {
+                            SourcePath = hit.SourcePath,
+                            DisplayName = hit.DisplayName,
+                            IsPptx = true,
+                            PdfBytes = hit.PdfBytes,
+                            PageSizes = hit.PageSizes
+                        };
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                // Corrupt/truncated cache: reconvert below and
+                // overwrite it (cachePath stays set) instead of
+                // failing the open or serving it forever.
+                ErrorLog.Append(ex,
+                    "DocumentService.OpenPptx cache read; reconverting");
+            }
+        }
         byte[] pdfBytes;
+        bool cacheable;
+        string diagDetail;
         var converted = BackendWorker.TryConvertPptx(path, weak);
         if (converted != null)
         {
-            pdfBytes = converted.Value.PdfBytes;
-            ErrorLog.AppendInfo(
-                $"PPTX converted in worker: {converted.Value.Slides} slides, " +
-                $"{converted.Value.Animations} animations (final state)",
-                "DocumentService.OpenPptx");
+            var c = converted.Value;
+            pdfBytes = c.PdfBytes;
+            cacheable = c.Cacheable;
+            diagDetail =
+                $"worker: {c.Slides} slides, {c.Animations} animations, " +
+                $"shapes {c.ShapesDrawn}/{c.ShapesTotal} drawn, " +
+                $"{c.ShapesHidden} hidden, {c.ShapesFailed} failed, " +
+                $"{c.BlankSlides} blank slides, " +
+                $"{c.FailedSlides} failed slides, cacheable={c.Cacheable}";
+            // Per-slide lines were logged by the worker itself.
+            ErrorLog.AppendInfo("PPTX converted in " + diagDetail,
+                                "DocumentService.OpenPptx");
         }
         else
         {
             var local = PptxService.ConvertToPdf(path, weak);
             pdfBytes = local.PdfBytes;
+            cacheable = local.Cacheable;
+            diagDetail =
+                $"in-process: {local.SlideCount} slides, " +
+                $"{local.AnimationCount} animations, " +
+                $"shapes {local.ShapesDrawn}/{local.ShapesTotal} drawn, " +
+                $"{local.ShapesHidden} hidden, " +
+                $"{local.ShapesFailed} failed, " +
+                $"{local.BlankSlides} blank slides, " +
+                $"{local.FailedSlides} failed slides, " +
+                $"cacheable={local.Cacheable}";
             ErrorLog.AppendInfo(
-                $"PPTX converted in-process: {local.SlideCount} slides, " +
-                $"{local.AnimationCount} animations (final state)",
+                "PPTX converted in " + diagDetail + "\nper-slide:\n" +
+                string.Join("\n", local.Slides.Select(d => d.Summary())),
                 "DocumentService.OpenPptx");
         }
+        DiagnosticsLog.PptxConversion(diagDetail);
         var doc = OpenPdf(path, pdfBytes, displayName);
-        if (cachePath != null)
+        if (cachePath != null && cacheable)
         {
             try
             {
@@ -162,6 +203,14 @@ public static class DocumentService
                 File.Move(tmp, cachePath, overwrite: true);
             }
             catch { /* cache write never blocks opening */ }
+        }
+        else if (cachePath != null)
+        {
+            // Blank/failed conversion: never cache it. The next
+            // open reconverts instead of serving white forever.
+            ErrorLog.AppendInfo(
+                "PPTX conversion not cached (blank/failed): " +
+                diagDetail, "DocumentService.OpenPptx");
         }
         return new OpenDocument
         {

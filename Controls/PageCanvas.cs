@@ -82,8 +82,9 @@ public sealed partial class PageCanvas : FrameworkElement
     public int TableRows { get; set; } = 3;
     public int TableCols { get; set; } = 3;
 
-    /// <summary>Create a table centred in the visible page area,
-    /// selected so Pointer/Select can drag it into place at once.
+    /// <summary>Create a table in the visible page area, selected
+    /// so Shapes can drag/scale it into place at once (the tool
+    /// stays Shapes; Pointer line-modify is unchanged).
     /// Goes through StrokeCompleted: undo/autosave/export included.</summary>
     public Stroke? CreateTable(int rows, int cols)
     {
@@ -91,8 +92,9 @@ public sealed partial class PageCanvas : FrameworkElement
         rows = Math.Clamp(rows, 1, 50); cols = Math.Clamp(cols, 1, 50);
         TableRows = rows; TableCols = cols;
         // Starts small at a specific place (upper-left of the
-        // visible page), never full-screen: teacher drags it with
-        // Pointer and resizes from the selection handles.
+        // visible page), never full-screen: teacher drags it in
+        // Shapes (interior/grid press moves the whole table) and
+        // resizes from the selection handles.
         double w = Math.Min(PageSizePt.Width * 0.45, cols * 72);
         double h = Math.Min(PageSizePt.Height * 0.45, rows * 30);
         var origin = ActualWidth > 0
@@ -427,13 +429,31 @@ public sealed partial class PageCanvas : FrameworkElement
     private readonly DispatcherTimer _inertiaTimer;
     private Vector _inertiaVelocity;
     private bool _touchPanning;
+    // Single pan owner: exactly one flavour/contact pans at a
+    // time ("touch:{id}", "mouse", "middle", "inertia"). A second
+    // finger's promoted mouse/stylus press, or a touch landing
+    // during a mouse pan, must never start a competing pan that
+    // fights the first (portrait Pointer drags zoomed/jumped).
+    private string? _panOwner;
+    // Pan/pinch view notifications are frame-coalesced: samples
+    // update ViewScale/ViewOffset immediately (geometry always
+    // exact), but SyncBaseTransform + invalidate + ViewChanged
+    // run at most once per display frame, or immediately when a
+    // frame is overdue; lift/interruption flushes synchronously.
+    private readonly FrameCoalescer _panFrames = new();
+    private bool _panFrameHooked;
+    private double _lastPanNotifyMs;
     // Two-finger pinch zoom (Pointer tool, windowed + fullscreen).
-    // All flavours tracked with alias de-duplication; pen-tool
-    // two-finger rub erase is untouched (separation-stable).
+    // REAL TOUCH CONTACTS ONLY: promoted stylus/mouse flavours of
+    // one finger used to alias into a phantom pair (offset/lag
+    // past the duplicate radius) and a one-finger portrait pan
+    // zoomed instead. Pen-tool two-finger rub erase is untouched
+    // (separation-stable, all flavours via _inkPointers).
     private readonly InkPointerTracker _pinchPointers = new();
     private bool _pinchCandidate;
     private bool _pinchActive;
     private bool _pinchSuppressRemaining;
+    private int _pinchQualifyStreak;
     private double _pinchStartDistance;
     private double _pinchLastDistance;
     private Point _pinchStartCentroid;
@@ -640,6 +660,19 @@ public sealed partial class PageCanvas : FrameworkElement
     // Velocity dynamics tracking for the stroke being laid.
     private DateTime _lastInkAt;
     private Point _lastInkPagePos;
+    private double _inkSpeedEma;
+    // Single ink-feed owner flavour ("raw"/"touch"/"stylus"/
+    // "mouse"): the flavour that started the stroke feeds it;
+    // duplicate flavours of the same fingertip are dropped
+    // before any pressure/time update (their interleaving made
+    // measured speed spike and ink thin, worst on high-end PCs
+    // delivering raw history + touch + promoted events). Another
+    // flavour takes over only after the owner falls silent
+    // (missed lift / suppressed moves), so the path never gaps
+    // for longer than the silence window.
+    private string? _inkFeedOwner;
+    private DateTime _inkFeedLastUtc = DateTime.MinValue;
+    private const double InkFeedSilenceMs = 120.0;
 
     // One-finger writing state (pen/highlighter/eraser + finger).
     private bool _touchWriting;
@@ -763,6 +796,87 @@ public sealed partial class PageCanvas : FrameworkElement
             _palmResetTimer.Stop();
     }
 
+    // ----- Single pan owner + frame-coalesced pan notify -----
+
+    private bool ClaimPan(string owner)
+    {
+        // Inertia is a leftover glide, not a held contact: any
+        // real press takes the view over from it at once.
+        if (_panOwner == "inertia" && owner != "inertia")
+        {
+            _inertiaTimer.Stop();
+            _panOwner = null;
+        }
+        if (_panOwner == null || _panOwner == owner)
+        {
+            _panOwner = owner;
+            return true;
+        }
+        return false;
+    }
+
+    /// <summary>Release the pan (only by its owner, or any owner
+    /// when <paramref name="owner"/> is null: pinch/reset takeover)
+    /// and flush the coalesced notification so listeners see the
+    /// exact final offset.</summary>
+    private void ReleasePan(string? owner)
+    {
+        if (owner != null && _panOwner != owner) return;
+        _panOwner = null;
+        FlushPanNotify();
+    }
+
+    /// <summary>Queue one view notification for the next display
+    /// frame; a sample arriving a frame or more after the last
+    /// notification flushes immediately (weak-PC Rendering
+    /// starvation guard, same contract as transform paint).</summary>
+    private void RequestPanNotify()
+    {
+        if (NowMs - _lastPanNotifyMs >= 16)
+        {
+            CancelPanFrame();
+            _lastPanNotifyMs = NowMs;
+            NotifyViewChanged();
+        }
+        else if (_panFrames.Request())
+        {
+            _panFrameHooked = true;
+            CompositionTarget.Rendering += OnPanFrame;
+        }
+    }
+
+    private void OnPanFrame(object? sender, EventArgs e)
+    {
+        CompositionTarget.Rendering -= OnPanFrame;
+        _panFrameHooked = false;
+        if (_panFrames.Consume())
+        {
+            _lastPanNotifyMs = NowMs;
+            NotifyViewChanged();
+        }
+    }
+
+    private void CancelPanFrame()
+    {
+        _panFrames.Cancel();
+        if (_panFrameHooked)
+        {
+            CompositionTarget.Rendering -= OnPanFrame;
+            _panFrameHooked = false;
+        }
+    }
+
+    /// <summary>Deliver a queued pan notification now (lift,
+    /// interruption, reset): final view state is never left
+    /// unannounced.</summary>
+    private void FlushPanNotify()
+    {
+        if (!_panFrames.Queued) return;
+        CancelPanFrame();
+        _lastPanNotifyMs = NowMs;
+        NotifyViewChanged();
+    }
+
     // ----- Two-finger pinch zoom + pan (Pointer tool) -----
 
     private string PinchPairSignature() =>
@@ -781,6 +895,38 @@ public sealed partial class PageCanvas : FrameworkElement
         _pinchStartCentroid = _pinchLastCentroid = new Point(
             (pts[0].X + pts[1].X) / 2, (pts[0].Y + pts[1].Y) / 2);
         _pinchPairSig = PinchPairSignature();
+        _pinchQualifyStreak = 0;
+    }
+
+    /// <summary>Drop pinch members that are no longer real touch
+    /// contacts (missed-lift phantom; the contact tracker's own
+    /// stale prune on touch-down removes the phantom contact
+    /// first). No time-based prune here: a finger held still
+    /// before the second lands is a legitimate pinch member.
+    /// A candidate that loses its pair this way ends cleanly; the
+    /// remaining real finger is NOT suppressed (it never pinched).</summary>
+    private void PrunePinchStale()
+    {
+        if (_pinchPointers.Count == 0) return;
+        var live = _contacts.AllContacts
+            .Where(c => !c.Rejected)
+            .Select(c => $"touch:{c.Id}")
+            .ToHashSet();
+        int before = _pinchPointers.Count;
+        _pinchPointers.RetainKeys(live);
+        if (_pinchPointers.Count == before) return;
+        LogInput($"pinch stale prune {before}->{_pinchPointers.Count}",
+                 force: true);
+        if (_pinchPointers.Count < 2
+            && (_pinchCandidate || _pinchActive))
+        {
+            _pinchCandidate = false;
+            _pinchActive = false;
+            _pinchSuppressRemaining = false;
+            _pinchPairSig = "";
+            _pinchQualifyStreak = 0;
+            RaiseSlidingChanged();
+        }
     }
 
     /// <summary>Second finger / pinch takes over: finish or cancel
@@ -819,6 +965,7 @@ public sealed partial class PageCanvas : FrameworkElement
         _touchVelocity = new Vector(0, 0);
         _touchPanning = false;
         _inertiaTimer.Stop();
+        ReleasePan(null); // pinch/second finger owns the view now
         _pointerOwner.Release();
         InvalidateVisual();
     }
@@ -843,23 +990,34 @@ public sealed partial class PageCanvas : FrameworkElement
             return;
         ViewScale = scale;
         ViewOffset = ClampedOffset(new Point(offsetX, offsetY));
-        NotifyViewChanged(); // exactly one per pinch move
+        RequestPanNotify(); // frame-coalesced, flushed on lift
     }
 
+    /// <summary>Pinch is formed ONLY by two real touch contacts.
+    /// Promoted stylus/mouse flavours never enter the tracker:
+    /// one finger reported in two flavours (offset/lagging past
+    /// the alias radius) formed a phantom pair and a one-finger
+    /// portrait pan zoomed instead of panning. Boards that report
+    /// fingers only as stylus/mouse keep pan/swipe; they lose
+    /// pinch rather than zooming by accident.</summary>
     private bool PinchDown(string source, int id, Point pos)
     {
+        if (source != "touch") return false;
         if (Tool != ToolKind.Pointer || PageSwapPending) return false;
+        // A rejected contact (blob-split of the pan finger) is not
+        // a second finger and must never complete a pinch pair.
+        if (_contacts.IsRejected(id)) return false;
+        PrunePinchStale();
         if (_pinchPointers.Count == 0 && !_pinchCandidate)
             _pinchSuppressRemaining = false;
         _pinchPointers.Down(source, id, pos.X, pos.Y, NowMs);
         if (_pinchPointers.Count < 2) return false;
         if (_pinchCandidate)
         {
-            // Pair already formed: a third finger (or a duplicate
-            // flavour) landing must not reset an active pinch back
-            // to candidate or re-anchor it. Only a genuine pair
-            // membership change re-seats the anchors, keeping the
-            // active state.
+            // Pair already formed: a third finger landing must not
+            // reset an active pinch back to candidate or re-anchor
+            // it. Only a genuine pair membership change re-seats
+            // the anchors, keeping the active state.
             if (PinchPairSignature() != _pinchPairSig) ReanchorPinch();
             return true;
         }
@@ -876,19 +1034,31 @@ public sealed partial class PageCanvas : FrameworkElement
 
     private bool PinchMove(string source, int id, Point pos)
     {
+        if (source != "touch") return false;
         if (Tool != ToolKind.Pointer) return false;
+        PrunePinchStale();
+        // Unknown move NEVER creates a pinch member: only a real
+        // touch-down forms the pair. Swallow it while a candidate
+        // is deciding (no pan under a forming pinch); otherwise
+        // fall through to the normal one-finger paths, which
+        // ignore ids they do not own.
+        if (!_pinchPointers.Contains($"touch:{id}"))
+            return _pinchCandidate || _pinchSuppressRemaining;
         if (_pinchSuppressRemaining && _pinchPointers.Count <= 1)
         {
-            _pinchPointers.Move(source, id, pos.X, pos.Y, NowMs);
+            _pinchPointers.Move(source, id, pos.X, pos.Y, NowMs,
+                                createUnknown: false);
             return true; // remaining finger inert until lift
         }
         if (_pinchPointers.Count == 0) return false;
-        _pinchPointers.Move(source, id, pos.X, pos.Y, NowMs);
+        _pinchPointers.Move(source, id, pos.X, pos.Y, NowMs,
+                            createUnknown: false);
         if (_pinchPointers.Count < 2) return false;
         if (!_pinchCandidate)
         {
-            // Pair formed by move (down suppressed): anchor now,
-            // finish/cancel the one-finger drag it interrupted.
+            // Pair present without a candidate (state reset under
+            // two held contacts): anchor now, finish/cancel the
+            // one-finger drag it interrupted.
             _pinchCandidate = true;
             _pinchActive = false;
             ReanchorPinch();
@@ -897,9 +1067,9 @@ public sealed partial class PageCanvas : FrameworkElement
         }
         if (PinchPairSignature() != _pinchPairSig)
         {
-            // Membership changed under the move (shared-id split /
-            // a member replaced): re-seat anchors on the new pair,
-            // keep the active state, move nothing this sample.
+            // Membership changed under the move (a member
+            // replaced): re-seat anchors on the new pair, keep
+            // the active state, move nothing this sample.
             ReanchorPinch();
             return true;
         }
@@ -912,11 +1082,18 @@ public sealed partial class PageCanvas : FrameworkElement
         {
             double travel = (centroid - _pinchStartCentroid).Length;
             if (!PinchZoomLogic.Qualifies(_pinchStartDistance, dist, travel))
+            {
+                _pinchQualifyStreak = 0;
                 return true; // candidate: no pan/swipe while deciding
+            }
+            // Stronger qualification: the separation change must
+            // hold for consecutive moves, so one noisy sample
+            // cannot zoom a pan. Catch-up below still applies the
+            // full accumulated travel.
+            if (++_pinchQualifyStreak
+                < PinchZoomLogic.QualifyStreakMoves)
+                return true;
             _pinchActive = true;
-            // Activation catch-up: apply the separation + centroid
-            // travel accumulated while qualifying, in one step,
-            // instead of discarding it and starting from here.
             var startCentroid = _pinchStartCentroid;
             double factor = PinchZoomLogic.ActivationFactor(
                 _pinchStartDistance, dist);
@@ -937,6 +1114,7 @@ public sealed partial class PageCanvas : FrameworkElement
 
     private bool PinchUp(string source, int id)
     {
+        if (source != "touch") return false;
         if (_pinchPointers.Count == 0 && !_pinchCandidate
             && !_pinchSuppressRemaining) return false;
         bool wasPair = _pinchCandidate || _pinchActive;
@@ -953,6 +1131,7 @@ public sealed partial class PageCanvas : FrameworkElement
                 ReanchorPinch();
             return true;
         }
+        FlushPanNotify(); // final pinch view state, announced now
         if (wasPair && remaining == 1)
         {
             // One finger left: inert until it lifts, never a
@@ -961,6 +1140,7 @@ public sealed partial class PageCanvas : FrameworkElement
             _pinchActive = false;
             _pinchSuppressRemaining = true;
             _pinchPairSig = "";
+            _pinchQualifyStreak = 0;
             RaiseSlidingChanged();
             return true;
         }
@@ -968,6 +1148,7 @@ public sealed partial class PageCanvas : FrameworkElement
         _pinchActive = false;
         _pinchSuppressRemaining = false;
         _pinchPairSig = "";
+        _pinchQualifyStreak = 0;
         _pinchPointers.Clear();
         RaiseSlidingChanged();
         return wasPair;
@@ -980,6 +1161,7 @@ public sealed partial class PageCanvas : FrameworkElement
         _pinchActive = false;
         _pinchSuppressRemaining = false;
         _pinchPairSig = "";
+        _pinchQualifyStreak = 0;
     }
 
     private bool InkToolActive =>
@@ -1269,6 +1451,7 @@ public sealed partial class PageCanvas : FrameworkElement
         _touchEditing = false;
         _touchVelocity = new Vector(0, 0);
         _inertiaTimer.Stop();
+        ReleasePan(null); // flush + free the pan owner
         _stylusDown = false;
         _realPenDown = false;
         _pointerOwner.Release();
@@ -1385,10 +1568,19 @@ public sealed partial class PageCanvas : FrameworkElement
         {
             _inertiaVelocity *= 0.92;
             if (_inertiaVelocity.Length < 12)
-            { _inertiaTimer.Stop(); RaiseSlidingChanged(); return; }
+            {
+                _inertiaTimer.Stop();
+                ReleasePan("inertia");
+                RaiseSlidingChanged();
+                return;
+            }
             // Stop dead at the page edge instead of pushing into blank.
             if (!ApplyPanDelta(_inertiaVelocity.X * 0.016, _inertiaVelocity.Y * 0.016))
-            { _inertiaTimer.Stop(); RaiseSlidingChanged(); }
+            {
+                _inertiaTimer.Stop();
+                ReleasePan("inertia");
+                RaiseSlidingChanged();
+            }
         };
     }
 
@@ -1711,7 +1903,7 @@ public sealed partial class PageCanvas : FrameworkElement
         var next = ClampedOffset(new Point(ViewOffset.X + dx, ViewOffset.Y + dy));
         if (next == ViewOffset) return false;
         ViewOffset = next;
-        NotifyViewChanged();
+        RequestPanNotify(); // frame-coalesced; flushed on lift
         return true;
     }
 
@@ -1721,8 +1913,10 @@ public sealed partial class PageCanvas : FrameworkElement
         double dy = pos.Y - _downPos.Y;
         if (LockMode == MoveLock.Locked) return;
         if (LockMode == MoveLock.VerticalOnly) dx = 0;
-        ViewOffset = ClampedOffset(new Point(_downOffset.X + dx, _downOffset.Y + dy));
-        NotifyViewChanged();
+        var next = ClampedOffset(new Point(_downOffset.X + dx, _downOffset.Y + dy));
+        if (next == ViewOffset) return;
+        ViewOffset = next;
+        RequestPanNotify(); // frame-coalesced; flushed on lift
     }
 
     /// <summary>
@@ -1814,6 +2008,7 @@ public sealed partial class PageCanvas : FrameworkElement
 
     private void NotifyViewChanged()
     {
+        CancelPanFrame(); // this notification carries latest state
         NoteInteraction(); // pan/zoom: Linear scaling until settled
         SyncBaseTransform();
         // Live-ink slices carry the old transform; rebuild them under
@@ -2699,6 +2894,7 @@ public sealed partial class PageCanvas : FrameworkElement
     private void CancelTouchInk()
     {
         if (!_touchWriting) return;
+        _inkFeedOwner = null;
         _touchWriting = false;
         _touchWritingId = null;
         if (_pointerOwner.Owner == PointerOwner.Touch)
@@ -2717,15 +2913,48 @@ public sealed partial class PageCanvas : FrameworkElement
 
     // ----- Velocity dynamics -----
 
-    private void BeginInkTracking(Point screenPos)
+    private void BeginInkTracking(Point screenPos,
+                                  string flavour = "touch")
     {
         _lastInkPagePos = ScreenToPage(screenPos);
         _lastInkAt = DateTime.UtcNow;
+        _inkSpeedEma = 0;
+        _inkFeedOwner = flavour;
+        _inkFeedLastUtc = _lastInkAt;
     }
 
-    /// <summary>Pressure with velocity thinning baked in (brush thins
-    /// most). <paramref name="sampleMs"/> is the time this sample
-    /// represents (event interval / coalesced packet count).</summary>
+    /// <summary>Single-owner ink feed: only the flavour that
+    /// started the stroke feeds it. Duplicate flavours of the
+    /// same fingertip (raw/touch/promoted stylus/mouse) are
+    /// dropped before any pressure/time update; another flavour
+    /// takes over only after the owner falls silent, so a
+    /// suppressed owner never leaves a gap in the path.</summary>
+    private bool ClaimInkFeed(string flavour)
+    {
+        var now = DateTime.UtcNow;
+        if (_inkFeedOwner == null || _inkFeedOwner == flavour
+            || (now - _inkFeedLastUtc).TotalMilliseconds
+               >= InkFeedSilenceMs)
+        {
+            _inkFeedOwner = flavour;
+            _inkFeedLastUtc = now;
+            return true;
+        }
+        return false;
+    }
+
+    private void ReleaseInkFeed(string flavour)
+    {
+        if (_inkFeedOwner == flavour) _inkFeedOwner = null;
+    }
+
+    /// <summary>Pressure with brush velocity thinning baked in
+    /// (standard pens keep reported pressure at any speed).
+    /// <paramref name="sampleMs"/> is the time this sample
+    /// represents (event interval / coalesced packet count);
+    /// speed is EMA-smoothed so one short interval cannot spike
+    /// it. Callers dedupe BEFORE calling: this updates the last
+    /// accepted target position.</summary>
     private double DynamicPressure(InkPoint pagePoint, double rawPressure,
                                    double sampleMs)
     {
@@ -2735,9 +2964,11 @@ public sealed partial class PageCanvas : FrameworkElement
         _lastInkPagePos = new Point(pagePoint.X, pagePoint.Y);
         if (_liveStroke == null || !_liveStroke.PressureSensitive)
             return rawPressure;
-        double speed = dist / Math.Max(1.0, sampleMs);
+        double instant = dist / Math.Max(1.0, sampleMs);
+        _inkSpeedEma = InkDynamics.SmoothSpeed(
+            _inkSpeedEma, instant, sampleMs);
         return InkDynamics.EffectivePressure(
-            rawPressure, speed, _liveStroke.Profile);
+            rawPressure, _inkSpeedEma, _liveStroke.Profile);
     }
 
     /// <summary>Selection bounds in stage DIP (for the floating
@@ -3162,8 +3393,10 @@ public sealed partial class PageCanvas : FrameworkElement
         if (!isPen && InkPointerDown("stylus",
                 e.StylusDevice?.Id ?? 0, e.GetPosition(this)))
         { e.Handled = true; return; }
-        if (!isPen && PinchDown("stylus",
-                e.StylusDevice?.Id ?? 0, e.GetPosition(this)))
+        // Pinch is real-touch only; a finger-as-stylus press
+        // during any pan (touch or promoted-mouse) is a duplicate
+        // flavour or a second finger: single pan owner wins.
+        if (!isPen && _panOwner != null && _panOwner != "inertia")
         { e.Handled = true; return; }
         if (_touchWriting && !isPen) { e.Handled = true; return; }
         if (!isPen && _pointerOwner.Owner == PointerOwner.Touch)
@@ -3185,7 +3418,8 @@ public sealed partial class PageCanvas : FrameworkElement
             Tool is ToolKind.Pen or ToolKind.Highlighter or ToolKind.Eraser)
         {
             _stylusDown = true;
-            BeginTouchInk(e.GetPosition(this), 40, PromotedFingerId);
+            BeginTouchInk(e.GetPosition(this), 40, PromotedFingerId,
+                          flavour: "stylus");
             e.Handled = true;
             return;
         }
@@ -3219,8 +3453,10 @@ public sealed partial class PageCanvas : FrameworkElement
         if (!isPenMove && InkPointerMove("stylus",
                 e.StylusDevice?.Id ?? 0, e.GetPosition(this)))
         { e.Handled = true; return; }
-        if (!isPenMove && PinchMove("stylus",
-                e.StylusDevice?.Id ?? 0, e.GetPosition(this)))
+        // No stylus pinch: during a touch pan / pinch, promoted
+        // stylus moves must not promote into a competing mouse pan.
+        if (!isPenMove && (_pinchCandidate || _pinchActive
+                || (_panOwner?.StartsWith("touch:") ?? false)))
         { e.Handled = true; return; }
         if (!isPenMove && Tool == ToolKind.Laser && _drag == DragMode.Laser)
         {
@@ -3231,9 +3467,12 @@ public sealed partial class PageCanvas : FrameworkElement
         // Direct stylus path (no mouse promotion needed): finger
         // strokes started above and pen strokes whose promoted
         // mouse moves were suppressed both keep writing here.
-        if (_touchWriting && _touchWritingId == PromotedFingerId)
+        if (_touchWriting)
         {
-            MoveTouchInk(e.GetPosition(this), 40);
+            // Feed only if stylus owns the ink feed (or the owner
+            // fell silent): ClaimInkFeed inside decides, duplicate
+            // flavours never reach pressure/time.
+            MoveTouchInk(e.GetPosition(this), 40, flavour: "stylus");
             e.Handled = true;
             return;
         }
@@ -3251,13 +3490,15 @@ public sealed partial class PageCanvas : FrameworkElement
                         MoveTouchInk(new Point(packets[i].X, packets[i].Y), 40,
                             Math.Clamp(packets[i].PressureFactor, 0.05, 1.0),
                             packetCount: packets.Count,
-                            lastPacket: i == packets.Count - 1);
+                            lastPacket: i == packets.Count - 1,
+                            flavour: "stylus");
                     e.Handled = true;
                     return;
                 }
             }
             catch { }
-            MoveTouchInk(e.GetPosition(this), 40, 0.5);
+            MoveTouchInk(e.GetPosition(this), 40, 0.5,
+                         flavour: "stylus");
             e.Handled = true;
             return;
         }
@@ -3293,11 +3534,10 @@ public sealed partial class PageCanvas : FrameworkElement
         if (!isPenUp && InkPointerUp("stylus",
                 e.StylusDevice?.Id ?? 0))
         { e.Handled = true; return; }
-        if (!isPenUp && PinchUp("stylus", e.StylusDevice?.Id ?? 0))
-        { e.Handled = true; return; }
+        ReleaseInkFeed("stylus");
         if (_touchWriting && _touchWritingId == PromotedFingerId)
         {
-            MoveTouchInk(e.GetPosition(this), 40);
+            MoveTouchInk(e.GetPosition(this), 40, flavour: "stylus");
             EndTouchInk();
             e.Handled = true;
             return;
@@ -3321,8 +3561,7 @@ public sealed partial class PageCanvas : FrameworkElement
         if ((_inkPalmActive || _inkPalmSuppressed || _inkTwoFingerInert)
             && InkPointerUp("stylus", e.StylusDevice?.Id ?? 0))
         { base.OnStylusLeave(e); return; }
-        if (PinchUp("stylus", e.StylusDevice?.Id ?? 0))
-        { base.OnStylusLeave(e); return; }
+        ReleaseInkFeed("stylus");
         if (_touchWriting && _touchWritingId == PromotedFingerId)
             EndTouchInk();
         base.OnStylusLeave(e);
@@ -3338,6 +3577,7 @@ public sealed partial class PageCanvas : FrameworkElement
         {
             _drag = DragMode.None;
             _pointerMoved = false;
+            ReleasePan(null);
             RaiseSlidingChanged();
         }
         else if (!_releasingCapture &&
@@ -3388,7 +3628,13 @@ public sealed partial class PageCanvas : FrameworkElement
         if (!penMouse && InkPointerDown("mouse", 0,
                 e.GetPosition(this)))
         { e.Handled = true; return; }
-        if (!penMouse && PinchDown("mouse", 0, e.GetPosition(this)))
+        // No mouse pinch, and no competing pan: a press during a
+        // touch pan / pinch / existing mouse pan is a duplicate
+        // flavour or second finger (single pan owner).
+        if (_pinchCandidate || _pinchActive
+            || (_panOwner != null && _panOwner != "mouse"
+                && _panOwner != "inertia")
+            || _drag is DragMode.PointerPan or DragMode.MiddlePan)
         { e.Handled = true; return; }
         // Promoted mouse event for the writing finger: touch owns
         // this stroke, promotion must not end/restart it.
@@ -3490,7 +3736,8 @@ public sealed partial class PageCanvas : FrameworkElement
                     // Click a shape/art to select + edit it (move,
                     // resize, rotate); empty area swipes/scrolls.
                     if (TryBeginShapeEdit(pos)) break;
-                    _drag = DragMode.PointerPan;
+                    if (ClaimPan("mouse"))
+                        _drag = DragMode.PointerPan;
                     break;
                 case ToolKind.Pen:
                     // Press on a table line: slide that line
@@ -3502,7 +3749,8 @@ public sealed partial class PageCanvas : FrameworkElement
                     bool snapped = Tool == ToolKind.Pen && TryBeginEdgeSnap(pos);
                     _liveStroke = NewStroke(snapped ? SnapToEdge(pos) : pos, PressureOf(e));
                     _drag = DragMode.Draw;
-                    BeginInkTracking(pos);
+                    BeginInkTracking(pos,
+                        e.StylusDevice != null ? "stylus" : "mouse");
                     BeginLiveInk();
                     break;
                 case ToolKind.Shapes:
@@ -3548,7 +3796,11 @@ public sealed partial class PageCanvas : FrameworkElement
         for (int i = Strokes.Count - 1; i >= 0; i--)
         {
             if (shapesOnly && !Strokes[i].IsShape) continue;
-            if (ShapeGeometry.HitTest(Strokes[i], page.X, page.Y, tol))
+            // Shapes only: a table's cell interior is a hit, so
+            // interior press selects/moves/scales the whole table.
+            // Pointer/Select keep the line-only table rule.
+            if (ShapeGeometry.HitTest(Strokes[i], page.X, page.Y, tol,
+                    includeTableInterior: shapesOnly))
                 return Strokes[i];
         }
         return null;
@@ -3708,10 +3960,13 @@ public sealed partial class PageCanvas : FrameworkElement
     /// (drag moves). Returns false on empty area (swipe/scroll).</summary>
     private bool TryBeginShapeEdit(Point pos, bool shapesOnly = false)
     {
-        // A table line press wins over whole-shape editing (but an
-        // existing whole selection's handles/body still win, so a
-        // lasso-selected table moves as one).
-        if (_selected.Count == 0 && TryBeginTableLine(pos)) return true;
+        // Pointer: a table line press wins over whole-shape
+        // editing and slides only that line (unchanged; Pen does
+        // the same on its own path). Shapes NEVER takes a line:
+        // grid/interior press falls through to whole-table
+        // select/move below, handles scale it.
+        if (!shapesOnly && _selected.Count == 0 &&
+            TryBeginTableLine(pos)) return true;
         // Shapes tool grabs only a shape selection (a freehand
         // selection from Pointer/Select is left to those tools).
         if ((!shapesOnly || _selected.All(st => st.IsShape)) &&
@@ -3961,38 +4216,63 @@ public sealed partial class PageCanvas : FrameworkElement
         }
         else if (_drag == DragMode.SelectRect)
         {
-            double minX = Math.Min(_selectRectStart.X, _selectRectCurrent.X);
-            double maxX = Math.Max(_selectRectStart.X, _selectRectCurrent.X);
-            double minY = Math.Min(_selectRectStart.Y, _selectRectCurrent.Y);
-            double maxY = Math.Max(_selectRectStart.Y, _selectRectCurrent.Y);
-            _selected.Clear();
-            if (maxX - minX > 2 || maxY - minY > 2)
-                _selected.AddRange(Strokes.Where(st =>
-                    ShapeGeometry.IntersectsRect(st, minX, minY, maxX, maxY)));
-            InvalidateSelectionBounds();
-            SelectionChanged?.Invoke();
+            FinishRect();
         }
         else FinishTransformDrag();
         _drag = DragMode.None;
         InvalidateVisual();
     }
 
+    /// <summary>Rectangle press, exactly like lasso: grabbing the
+    /// existing selection's handles/body moves/resizes the group;
+    /// anywhere else — over ink, shapes or a table interior too —
+    /// starts the selection box. (Before, a press on ink/shape
+    /// moved that one item instead of boxing, so the box could
+    /// only start on empty area / table interior and rectangle
+    /// selection felt like it only ever took the table.) A tap
+    /// still click-selects in <see cref="FinishRect"/>.</summary>
     private void BeginSelect(Point pos)
     {
         var page = ScreenToPage(pos);
         _lastPagePos = page;
         if (TryGrabSelection(pos)) return;
-        // Click a shape to select + move it; drag empty area = box.
-        if (HitStroke(pos) is { } hit)
-        {
-            SetSelection(new[] { hit });
-            _drag = DragMode.SelectMove;
-            _transformBefore = SnapshotSelection();
-            return;
-        }
         _drag = DragMode.SelectRect;
         _selectRectStart = page;
         _selectRectCurrent = page;
+        InvalidateVisual();
+    }
+
+    /// <summary>Rectangle release, lasso's sibling: everything
+    /// whose outline intersects the box (contained ink included,
+    /// box-inside-table/shape included) becomes the selection —
+    /// ink, shapes and tables alike. A tap-sized box is a click:
+    /// select the ink under it, or clear (same as lasso tap).</summary>
+    private void FinishRect()
+    {
+        double minX = Math.Min(_selectRectStart.X, _selectRectCurrent.X);
+        double maxX = Math.Max(_selectRectStart.X, _selectRectCurrent.X);
+        double minY = Math.Min(_selectRectStart.Y, _selectRectCurrent.Y);
+        double maxY = Math.Max(_selectRectStart.Y, _selectRectCurrent.Y);
+        // A real drag (even a long thin box) selects; only a
+        // tap-sized press is a click.
+        if (maxX - minX > 6 || maxY - minY > 6)
+        {
+            _selected.Clear();
+            _selected.AddRange(LassoGeometry.SelectInRect(
+                Strokes, minX, minY, maxX, maxY));
+            InvalidateSelectionBounds();
+            SelectionChanged?.Invoke();
+        }
+        else
+        {
+            var screen = PageToScreen(_selectRectStart.X,
+                                      _selectRectStart.Y);
+            if (HitStroke(screen) is { } hit)
+                SetSelection(new[] { hit });
+            else
+                ClearSelection();
+        }
+        InvalidateVisual();
     }
 
     /// <summary>Lasso press: grabbing the existing selection's handles
@@ -4135,9 +4415,8 @@ public sealed partial class PageCanvas : FrameworkElement
             && e.LeftButton == MouseButtonState.Pressed
             && InkPointerMove("mouse", 0, e.GetPosition(this)))
         { e.Handled = true; return; }
-        if (!penMouseMove
-            && e.LeftButton == MouseButtonState.Pressed
-            && PinchMove("mouse", 0, e.GetPosition(this)))
+        if (_pinchCandidate || _pinchActive
+            || (_panOwner?.StartsWith("touch:") ?? false))
         { e.Handled = true; return; }
         if (_touchWriting)
         {
@@ -4147,7 +4426,7 @@ public sealed partial class PageCanvas : FrameworkElement
             // finger stroke so the middle path is never lost.
             if ((DateTime.UtcNow - _lastTouchMoveUtc).TotalMilliseconds > 120 &&
                 e.LeftButton == MouseButtonState.Pressed)
-                MoveTouchInk(e.GetPosition(this), 40);
+                MoveTouchInk(e.GetPosition(this), 40, flavour: "mouse");
             e.Handled = true;
             return;
         }
@@ -4218,7 +4497,12 @@ public sealed partial class PageCanvas : FrameworkElement
                     ShapeDragTo(pos, PressureOf(e));
                 return;
             case DragMode.Draw:
-                if (_liveStroke != null) // drag active: promoted finger moves may report no button
+                // Single-owner feed: promoted mouse duplicates of a
+                // stylus/touch/raw-fed stroke drop out here, before
+                // pressure/time (silence takeover inside).
+                if (_liveStroke != null
+                    && ClaimInkFeed(e.StylusDevice != null
+                                        ? "stylus" : "mouse"))
                 {
                     // Collect EVERY stylus sample since the last event
                     // (coalesced packets: boards report faster than
@@ -4239,7 +4523,10 @@ public sealed partial class PageCanvas : FrameworkElement
                             {
                                 var pp = ScreenToPage(new Point(sp.X, sp.Y));
                                 var l = _liveStroke.Points[^1];
-                                if (Math.Abs(pp.X - l.X) + Math.Abs(pp.Y - l.Y) > 0.04)
+                                if (!InkDynamics.IsDuplicateSample(
+                                        l.X, l.Y,
+                                        _lastInkPagePos.X,
+                                        _lastInkPagePos.Y, pp.X, pp.Y))
                                 {
                                     double pressure = DynamicPressure(
                                         new InkPoint(pp.X, pp.Y),
@@ -4258,7 +4545,10 @@ public sealed partial class PageCanvas : FrameworkElement
                         var effective = _snapSegment != null ? SnapToEdge(pos) : pos;
                         var p = ScreenToPage(effective);
                         var last = _liveStroke.Points[^1];
-                        if (Math.Abs(p.X - last.X) + Math.Abs(p.Y - last.Y) > 0.04)
+                        if (!InkDynamics.IsDuplicateSample(
+                                last.X, last.Y,
+                                _lastInkPagePos.X, _lastInkPagePos.Y,
+                                p.X, p.Y))
                         {
                             double pressure = DynamicPressure(
                                 new InkPoint(p.X, p.Y), PressureOf(e),
@@ -4270,7 +4560,9 @@ public sealed partial class PageCanvas : FrameworkElement
                             added = true;
                         }
                     }
-                    _lastInkAt = now;
+                    // Time advances only on an accepted sample:
+                    // duplicates must not shrink the next interval.
+                    if (added) _lastInkAt = now;
                     if (added) AppendLiveInk(); // O(1) slice, no redraw
                 }
                 return;
@@ -4302,6 +4594,7 @@ public sealed partial class PageCanvas : FrameworkElement
     private void FinishLiveStroke()
     {
         FlushLiveInk();
+        _inkFeedOwner = null;
         if (_liveStroke == null) { ClearLiveInk(); return; }
         var stroke = _liveStroke;
         // Final stored points = the exact live curve samples the
@@ -4364,6 +4657,27 @@ public sealed partial class PageCanvas : FrameworkElement
                     stroke.Points = finalSamples;
                 // Single-point stroke stays a dot, never dropped.
             }
+            if (stroke.Kind == ShapeKind.Freehand
+                && stroke.Points.Count > 0)
+            {
+                // Width/pressure diagnostics (once per stroke):
+                // chosen width vs laid width from stored pressure.
+                double pSum = 0, pMin = 1, effSum = 0;
+                foreach (var pt in stroke.Points)
+                {
+                    pSum += pt.P;
+                    if (pt.P < pMin) pMin = pt.P;
+                    effSum += stroke.PressureSensitive
+                        ? stroke.Width * InkGeometry.WidthScale(
+                              pt.P, stroke.Profile)
+                        : stroke.Width;
+                }
+                int n = stroke.Points.Count;
+                DiagnosticsLog.StrokeSession(
+                    stroke.IsHighlighterInk ? "Highlighter"
+                        : stroke.Pen.ToString(),
+                    stroke.Width, effSum / n, pSum / n, pMin, n);
+            }
             StrokeCompleted?.Invoke(stroke);
             // Shape stays selected until unselect: colour/thickness/
             // move/resize from the shape tool right away (priority).
@@ -4379,7 +4693,10 @@ public sealed partial class PageCanvas : FrameworkElement
             == TabletDeviceType.Stylus;
         if (!penMouseUp && InkPointerUp("mouse", 0))
         { e.Handled = true; return; }
-        if (!penMouseUp && PinchUp("mouse", 0))
+        // Duplicate-flavour lift during touch pan/pinch: never
+        // release capture or pointer ownership from under it.
+        if (_pinchCandidate || _pinchActive
+            || (_panOwner?.StartsWith("touch:") ?? false))
         { e.Handled = true; return; }
         if (_touchWriting) { e.Handled = true; return; }
         base.OnMouseLeftButtonUp(e);
@@ -4413,20 +4730,9 @@ public sealed partial class PageCanvas : FrameworkElement
                 InvalidateVisual(); // duster gone on lift
                 break;
             case DragMode.SelectRect:
-            {
                 CancelOverlayPaint();
-                double minX = Math.Min(_selectRectStart.X, _selectRectCurrent.X);
-                double maxX = Math.Max(_selectRectStart.X, _selectRectCurrent.X);
-                double minY = Math.Min(_selectRectStart.Y, _selectRectCurrent.Y);
-                double maxY = Math.Max(_selectRectStart.Y, _selectRectCurrent.Y);
-                _selected.Clear();
-                if (maxX - minX > 2 || maxY - minY > 2)
-                    _selected.AddRange(Strokes.Where(s => ShapeGeometry.IntersectsRect(s, minX, minY, maxX, maxY)));
-                InvalidateSelectionBounds();
-                SelectionChanged?.Invoke();
-                InvalidateVisual();
+                FinishRect();
                 break;
-            }
             case DragMode.SelectLasso:
                 CancelOverlayPaint();
                 FinishLasso();
@@ -4440,6 +4746,7 @@ public sealed partial class PageCanvas : FrameworkElement
                 break;
         }
         _drag = DragMode.None;
+        ReleasePan("mouse"); // flushes coalesced pan notify
         _pointerOwner.Release();
         RaiseSlidingChanged(); // slide ended: cursor back
         e.Handled = true;
@@ -4508,6 +4815,7 @@ public sealed partial class PageCanvas : FrameworkElement
         base.OnMouseDown(e);
         if (e.ChangedButton == MouseButton.Middle)
         {
+            if (!ClaimPan("middle")) { e.Handled = true; return; }
             RaisePageInteraction();
             _drag = DragMode.MiddlePan;
             _pointerMoved = true;
@@ -4525,6 +4833,7 @@ public sealed partial class PageCanvas : FrameworkElement
         if (e.ChangedButton == MouseButton.Middle)
         {
             if (_drag == DragMode.MiddlePan) _drag = DragMode.None;
+            ReleasePan("middle");
             ReleaseMouseCapture();
             RaiseSlidingChanged();
             e.Handled = true;
@@ -4629,7 +4938,8 @@ public sealed partial class PageCanvas : FrameworkElement
 
     /// <summary>One finger begins ink/erase with the selected tool,
     /// exactly like the stylus path (same stroke, same commit).</summary>
-    private void BeginTouchInk(Point pos, double contactSize, int touchId)
+    private void BeginTouchInk(Point pos, double contactSize, int touchId,
+                               string flavour = "touch")
     {
         _liveStrokeStartedUtc = DateTime.UtcNow;
         WritingStarted?.Invoke(this, EventArgs.Empty);
@@ -4666,14 +4976,15 @@ public sealed partial class PageCanvas : FrameworkElement
         _liveStroke = NewStroke(snapped ? SnapToEdge(pos) : pos,
                                 InkDynamics.FingerPressure(contactSize));
         _drag = DragMode.Draw;
-        BeginInkTracking(pos);
+        BeginInkTracking(pos, flavour);
         BeginLiveInk();
     }
 
     private void MoveTouchInk(Point pos, double contactSize,
                               double? pressureOverride = null,
                               int packetCount = 1,
-                              bool lastPacket = true)
+                              bool lastPacket = true,
+                              string flavour = "touch")
     {
         if (_drag == DragMode.Erase)
         {
@@ -4694,18 +5005,28 @@ public sealed partial class PageCanvas : FrameworkElement
             {
                 int id = _touchWritingId ?? PromotedFingerId;
                 EndTouchInk();
-                BeginTouchInk(pos, contactSize, id);
+                BeginTouchInk(pos, contactSize, id, flavour);
                 return;
             }
         }
+        // Single-owner feed + dedupe BEFORE pressure/time: a
+        // duplicate flavour sample must not refresh _lastInkAt or
+        // _lastInkPagePos, or the next real sample's full step
+        // over a tiny interval reads as a speed spike and thins.
+        if (!ClaimInkFeed(flavour)) return;
+        var effective = _snapSegment != null ? SnapToEdge(pos) : pos;
+        var target = ScreenToPage(effective);
+        var last = _liveStroke.Points[^1];
+        if (InkDynamics.IsDuplicateSample(
+                last.X, last.Y,
+                _lastInkPagePos.X, _lastInkPagePos.Y,
+                target.X, target.Y))
+            return;
         var now = DateTime.UtcNow;
         double elapsedMs = Math.Max(1.0,
             (now - _lastInkAt).TotalMilliseconds);
         if (lastPacket) _lastInkAt = now;
         double sampleMs = elapsedMs / Math.Max(1, packetCount);
-        var effective = _snapSegment != null ? SnapToEdge(pos) : pos;
-        var target = ScreenToPage(effective);
-        var last = _liveStroke.Points[^1];
         double pressure = DynamicPressure(
             new InkPoint(target.X, target.Y),
             pressureOverride ?? InkDynamics.FingerPressure(contactSize),
@@ -4724,6 +5045,7 @@ public sealed partial class PageCanvas : FrameworkElement
 
     private void EndTouchInk()
     {
+        _inkFeedOwner = null;
         _touchWriting = false;
         _touchWritingId = null;
         _touchSuspended = false;
@@ -4773,7 +5095,8 @@ public sealed partial class PageCanvas : FrameworkElement
         _rawWriterId = pointerId;
         // Negative sentinel id: never collides with a WPF touch id;
         // adoption swaps in the real id when the touch event lands.
-        BeginTouchInk(pos, contactSize, -1000 - pointerId);
+        BeginTouchInk(pos, contactSize, -1000 - pointerId,
+                      flavour: "raw");
     }
 
     public void RawPointerMove(int pointerId, Point pos,
@@ -4793,7 +5116,8 @@ public sealed partial class PageCanvas : FrameworkElement
                 if (_touchWriting)
                     MoveTouchInk(pos, contactSize,
                                  packetCount: packetCount,
-                                 lastPacket: lastPacket);
+                                 lastPacket: lastPacket,
+                                 flavour: "raw");
                 break;
             case DragMode.Erase:
                 EraseAt(pos);
@@ -4808,10 +5132,11 @@ public sealed partial class PageCanvas : FrameworkElement
                 SelectDragTo(pos);
                 break;
             case DragMode.PointerPan:
-                if (!_swipeFired) SetPanFromDrag(pos, horizontal: false);
+                if (!_swipeFired && _panOwner == "mouse")
+                    SetPanFromDrag(pos, horizontal: false);
                 break;
             case DragMode.MiddlePan:
-                SetPanFromDrag(pos);
+                if (_panOwner == "middle") SetPanFromDrag(pos);
                 break;
             case DragMode.Laser:
                 AddLaserPoint(pos);
@@ -4822,7 +5147,13 @@ public sealed partial class PageCanvas : FrameworkElement
     public void RawPointerUp(int pointerId)
     {
         _rawPointersDown.Remove(pointerId);
-        if (_rawWriterId == pointerId) _rawWriterId = null;
+        if (_rawWriterId == pointerId)
+        {
+            _rawWriterId = null;
+            // Raw feed ended: the adopting touch flavour feeds
+            // from its next move, no silence wait.
+            ReleaseInkFeed("raw");
+        }
         // Lift/commit stays on the WPF touch path (one commit,
         // palm bookkeeping intact); raw only starts/feeds.
     }
@@ -5033,6 +5364,7 @@ public sealed partial class PageCanvas : FrameworkElement
             // actually in progress — never restore a stale offset.)
             bool wasPanning = _touchId != null && !_touchWriting &&
                               !_touchEditing;
+            if (_touchId is int panId) ReleasePan($"touch:{panId}");
             _touchId = null;
             _touchVelocity = new Vector(0, 0);
             if (wasPanning && ViewOffset != _touchStartOffset)
@@ -5043,6 +5375,10 @@ public sealed partial class PageCanvas : FrameworkElement
             return;
         }
         if (_touches.Count != 1) return;
+        // Single pan owner: a touch landing during a mouse/middle
+        // pan is tracked only (a second touch may still form a
+        // pinch above, which takes the view over cleanly).
+        if (_panOwner is "mouse" or "middle") return;
 
         var action = FingerLogic.Decide(Tool, _touches.Count,
                                         StylusWriting, PageSwapPending);
@@ -5100,6 +5436,7 @@ public sealed partial class PageCanvas : FrameworkElement
             return;
         }
         // Pointer (and shapes): one finger pans/swipes.
+        if (!ClaimPan($"touch:{e.TouchDevice.Id}")) return;
         _touchId = e.TouchDevice.Id;
         _touchLast = pos;
         _touchStart = pos;
@@ -5297,6 +5634,7 @@ public sealed partial class PageCanvas : FrameworkElement
         }
         if (Tool == ToolKind.Pointer)
         {
+            if (!ClaimPan($"touch:{id}")) return;
             _touchId = id;
             _touchLast = contact.Pos;
             _touchStart = contact.Pos;
@@ -5438,9 +5776,10 @@ public sealed partial class PageCanvas : FrameworkElement
         }
         _touchId = null;
         _touchPanning = false;
+        ReleasePan($"touch:{e.TouchDevice.Id}");
         if (_touchSwipeFired) _touchVelocity = new Vector(0, 0);
         if (_touchVelocity.Length > 60 && LockMode != MoveLock.Locked &&
-            Tool == ToolKind.Pointer)
+            Tool == ToolKind.Pointer && ClaimPan("inertia"))
         {
             _inertiaVelocity = _touchVelocity;
             _inertiaTimer.Start();

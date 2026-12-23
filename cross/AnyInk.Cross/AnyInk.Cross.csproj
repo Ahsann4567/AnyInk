@@ -5,7 +5,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <LangVersion>latest</LangVersion>
     <RootNamespace>AnyInk.Cross</RootNamespace>
-    <Version>1.0.9</Version>
+    <Version>1.0.10</Version>
     <NoWarn>CA1416</NoWarn>
   </PropertyGroup>
   <!-- Shared pure core from the Windows app: same Models, same .ink

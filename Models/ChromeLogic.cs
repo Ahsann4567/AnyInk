@@ -13,6 +13,24 @@ public static class ChromeLogic
     public static bool IsTap(double dx, double dy) =>
         Math.Sqrt(dx * dx + dy * dy) <= TapThreshold;
 
+    /// <summary>
+    /// Canonical child order for a toolbar panel: identity when
+    /// not flipped, exact reverse when flipped. Flip is a physical
+    /// reorder of the existing children (toolbar, colour dots,
+    /// thickness circles) from their captured canonical order —
+    /// never a mirror transform — so every icon and label stays
+    /// upright and readable, and flipping back restores the exact
+    /// original order.
+    /// </summary>
+    public static int[] ToolbarOrder(int childCount, bool flipped)
+    {
+        if (childCount <= 0) return Array.Empty<int>();
+        var order = new int[childCount];
+        for (int i = 0; i < childCount; i++)
+            order[i] = flipped ? childCount - 1 - i : i;
+        return order;
+    }
+
     /// <summary>Clamps a floating element's top-left inside the stage.</summary>
     public static (double X, double Y) ClampPosition(
         double x, double y, double elementW, double elementH,

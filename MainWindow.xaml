@@ -362,6 +362,7 @@
                     <StackPanel DockPanel.Dock="Bottom" Margin="0,8,0,0">
                         <Slider x:Name="PageSlider" Minimum="1" Maximum="1" Value="1"
                                 IsSnapToTickEnabled="True" TickFrequency="1"
+                                SmallChange="1" LargeChange="1"
                                 ToolTip="Slide changer" ValueChanged="PageSlider_ValueChanged"/>
                         <Grid Margin="0,6,0,0">
                             <Grid.ColumnDefinitions>
@@ -718,7 +719,7 @@
                                     <ColumnDefinition Width="Auto"/>
                                 </Grid.ColumnDefinitions>
                                 <Slider x:Name="ShapeThickSlider" Minimum="0.5" Maximum="24"
-                                        TickFrequency="0.1" IsSnapToTickEnabled="True"
+                                        SmallChange="0.1" LargeChange="1"
                                         VerticalAlignment="Center"
                                         ToolTip="Shape thickness — drag to change, works live"/>
                                 <Grid Grid.Column="1" Width="52" Height="52" Margin="10,0,0,0"
@@ -780,8 +781,8 @@
                                     <Button x:Name="TableCreateBtn" Content="Create table"
                                             Style="{StaticResource LabelButton}" MinHeight="52"
                                             Margin="0,10,0,0" FontSize="15" FontWeight="Bold"
-                                            ToolTip="Create the table on the page, then drag it with Pointer"/>
-                                    <TextBlock Text="Or drag on the page to size it. Pointer drag moves it."
+                                            ToolTip="Create the table on the page, then drag inside it to move (Shapes stays selected)"/>
+                                    <TextBlock Text="Or drag on the page to size it. Drag inside the table to move it; handles resize it."
                                                Foreground="{StaticResource MutedBrush}" FontSize="11.5"
                                                Margin="2,7,0,0" TextWrapping="Wrap"/>
                                 </StackPanel>
@@ -818,7 +819,7 @@
                                                  Margin="0,10,0,0"
                                                  ToolTip="Colour wheel — tap a segment, dark outside to light inside"/>
                             <Slider x:Name="ShapeBrightnessSlider" Minimum="0.02"
-                                    Maximum="1" Value="1" Margin="0,6,0,0"
+                                    Maximum="1" Value="1" SmallChange="0.02" LargeChange="0.1" Margin="0,6,0,0"
                                     ToolTip="Colour brightness"/>
                             <Grid Margin="0,8,0,0">
                                 <Grid.ColumnDefinitions>
@@ -1001,7 +1002,7 @@
                                     <ColumnDefinition Width="Auto"/>
                                 </Grid.ColumnDefinitions>
                                 <Slider x:Name="PenThickSlider" Minimum="0.5" Maximum="24"
-                                        TickFrequency="0.1" IsSnapToTickEnabled="True"
+                                        SmallChange="0.1" LargeChange="1"
                                         VerticalAlignment="Center"
                                         ToolTip="Pen thickness"/>
                                 <Grid Grid.Column="1" Width="52" Height="52" Margin="10,0,0,0"
@@ -1035,7 +1036,7 @@
                                     <TextBlock Text="Stamp size" Foreground="{StaticResource TextBrush}"
                                                FontSize="12.5" FontWeight="Bold" Margin="4,8,0,2"/>
                                     <Slider x:Name="StampSizeSlider" Minimum="4" Maximum="72"
-                                            TickFrequency="1" IsSnapToTickEnabled="True"
+                                            SmallChange="1" LargeChange="5"
                                             VerticalAlignment="Center"
                                             ToolTip="Stamp size — tiny stars to big markers"/>
                                 </StackPanel>
@@ -1076,7 +1077,7 @@
                             <Grid Margin="0,7,0,2">
                                 <Path Data="{StaticResource IconSun}" Width="17" Height="17" Stretch="Uniform" Stroke="{StaticResource TextBrush}" StrokeThickness="2.2" StrokeStartLineCap="Round" StrokeEndLineCap="Round" ToolTip="Brightness"/>
                             </Grid>
-                            <Slider x:Name="BrightnessSlider" Minimum="0.02" Maximum="1" Value="1"
+                            <Slider x:Name="BrightnessSlider" Minimum="0.02" Maximum="1" Value="1" SmallChange="0.02" LargeChange="0.1"
                                     ToolTip="Colour brightness"/>
                             <Grid Margin="0,8,0,0">
                                 <Grid.ColumnDefinitions>
@@ -1128,7 +1129,7 @@
                                     <ColumnDefinition Width="Auto"/>
                                 </Grid.ColumnDefinitions>
                                 <Slider x:Name="HlThickSlider" Minimum="2" Maximum="64"
-                                        TickFrequency="0.5" IsSnapToTickEnabled="True"
+                                        SmallChange="0.5" LargeChange="5"
                                         VerticalAlignment="Center"
                                         ToolTip="Highlighter thickness"/>
                                 <Grid Grid.Column="1" Width="52" Height="52" Margin="10,0,0,0"
@@ -1182,7 +1183,7 @@
                             <Grid Margin="0,7,0,2">
                                 <Path Data="{StaticResource IconSun}" Width="17" Height="17" Stretch="Uniform" Stroke="{StaticResource TextBrush}" StrokeThickness="2.2" StrokeStartLineCap="Round" StrokeEndLineCap="Round" ToolTip="Brightness"/>
                             </Grid>
-                            <Slider x:Name="HlBrightnessSlider" Minimum="0.02" Maximum="1" Value="1"
+                            <Slider x:Name="HlBrightnessSlider" Minimum="0.02" Maximum="1" Value="1" SmallChange="0.02" LargeChange="0.1"
                                     ToolTip="Colour brightness"/>
                             <Grid Margin="0,8,0,0">
                                 <Grid.ColumnDefinitions>
@@ -1306,6 +1307,72 @@
                 </StackPanel>
             </Border>
 
+            <!-- Movement menu: Free / Vertical only / Locked, plus
+                 Flip toolbar. Fullscreen default is portrait
+                 Vertical only, landscape Locked; a manual choice
+                 here (or K) sticks across pages and fullscreen. -->
+            <Border x:Name="LockPop" Visibility="Collapsed" HorizontalAlignment="Left"
+                    VerticalAlignment="Bottom" Width="320" Margin="900,0,0,72"
+                    Background="{StaticResource PanelBrush}" BorderBrush="{StaticResource BorderBrush2}"
+                    BorderThickness="1" CornerRadius="14" Padding="14">
+                <Border.Effect>
+                    <DropShadowEffect BlurRadius="24" ShadowDepth="5" Opacity="0.5" Color="Black"/>
+                </Border.Effect>
+                <StackPanel>
+                    <TextBlock Text="PAGE MOVEMENT" Foreground="{StaticResource MutedBrush}" FontSize="11"
+                               FontWeight="Bold" Margin="0,0,0,9"/>
+                    <Button x:Name="LockFreeBtn" Style="{StaticResource LabelButton}"
+                            MinHeight="58" Margin="0,0,0,7" HorizontalContentAlignment="Left"
+                            ToolTip="Free: page pans in every direction"
+                            Click="LockFree_Click">
+                        <StackPanel Orientation="Horizontal">
+                            <Path Data="{StaticResource IconUnlock}" Width="26" Height="26" Stretch="Uniform" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="1.9" StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Fill="Transparent" VerticalAlignment="Center"/>
+                            <StackPanel Margin="12,0,0,0" VerticalAlignment="Center">
+                                <TextBlock Text="Free" FontWeight="Bold" FontSize="13.5"/>
+                                <TextBlock Text="Page pans in every direction" FontSize="11.5" Opacity="0.75"/>
+                            </StackPanel>
+                        </StackPanel>
+                    </Button>
+                    <Button x:Name="LockVerticalBtn" Style="{StaticResource LabelButton}"
+                            MinHeight="58" Margin="0,0,0,7" HorizontalContentAlignment="Left"
+                            ToolTip="Vertical only: page moves up/down, never left/right (fullscreen portrait default)"
+                            Click="LockVertical_Click">
+                        <StackPanel Orientation="Horizontal">
+                            <Path Data="{StaticResource IconVertical}" Width="26" Height="26" Stretch="Uniform" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="1.9" StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Fill="Transparent" VerticalAlignment="Center"/>
+                            <StackPanel Margin="12,0,0,0" VerticalAlignment="Center">
+                                <TextBlock Text="Vertical only" FontWeight="Bold" FontSize="13.5"/>
+                                <TextBlock Text="Up/down only, never left/right" FontSize="11.5" Opacity="0.75"/>
+                            </StackPanel>
+                        </StackPanel>
+                    </Button>
+                    <Button x:Name="LockLockedBtn" Style="{StaticResource LabelButton}"
+                            MinHeight="58" Margin="0,0,0,7" HorizontalContentAlignment="Left"
+                            ToolTip="Locked: page fixed; annotations still move/resize with Select (fullscreen landscape default)"
+                            Click="LockLocked_Click">
+                        <StackPanel Orientation="Horizontal">
+                            <Path Data="{StaticResource IconLock}" Width="26" Height="26" Stretch="Uniform" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="1.9" StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Fill="Transparent" VerticalAlignment="Center"/>
+                            <StackPanel Margin="12,0,0,0" VerticalAlignment="Center">
+                                <TextBlock Text="Locked" FontWeight="Bold" FontSize="13.5"/>
+                                <TextBlock Text="Page fixed; ink still editable" FontSize="11.5" Opacity="0.75"/>
+                            </StackPanel>
+                        </StackPanel>
+                    </Button>
+                    <Border Style="{StaticResource Divider}" Width="Auto" Height="1" Margin="0,4,0,11"/>
+                    <Button x:Name="FlipToolbarBtn" Style="{StaticResource LabelButton}"
+                            MinHeight="58" HorizontalContentAlignment="Left"
+                            ToolTip="Flip toolbar: mirror the toolbar left-right (icons stay upright); remembered"
+                            Click="FlipToolbar_Click">
+                        <StackPanel Orientation="Horizontal">
+                            <Path Data="{StaticResource IconFlipToolbar}" Width="26" Height="26" Stretch="Uniform" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="1.9" StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Fill="Transparent" VerticalAlignment="Center"/>
+                            <StackPanel Margin="12,0,0,0" VerticalAlignment="Center">
+                                <TextBlock Text="Flip toolbar" FontWeight="Bold" FontSize="13.5"/>
+                                <TextBlock x:Name="FlipToolbarStateText" Text="Mirror the toolbar left-right" FontSize="11.5" Opacity="0.75"/>
+                            </StackPanel>
+                        </StackPanel>
+                    </Button>
+                </StackPanel>
+            </Border>
+
             <!-- About -->
             <Border x:Name="AboutOverlay" Visibility="Collapsed" HorizontalAlignment="Center"
                     VerticalAlignment="Center" Width="430"
@@ -1405,7 +1472,7 @@
                     <Grid Margin="0,8,0,2">
                         <Path Data="{StaticResource IconSun}" Width="17" Height="17" Stretch="Uniform" Stroke="{StaticResource TextBrush}" StrokeThickness="2.2" StrokeStartLineCap="Round" StrokeEndLineCap="Round" ToolTip="Brightness"/>
                     </Grid>
-                    <Slider x:Name="PageBrightnessSlider" Minimum="0.02" Maximum="1" Value="1"
+                    <Slider x:Name="PageBrightnessSlider" Minimum="0.02" Maximum="1" Value="1" SmallChange="0.02" LargeChange="0.1"
                             ToolTip="Page colour brightness"/>
                     <!-- Exact colour code + eyedropper: sample any part
                          of the slide, or type the hex code directly. -->
@@ -1464,7 +1531,7 @@
                               StrokeEndLineCap="Round" Fill="Transparent"/>
                     </Button>
                     <Button Style="{StaticResource ToolButton}" Width="44" Height="44"
-                            ToolTip="Done: deselect and keep writing"
+                            ToolTip="Done: deselect (Shapes stays in Shapes)"
                             Click="DoneSelection_Click">
                         <Path Data="{StaticResource IconCheck}" Width="21" Height="21" Stretch="Uniform"
                               Stroke="#86EFAC"
@@ -1674,7 +1741,7 @@
                     <Border Style="{StaticResource Divider}"/>
 
                     <Button x:Name="LockBtn" Style="{StaticResource ToolButton}"
-                            ToolTip="Movement: Free — click to cycle Free / Vertical only / Locked (K)"
+                            ToolTip="Movement: Free — click for movement menu (K cycles Free / Vertical only / Locked)"
                             Click="Lock_Click">
                         <Path x:Name="LockIcon" Data="{StaticResource IconUnlock}" Width="17" Height="17"
                               Stretch="Uniform"

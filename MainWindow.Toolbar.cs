@@ -1,6 +1,7 @@
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Shapes;
@@ -53,6 +54,13 @@ public partial class MainWindow
     private bool _selectionLasso = true; // Lasso is the priority
     private ToolKind _tool = ToolKind.Pen;
     private bool _toolUiSynced; // first SelectTool always syncs
+    // Flip toolbar (teacher request): physical reorder of the
+    // canonical children, persisted. Canonical lists are captured
+    // once at build, before the first flip is applied.
+    private bool _toolbarFlipped;
+    private List<UIElement>? _toolbarCanonical;
+    private List<UIElement>? _colourCanonical;
+    private List<UIElement>? _thicknessCanonical;
 
     private int SelectedSlot
     {
@@ -104,6 +112,15 @@ public partial class MainWindow
     // instantly in memory, disk is written once the hand pauses.
     private DispatcherTimer? _inkSaveTimer;
     private bool _syncingThickness;
+    // Thickness slider drags are LIGHT per sample (field + canvas
+    // + preview dot/label only); the heavy sync — selection
+    // restyle + undo entry, all-slider sync, settings save — is
+    // deferred to drag completion / a short pause, once with the
+    // final value instead of per sample.
+    private DispatcherTimer? _thicknessCommitTimer;
+    private bool _pendingPenCommit;
+    private bool _pendingHlCommit;
+    private bool _pendingShapeCommit;
 
     private void BuildToolbar()
     {
@@ -128,6 +145,7 @@ public partial class MainWindow
         _stamp = settings.Stamp;
         _stampSize = settings.StampSize;
         _selectionLasso = settings.SelectionLasso;
+        _toolbarFlipped = settings.ToolbarFlipped;
 
         _inkSaveTimer = new DispatcherTimer
         { Interval = TimeSpan.FromMilliseconds(450) };
@@ -141,7 +159,8 @@ public partial class MainWindow
         BuildSlotGrid(ShapeSlotPanel); // same front five, shapes picker
 
         // Toolbar three circles: small/medium/large for the active
-        // tool (pen presets, or highlighter presets while it is active).
+        // tool (pen presets, highlighter presets while it is
+        // active, shape presets 2/4.5/8 while Shapes is active).
         for (int i = 0; i < 3; i++)
             ThicknessPanel?.Children.Add(MakeThicknessCircle(i));
 
@@ -231,25 +250,40 @@ public partial class MainWindow
         UpdateShapeButtons();
         InitTablePanel();
 
-        // Thickness sliders: direct ValueChanged handlers, no binding
-        // round-trip, so dragging is lag-free.
+        // Thickness sliders: direct ValueChanged handlers, no
+        // binding round-trip, LIGHT per sample (see
+        // ScheduleThicknessCommit). No tick snap while dragging:
+        // the value is continuous under the finger and rounds
+        // once when the drag completes.
         if (PenThickSlider != null)
+        {
             PenThickSlider.ValueChanged += (_, e) =>
             {
-                if (!_syncingThickness) SetPenThickness(e.NewValue);
+                if (!_syncingThickness)
+                    SetPenThickness(e.NewValue, light: true);
             };
+            RoundSliderOnDragCompleted(PenThickSlider, 0.1);
+        }
         if (HlThickSlider != null)
+        {
             HlThickSlider.ValueChanged += (_, e) =>
             {
-                if (!_syncingThickness) SetHighlighterThickness(e.NewValue);
+                if (!_syncingThickness)
+                    SetHighlighterThickness(e.NewValue, light: true);
             };
+            RoundSliderOnDragCompleted(HlThickSlider, 0.5);
+        }
         // Shapes picker slider: shape/geometry thickness, its own
         // value beyond the front three circles.
         if (ShapeThickSlider != null)
+        {
             ShapeThickSlider.ValueChanged += (_, e) =>
             {
-                if (!_syncingThickness) SetShapeThickness(e.NewValue);
+                if (!_syncingThickness)
+                    SetShapeThickness(e.NewValue, light: true);
             };
+            RoundSliderOnDragCompleted(ShapeThickSlider, 0.1);
+        }
 
         if (StampSizeSlider != null)
         {
@@ -262,6 +296,7 @@ public partial class MainWindow
                 if (Canvas != null) Canvas.StampHalfSize = _stampSize;
                 ScheduleInkSave();
             };
+            RoundSliderOnDragCompleted(StampSizeSlider, 1.0);
         }
 
         if (Canvas != null)
@@ -306,6 +341,81 @@ public partial class MainWindow
         if (RadialCanvas != null)
             RadialCanvas.MouseLeftButtonDown += (_, _) => ClosePopovers();
         WireToolPressButtons();
+        // Capture canonical order, then apply the persisted flip
+        // before InitDock/InitResponsive collect/anchor anything,
+        // so dock centres and popover anchors start correct.
+        CaptureCanonicalToolbar();
+        ApplyToolbarFlip(reanchor: false);
+    }
+
+    // ----- Flip toolbar (mirror order, icons upright) -----
+
+    private void CaptureCanonicalToolbar()
+    {
+        if (_toolbarCanonical != null) return; // once, pre-flip
+        _toolbarCanonical = ToolbarContent?.Children
+            .Cast<UIElement>().ToList();
+        _colourCanonical = ColorPanel?.Children
+            .Cast<UIElement>().ToList();
+        _thicknessCanonical = ThicknessPanel?.Children
+            .Cast<UIElement>().ToList();
+    }
+
+    private static void ReorderPanel(Panel? panel,
+                                     List<UIElement>? canonical,
+                                     bool flipped)
+    {
+        if (panel == null || canonical == null) return;
+        panel.Children.Clear();
+        foreach (int i in ChromeLogic.ToolbarOrder(
+                     canonical.Count, flipped))
+            panel.Children.Add(canonical[i]);
+    }
+
+    /// <summary>Flip = reorder the existing children in exact
+    /// reverse canonical order (toolbar + front colours +
+    /// thickness circles). No mirror transform and no
+    /// FlowDirection, so icons/text stay upright; handlers, dock
+    /// wiring and selection state ride along on the same elements.
+    /// After a live toggle the dock items, active dot, label and
+    /// every popover anchor are recomputed from the new layout
+    /// (same size, so SizeChanged alone would never fire).</summary>
+    private void ApplyToolbarFlip(bool reanchor)
+    {
+        CaptureCanonicalToolbar();
+        ReorderPanel(ToolbarContent, _toolbarCanonical,
+                     _toolbarFlipped);
+        ReorderPanel(ColorPanel, _colourCanonical, _toolbarFlipped);
+        ReorderPanel(ThicknessPanel, _thicknessCanonical,
+                     _toolbarFlipped);
+        if (!reanchor) return;
+        ReanchorAfterFlip();
+        // Layout may settle a frame later (UiScale transform):
+        // re-anchor once more at Loaded priority, like the dock
+        // label recentring.
+        Dispatcher.BeginInvoke(
+            System.Windows.Threading.DispatcherPriority.Loaded,
+            new Action(ReanchorAfterFlip));
+    }
+
+    private void ReanchorAfterFlip()
+    {
+        if (_closing) return;
+        ToolbarContent?.UpdateLayout();
+        RefreshDockItems();       // centres in the new order
+        PositionDockIndicator();  // active dot under its tool
+        PositionDockLabel();      // label pill over its icon
+        EndDockHover();           // glow never points at old spot
+        ApplyResponsive();        // popovers re-anchor to buttons
+        AnchorToolbar();          // still fixed bottom-centre
+    }
+
+    private void FlipToolbar_Click(object sender, RoutedEventArgs e)
+    {
+        _toolbarFlipped = !_toolbarFlipped;
+        ApplyToolbarFlip(reanchor: true);
+        UpdateLockMenuButtons();
+        ScheduleInkSave(); // persisted in ink settings
     }
 
     // ----- Tool buttons apply on PRESS (weak-PC tap report) -----
@@ -428,6 +538,7 @@ public partial class MainWindow
         Stamp = _stamp,
         StampSize = _stampSize,
         SelectionLasso = _selectionLasso,
+        ToolbarFlipped = _toolbarFlipped,
     });
 
     private void ScheduleInkSave()
@@ -439,6 +550,7 @@ public partial class MainWindow
     /// <summary>Flush a pending debounced save (window closing).</summary>
     private void FlushInkSettings()
     {
+        FlushThicknessCommit(); // deferred slider sync, then save
         if (_inkSaveTimer?.IsEnabled == true)
         {
             _inkSaveTimer.Stop();
@@ -792,12 +904,18 @@ public partial class MainWindow
             Content = circle,
             ToolTip = $"{names[index]} thickness " +
                 $"(pen {InkPalette.PenThicknessPresets[index]:0.#} / " +
-                $"highlighter {InkPalette.HighlighterThicknessPresets[index]:0.#})"
+                $"highlighter {InkPalette.HighlighterThicknessPresets[index]:0.#} / " +
+                $"shape {InkPalette.ShapeThicknessPresets[index]:0.#})"
         };
         void Apply()
         {
+            // Front circles follow the active tool: in Shapes they
+            // modify shape thickness (selected shape/table too,
+            // via SetShapeThickness), never pen thickness.
             if (_tool == ToolKind.Highlighter)
                 SetHighlighterThickness(InkPalette.HighlighterThicknessPresets[index]);
+            else if (_tool == ToolKind.Shapes)
+                SetShapeThickness(InkPalette.ShapeThicknessPresets[index]);
             else
                 SetPenThickness(InkPalette.PenThicknessPresets[index]);
         }
@@ -814,14 +932,21 @@ public partial class MainWindow
         return button;
     }
 
-    private void SetPenThickness(double thickness)
+    private void SetPenThickness(double thickness, bool light = false)
     {
         _thickness = InkPalette.ClampPenThickness(thickness);
         foreach (var t in Enum.GetValues<PenType>())
             _thicknessByType[t] = _thickness; // same for every pen
+        if (Canvas != null) Canvas.CurrentThickness = _thickness;
+        if (light)
+        {
+            UpdateThicknessPreview();
+            ScheduleThicknessCommit(pen: true);
+            return;
+        }
+        _pendingPenCommit = false;
         if (Canvas != null)
         {
-            Canvas.CurrentThickness = _thickness;
             // Selected shape/art takes the new thickness too (edit).
             if (Canvas.ApplySelectionStyle(null, _thickness) is { } items)
             {
@@ -835,21 +960,37 @@ public partial class MainWindow
         ScheduleInkSave();
     }
 
-    private void SetHighlighterThickness(double thickness)
+    private void SetHighlighterThickness(double thickness,
+                                         bool light = false)
     {
         _highlighterThickness = InkPalette.ClampHighlighterThickness(thickness);
         if (Canvas != null)
             Canvas.HighlighterThickness = _highlighterThickness;
+        if (light)
+        {
+            UpdateThicknessPreview();
+            ScheduleThicknessCommit(hl: true);
+            return;
+        }
+        _pendingHlCommit = false;
         SyncThicknessUi();
         ScheduleInkSave();
     }
 
-    private void SetShapeThickness(double thickness)
+    private void SetShapeThickness(double thickness,
+                                   bool light = false)
     {
         _shapeThickness = InkPalette.ClampShapeThickness(thickness);
+        if (Canvas != null) Canvas.ShapeThickness = _shapeThickness;
+        if (light)
+        {
+            UpdateThicknessPreview();
+            ScheduleThicknessCommit(shape: true);
+            return;
+        }
+        _pendingShapeCommit = false;
         if (Canvas != null)
         {
-            Canvas.ShapeThickness = _shapeThickness;
             // Selected shape/geometry art takes it too (edit).
             var shapes = Canvas.SelectedStrokes
                 .Where(s => s.IsShape).ToList();
@@ -880,6 +1021,15 @@ public partial class MainWindow
         }
         finally { _syncingThickness = false; }
 
+        UpdateThicknessPreview();
+        UpdateThicknessButtons();
+    }
+
+    /// <summary>Preview dots + value labels only: the light
+    /// per-sample slider-drag update (no slider sets, no toolbar
+    /// circles, no selection restyle).</summary>
+    private void UpdateThicknessPreview()
+    {
         var (widthFactor, _) = PenTypeInfo.Of(_penType);
         double penDot = InkPalette.PreviewDotDiameter(_thickness * widthFactor);
         if (PenPreviewDot != null)
@@ -905,22 +1055,98 @@ public partial class MainWindow
             ShapeThickValue.Text = $"Shape thickness {_shapeThickness:0.0}";
         if (HlThickValue != null)
             HlThickValue.Text = $"Thickness {_highlighterThickness:0.0}";
-        UpdateThicknessButtons();
+    }
+
+    /// <summary>Defer the heavy thickness sync (selection
+    /// restyle + undo, all-slider sync, settings save) until the
+    /// drag completes or pauses: once with the final value.</summary>
+    private void ScheduleThicknessCommit(bool pen = false,
+                                         bool hl = false,
+                                         bool shape = false)
+    {
+        _pendingPenCommit |= pen;
+        _pendingHlCommit |= hl;
+        _pendingShapeCommit |= shape;
+        if (_thicknessCommitTimer == null)
+        {
+            _thicknessCommitTimer = new DispatcherTimer
+            {
+                Interval = TimeSpan.FromMilliseconds(300)
+            };
+            _thicknessCommitTimer.Tick += (_, _) =>
+                FlushThicknessCommit();
+        }
+        _thicknessCommitTimer.Stop();
+        _thicknessCommitTimer.Start();
+    }
+
+    private void FlushThicknessCommit()
+    {
+        _thicknessCommitTimer?.Stop();
+        bool pen = _pendingPenCommit;
+        bool shape = _pendingShapeCommit;
+        bool any = pen || shape || _pendingHlCommit;
+        _pendingPenCommit = _pendingHlCommit
+            = _pendingShapeCommit = false;
+        if (!any) return;
+        if (Canvas != null && pen
+            && Canvas.ApplySelectionStyle(null, _thickness)
+               is { } penItems)
+        {
+            PushUndo(new UndoEntry(new(), new(), penItems));
+            ScheduleAutosave();
+        }
+        if (Canvas != null && shape
+            && Canvas.SelectedStrokes.Any(st => st.IsShape)
+            && Canvas.ApplySelectionStyle(null, _shapeThickness,
+                                          shapesOnly: true)
+               is { } shapeItems)
+        {
+            PushUndo(new UndoEntry(new(), new(), shapeItems));
+            ScheduleAutosave();
+        }
+        SyncThicknessUi();
+        ScheduleInkSave();
+    }
+
+    /// <summary>No tick snap while dragging; round to the tidy
+    /// step once the thumb drag completes, then commit the
+    /// deferred sync immediately.</summary>
+    private void RoundSliderOnDragCompleted(Slider slider,
+                                            double step)
+    {
+        slider.AddHandler(Thumb.DragCompletedEvent,
+            new DragCompletedEventHandler((_, _) =>
+            {
+                double rounded = Math.Round(slider.Value / step)
+                                 * step;
+                if (Math.Abs(rounded - slider.Value) > 1e-9)
+                    slider.Value = rounded; // light handler fires
+                FlushThicknessCommit();
+            }));
     }
 
     private string? _thicknessSig;
     private void UpdateThicknessButtons()
     {
-        bool hl = _tool == ToolKind.Highlighter;
-        string sig = hl + "|" + _thickness + "|" + _highlighterThickness;
+        // Circles mirror the active tool's thickness: pen,
+        // highlighter, or shape (Shapes presets 2/4.5/8).
+        var (presets, value) = _tool switch
+        {
+            ToolKind.Highlighter =>
+                (InkPalette.HighlighterThicknessPresets,
+                 _highlighterThickness),
+            ToolKind.Shapes =>
+                (InkPalette.ShapeThicknessPresets, _shapeThickness),
+            _ => (InkPalette.PenThicknessPresets, _thickness),
+        };
+        string sig = _tool + "|" + _thickness + "|"
+            + _highlighterThickness + "|" + _shapeThickness;
         if (sig == _thicknessSig) return;
         _thicknessSig = sig;
         // Nearest circle lights for ANY slider value: front
         // circles and slider are one synced state, never blank.
-        int active = InkPalette.NearestPresetIndex(
-            hl ? InkPalette.HighlighterThicknessPresets
-               : InkPalette.PenThicknessPresets,
-            hl ? _highlighterThickness : _thickness);
+        int active = InkPalette.NearestPresetIndex(presets, value);
         foreach (var (button, dot, index) in _thicknessButtons)
         {
             SetToolButtonActive(button, index == active);
@@ -1922,6 +2148,7 @@ public partial class MainWindow
         if (EraserPop is { Visibility: Visibility.Visible }) EraserPop.Visibility = Visibility.Collapsed;
         if (SelectPop is { Visibility: Visibility.Visible }) SelectPop.Visibility = Visibility.Collapsed;
         if (ShapesPop is { Visibility: Visibility.Visible }) ShapesPop.Visibility = Visibility.Collapsed;
+        if (LockPop is { Visibility: Visibility.Visible }) LockPop.Visibility = Visibility.Collapsed;
         if (RadialCanvas is { Visibility: Visibility.Visible }) RadialCanvas.Visibility = Visibility.Collapsed;
         if (PageColourPop is { Visibility: Visibility.Visible }) PageColourPop.Visibility = Visibility.Collapsed;
     }
@@ -1961,7 +2188,11 @@ public partial class MainWindow
                 if (_doc == null || Canvas == null) return;
                 ClosePopovers();
                 Canvas.CreateTable(_tableRows, _tableCols);
-                SelectTool(ToolKind.Pointer);
+                // Stay in Shapes with the table selected: interior/
+                // grid drag moves it, handles scale it, front
+                // colour/thickness modify it, Done stays in Shapes.
+                // (No Pointer switch; Pointer line-modify unchanged.)
+                SelectTool(ToolKind.Shapes);
             };
         Sync();
     }
@@ -1986,7 +2217,7 @@ public partial class MainWindow
         if (ShapeHintText != null)
             ShapeHintText.Text = !_intelligentShapes &&
                     _shape == ShapeKind.Table
-                ? "Choose rows and columns, Create table, then drag it with Pointer. Or drag on the page to size it."
+                ? "Choose rows and columns, Create table, then drag inside it to move, handles to resize. Or drag on the page to size it."
                 : _intelligentShapes
                 ? "Draw a rough shape freehand — it snaps perfect. Click an existing shape to select and modify it here."
                 : "Drag empty area to draw. Click an existing shape to select it, then change colour/thickness here.";

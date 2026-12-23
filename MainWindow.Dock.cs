@@ -276,9 +276,9 @@ public partial class MainWindow
     }
 
     /// <summary>Label to show for a dock item right now. Thickness
-    /// circles show their point value ("1 pt" / "2 pt" / "3 pt", the
-    /// actual value a click sets — highlighter levels while it is
-    /// active), never the word "Thickness". Colour buttons have NO
+    /// circles show their point value (the actual value a click
+    /// sets — pen, highlighter or shape levels for the active
+    /// tool), never the word "Thickness". Colour buttons have NO
     /// name label (empty = show nothing). Everything else uses its
     /// cached short label (Undo/Redo included).</summary>
     private string DockLabelFor(DockItem item)
@@ -289,9 +289,14 @@ public partial class MainWindow
                          out int index) &&
             index >= 0 && index < InkPalette.PenThicknessPresets.Length)
         {
-            double pt = _tool == ToolKind.Highlighter
-                ? InkPalette.HighlighterThicknessPresets[index]
-                : InkPalette.PenThicknessPresets[index];
+            double pt = _tool switch
+            {
+                ToolKind.Highlighter =>
+                    InkPalette.HighlighterThicknessPresets[index],
+                ToolKind.Shapes =>
+                    InkPalette.ShapeThicknessPresets[index],
+                _ => InkPalette.PenThicknessPresets[index],
+            };
             return DockLogic.ThicknessLabel(pt);
         }
         // Pen / Shapes labels name the armed subtype (the badge on

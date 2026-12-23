@@ -2,36 +2,75 @@ namespace AhsAnnotate.Models;
 
 /// <summary>
 /// Real-pen dynamics baked into stored pressure at capture time (pure,
-/// headless-testable): a fast stroke thins like a brush/fountain pen
-/// lifting through the move, a slow deliberate stroke lays full ink.
-/// This gives finger/mouse ink (constant reported pressure) the same
-/// living width as stylus ink, and adds velocity taper on top of real
-/// stylus pressure. The result is stored in InkPoint.P, so screen,
-/// autosave, project file and export all show identical dynamics.
+/// headless-testable). ONLY the brush thins with velocity (a fast
+/// flick lifts to a hairline, a slow stroke lays full ink);
+/// fountain/pencil keep their reported pressure exactly, so the
+/// chosen thickness is the thickness laid at any writing speed —
+/// velocity thinning on standard pens made ordinary fast writing
+/// visibly thinner than the slider setting, worst on high-end PCs
+/// whose dense duplicate-flavour samples inflated measured speed.
+/// The result is stored in InkPoint.P, so screen, autosave, project
+/// file and export all show identical dynamics.
 /// </summary>
 public static class InkDynamics
 {
     /// <summary>
     /// Effective pressure for one sample. <paramref name="speedPtPerMs"/>
-    /// is pen speed in page points per millisecond (a fast board swipe
-    /// is ~2-4, careful writing ~0.2-0.8). Brush thins the most,
-    /// fountain/pencil gently; non-pressure ink is untouched by caller.
+    /// is EMA-smoothed pen speed in page points per millisecond (a
+    /// fast board swipe is ~2-4, careful writing ~0.2-0.8). Brush
+    /// thins with speed; standard profiles ignore speed entirely.
     /// </summary>
     public static double EffectivePressure(double pressure,
                                            double speedPtPerMs,
                                            InkProfile profile)
     {
         double p = Math.Clamp(pressure, 0.05, 1);
+        if (profile != InkProfile.Brush) return p;
         double speed = Math.Max(0, speedPtPerMs);
         // Chinese-brush velocity curve (Note 3 video, v0.5.4): slow /
         // downward strokes lay full thick ink, fast flicks thin
         // strongly to a hairline, continuously (reciprocal curve, no
         // kink): brush speed 0.2->~1.0, 1->0.72, 2->0.53, 3->0.42.
-        double factor = profile == InkProfile.Brush
-            ? Math.Clamp(1.12 / (1 + speed * 0.55), 0.30, 1.12)
-            : Math.Clamp(1.05 / (1 + speed * 0.28), 0.60, 1.05);
+        double factor = Math.Clamp(1.12 / (1 + speed * 0.55), 0.30, 1.12);
         return Math.Clamp(p * factor, 0.05, 1);
     }
+
+    /// <summary>EMA time constant for pen speed: one jittery or
+    /// duplicate-flavour sample interval must not spike the speed
+    /// (and thin the brush) for a single point.</summary>
+    public const double SpeedEmaTauMs = 45.0;
+
+    /// <summary>Exponentially smoothed speed. Alpha follows the
+    /// sample interval, so dense coalesced packets and sparse
+    /// events smooth over the same wall-clock window.</summary>
+    public static double SmoothSpeed(double emaSpeed,
+                                     double instantSpeed,
+                                     double sampleMs)
+    {
+        double instant = Math.Max(0, instantSpeed);
+        double alpha = 1.0 - Math.Exp(
+            -Math.Max(0.0, sampleMs) / SpeedEmaTauMs);
+        alpha = Math.Clamp(alpha, 0.02, 0.85);
+        return Math.Max(0, emaSpeed) + (instant - Math.Max(0, emaSpeed)) * alpha;
+    }
+
+    /// <summary>Manhattan distance (page pt) under which a sample
+    /// is a duplicate of the last accepted target / stored point:
+    /// the same fingertip reported again by another flavour (raw /
+    /// touch / promoted stylus / promoted mouse). Duplicates must
+    /// be dropped BEFORE any pressure or time update, or the next
+    /// real sample measures its full step over the tiny interval
+    /// since the duplicate and reads as a speed spike.</summary>
+    public const double DuplicateSamplePt = 0.25;
+
+    public static bool IsDuplicateSample(
+        double lastStoredX, double lastStoredY,
+        double lastTargetX, double lastTargetY,
+        double x, double y) =>
+        Math.Abs(x - lastTargetX) + Math.Abs(y - lastTargetY)
+            <= DuplicateSamplePt
+        || Math.Abs(x - lastStoredX) + Math.Abs(y - lastStoredY)
+            <= DuplicateSamplePt;
 
     /// <summary>
     /// Finger contact-size pressure: a fingertip reports ~30-45 DIP,

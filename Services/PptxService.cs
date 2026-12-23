@@ -24,6 +24,59 @@ public sealed class PptxConversion
     /// stepwise — see PptxService remarks for the final state that
     /// is drawn instead.</summary>
     public required int AnimationCount { get; init; }
+    /// <summary>Per-slide shape counts / outcome, for the log and
+    /// diagnostics summary (a white slide must be explainable
+    /// from the log alone: total vs drawn vs hidden vs failed).</summary>
+    public required IReadOnlyList<PptxSlideDiagnostics> Slides { get; init; }
+    /// <summary>Slides that failed outright (blank page substituted).</summary>
+    public int FailedSlides => Slides.Count(s => s.Failed);
+    /// <summary>Slides with no slide-tree shape drawn (white).</summary>
+    public int BlankSlides => Slides.Count(s => s.ShapesDrawn == 0);
+    /// <summary>False for blank/failed conversions: the caller must
+    /// not cache them, so the next open reconverts instead of
+    /// serving a white deck forever.</summary>
+    public bool Cacheable => OpenSpeedLogic.PptxCacheable(
+        SlideCount, FailedSlides, BlankSlides);
+    public int ShapesTotal => Slides.Sum(s => s.ShapesTotal);
+    public int ShapesDrawn => Slides.Sum(s => s.ShapesDrawn);
+    public int ShapesHidden => Slides.Sum(s => s.ShapesHidden);
+    public int ShapesFailed => Slides.Sum(s => s.ShapesFailed);
+}
+
+/// <summary>One slide's conversion outcome: shape counts for the
+/// slide tree (master/layout drawn counted separately), animation
+/// count, and whether the white-slide guards fired (animation
+/// disabled / retried / background protected / duplicate ids).</summary>
+public sealed class PptxSlideDiagnostics
+{
+    public int Index; // 1-based
+    public string PartPath = "";
+    public int Animations;
+    public int ShapesTotal;
+    public int ShapesDrawn;
+    public int ShapesHidden;
+    public int ShapesFailed;
+    public int MasterShapesDrawn;
+    public int DuplicateShapeIds;
+    public int ProtectedBackgrounds;
+    /// <summary>Animation final state was not applied (resolve
+    /// failed or blank-slide retry): authored state was drawn.</summary>
+    public bool AnimationDisabled;
+    public bool Retried;
+    public bool Failed;
+    public string? Error;
+
+    public string Summary() =>
+        $"slide {Index} ({PartPath}): shapes {ShapesDrawn}/{ShapesTotal} drawn, " +
+        $"{ShapesHidden} hidden, {ShapesFailed} failed, " +
+        $"master/layout {MasterShapesDrawn} drawn, anim {Animations}" +
+        (DuplicateShapeIds > 0 ? $", duplicateIds {DuplicateShapeIds}" : "") +
+        (ProtectedBackgrounds > 0
+            ? $", protectedBackgrounds {ProtectedBackgrounds}" : "") +
+        (AnimationDisabled ? ", animationDisabled" : "") +
+        (Retried ? ", retried" : "") +
+        (Failed ? ", FAILED" : "") +
+        (Error != null ? $", error: {Error}" : "");
 }
 
 /// <summary>
@@ -31,10 +84,23 @@ public sealed class PptxConversion
 /// unit-testable headlessly via LogicTests, which compiles this file).
 ///
 /// Semantics, deliberately a safe subset of PowerPoint playback:
-///  • Only the main sequence (p:seq whose cTn @nodeType="mainSeq")
+///  • The main sequence (p:seq whose cTn @nodeType="mainSeq")
 ///    is applied, in document order — that is the state after the
 ///    presenter has clicked through the slide. Interactive/trigger
-///    sequences are counted but never applied.
+///    sequences are counted; their entrances also reveal
+///    authored-hidden shapes (the common click-to-reveal-answer
+///    pattern, which otherwise renders white), but trigger
+///    exit/emph/path effects are never applied.
+///  • White-slide guard: a shape covering ≥90% of the slide is
+///    the background. Exit/hidden/motion must never remove it —
+///    decks that exit or author-hide their full-slide background
+///    (relying on a later entrance, a trigger, or a duplicate id)
+///    otherwise render as a blank white page.
+///  • Duplicate shape ids (corrupt/generator decks) are keyed by
+///    (id, occurrence in document order): each duplicate keeps
+///    its own authored state instead of inheriting the first
+///    twin's hidden state. Animation targets resolve to the
+///    first occurrence, the only unambiguous reading.
 ///  • presetClass entr → visible at end, exit → hidden at end,
 ///    emph/path/verb/mediaplay → visibility unchanged. A held
 ///    p:set of style.visibility inside an entr/exit effect is more
@@ -66,6 +132,10 @@ internal static class PptxAnimationLogic
     private static readonly XNamespace A =
         "http://schemas.openxmlformats.org/drawingml/2006/main";
 
+    /// <summary>Slide-area fraction at/above which a shape is the
+    /// background and exit/hidden/motion may not remove it.</summary>
+    internal const double BackgroundCoverageThreshold = 0.90;
+
     internal sealed class ShapeFinalState
     {
         public bool Visible = true;
@@ -73,6 +143,12 @@ internal static class PptxAnimationLogic
         public double OffsetYPt;
         public HashSet<int> HiddenParagraphs = new();
         public int ParagraphCount;
+        /// <summary>Fraction of the slide area this shape covers
+        /// (intersection of its rect with the slide).</summary>
+        public double Coverage;
+        public bool AuthoredHidden;
+        /// <summary>≥90% coverage: never removed by exit/hidden.</summary>
+        public bool ProtectedBackground;
     }
 
     internal sealed record PresetEffectInfo(
@@ -83,8 +159,19 @@ internal static class PptxAnimationLogic
     internal sealed class SlideAnimationResult
     {
         public int EffectCount;
-        public Dictionary<int, ShapeFinalState> Shapes = new();
+        /// <summary>Keyed by (shape id, occurrence in document
+        /// order) so duplicate ids keep separate authored states.</summary>
+        public Dictionary<(int Id, int Occurrence), ShapeFinalState>
+            Shapes = new();
         public List<PresetEffectInfo> Effects = new();
+        /// <summary>Extra occurrences beyond the first, summed over
+        /// duplicated ids (diagnostics).</summary>
+        public int DuplicateShapeIds;
+        /// <summary>Seeded ≥90%-coverage background shapes.</summary>
+        public int ProtectedBackgrounds;
+
+        public ShapeFinalState? State(int id, int occurrence = 0) =>
+            Shapes.TryGetValue((id, occurrence), out var st) ? st : null;
     }
 
     private static bool Flag(XAttribute? attr) =>
@@ -112,35 +199,135 @@ internal static class PptxAnimationLogic
     internal static bool AuthoredHidden(XElement shape) =>
         Flag(CNvPr(shape)?.Attribute("hidden"));
 
+    /// <summary>Fraction of the slide area a shape's rect covers
+    /// (intersection with the slide, so a huge off-slide shape does
+    /// not count). 0 when the shape carries no xfrm (geometry
+    /// inherited from the layout is not resolved here). Group
+    /// children are measured in group-child coordinates — an
+    /// approximation, exact for the usual full-slide background
+    /// shapes that sit at the top level.</summary>
+    internal static double CoverageFraction(
+        XElement shape, double slideWidthPt, double slideHeightPt)
+    {
+        if (slideWidthPt <= 0 || slideHeightPt <= 0) return 0;
+        var xfrm = shape.Element(P + "spPr")?.Element(A + "xfrm")
+                   ?? shape.Element(P + "grpSpPr")?.Element(A + "xfrm")
+                   ?? shape.Element(P + "xfrm"); // graphicFrame
+        var off = xfrm?.Element(A + "off");
+        var ext = xfrm?.Element(A + "ext");
+        double? ox = NumAttr(off, "x"), oy = NumAttr(off, "y");
+        double? cx = NumAttr(ext, "cx"), cy = NumAttr(ext, "cy");
+        if (ox == null || oy == null || cx == null || cy == null)
+            return 0;
+        double x = PptxLogic.EmuToPt(ox.Value);
+        double y = PptxLogic.EmuToPt(oy.Value);
+        double w = Math.Abs(PptxLogic.EmuToPt(cx.Value));
+        double h = Math.Abs(PptxLogic.EmuToPt(cy.Value));
+        double overlapW = Math.Min(x + w, slideWidthPt) - Math.Max(x, 0);
+        double overlapH = Math.Min(y + h, slideHeightPt) - Math.Max(y, 0);
+        if (overlapW <= 0 || overlapH <= 0) return 0;
+        return overlapW * overlapH / (slideWidthPt * slideHeightPt);
+    }
+
+    internal static bool IsProtectedBackground(
+        XElement shape, double slideWidthPt, double slideHeightPt) =>
+        CoverageFraction(shape, slideWidthPt, slideHeightPt)
+            >= BackgroundCoverageThreshold;
+
+    private static double? NumAttr(XElement? el, string name) =>
+        el != null && double.TryParse(el.Attribute(name)?.Value,
+            NumberStyles.Float, CultureInfo.InvariantCulture,
+            out double v) ? v : null;
+
+    internal static bool IsShapeElement(XElement e) =>
+        e.Name.LocalName is "sp" or "pic" or "grpSp" or "cxnSp"
+            or "graphicFrame";
+
+    /// <summary>Walk shape elements in exactly the order the
+    /// renderer draws them: tree children in document order,
+    /// group children recursed, mc:AlternateContent via its
+    /// Fallback only (the Choice branch is never drawn, so its
+    /// shapes must not consume duplicate-id occurrences).</summary>
+    internal static void WalkShapes(XElement parent,
+                                    Action<XElement> visit)
+    {
+        foreach (var child in parent.Elements())
+        {
+            if (IsShapeElement(child))
+            {
+                visit(child);
+                if (child.Name.LocalName == "grpSp")
+                    WalkShapes(child, visit);
+            }
+            else if (child.Name.LocalName == "AlternateContent")
+            {
+                var fallback = child.Elements().FirstOrDefault(
+                    e => e.Name.LocalName == "Fallback");
+                if (fallback != null) WalkShapes(fallback, visit);
+            }
+        }
+    }
+
     public static SlideAnimationResult Resolve(
-        XElement? slideRoot, double slideWidthPt, double slideHeightPt)
+        XElement? slideRoot, double slideWidthPt, double slideHeightPt) =>
+        ResolveCore(slideRoot, slideWidthPt, slideHeightPt,
+                    applyTiming: true);
+
+    /// <summary>Authored state only, animation disabled: the
+    /// fallback when Resolve throws or a slide renders blank.
+    /// Effects are still counted (defensively) for the notice,
+    /// but no timing is applied — authored-hidden shapes stay
+    /// hidden, exited shapes stay visible, and the ≥90%
+    /// background guard still holds.</summary>
+    public static SlideAnimationResult ResolveAuthoredOnly(
+        XElement? slideRoot, double slideWidthPt, double slideHeightPt) =>
+        ResolveCore(slideRoot, slideWidthPt, slideHeightPt,
+                    applyTiming: false);
+
+    private static SlideAnimationResult ResolveCore(
+        XElement? slideRoot, double slideWidthPt, double slideHeightPt,
+        bool applyTiming)
     {
         var result = new SlideAnimationResult();
         if (slideRoot == null) return result;
         var states = result.Shapes;
 
         // Seed every slide shape (group children included) with its
-        // authored visibility, so untouched hidden shapes stay hidden.
+        // authored visibility, so untouched hidden shapes stay
+        // hidden. Duplicate ids get one state per occurrence: a
+        // hidden first twin must not poison its visible duplicate
+        // (a white-slide cause in generator decks).
         var spTree = slideRoot.Element(P + "cSld")?.Element(P + "spTree");
+        var occurrences = new Dictionary<int, int>();
         if (spTree != null)
-            foreach (var shape in spTree.Descendants().Where(e =>
-                         e.Name.LocalName is "sp" or "pic" or "grpSp"
-                             or "cxnSp" or "graphicFrame"))
+            WalkShapes(spTree, shape =>
             {
-                if (ShapeId(shape) is not int id || states.ContainsKey(id))
-                    continue;
+                if (ShapeId(shape) is not int id) return;
+                int occurrence = occurrences.TryGetValue(id, out int n)
+                    ? n : 0;
+                occurrences[id] = occurrence + 1;
+                if (occurrence > 0) result.DuplicateShapeIds++;
                 int paras = shape.Element(P + "txBody")
                                 ?.Elements(A + "p").Count() ?? 0;
                 bool hidden = AuthoredHidden(shape);
-                states[id] = new ShapeFinalState
+                double coverage = CoverageFraction(
+                    shape, slideWidthPt, slideHeightPt);
+                bool protectedBg =
+                    coverage >= BackgroundCoverageThreshold;
+                if (protectedBg) result.ProtectedBackgrounds++;
+                states[(id, occurrence)] = new ShapeFinalState
                 {
-                    Visible = !hidden,
+                    // The background is never authored-hidden away.
+                    Visible = !hidden || protectedBg,
                     ParagraphCount = paras,
-                    HiddenParagraphs = hidden
+                    Coverage = coverage,
+                    AuthoredHidden = hidden,
+                    ProtectedBackground = protectedBg,
+                    HiddenParagraphs = hidden && !protectedBg
                         ? new HashSet<int>(Enumerable.Range(0, paras))
                         : new HashSet<int>()
                 };
-            }
+            });
 
         var timing = slideRoot.Element(P + "timing");
         if (timing == null) return result;
@@ -155,29 +342,45 @@ internal static class PptxAnimationLogic
         bool InPreset(XElement node) => node.Ancestors().Any(a =>
             a.Name == P + "cTn" && a.Attribute("presetClass") != null);
 
-        var presets = timing.Descendants(P + "cTn")
-            .Where(c => c.Attribute("presetClass") != null && !InPreset(c))
-            .ToList();
-
-        // Count + describe every outermost preset effect, wherever it
-        // lives (main or trigger sequence); collapse a consecutive
-        // paragraph-build run into the one pane item it represents.
-        (int? Spid, int? Id, string Class, int? Grp)? prevBuild = null;
-        foreach (var ctn in presets)
+        List<XElement> presets;
+        try
         {
-            var info = Describe(ctn, InMain(ctn));
-            result.Effects.Add(info);
-            bool isBuild = info.Paragraphs != null;
-            var key = (info.Spid, info.PresetId, info.PresetClass,
-                       IntAttr(ctn, "grpId"));
-            if (!(isBuild && prevBuild == key)) result.EffectCount++;
-            prevBuild = isBuild ? key : null;
+            presets = timing.Descendants(P + "cTn")
+                .Where(c => c.Attribute("presetClass") != null
+                            && !InPreset(c))
+                .ToList();
+
+            // Count + describe every outermost preset effect,
+            // wherever it lives (main or trigger sequence);
+            // collapse a consecutive paragraph-build run into the
+            // one pane item it represents.
+            (int? Spid, int? Id, string Class, int? Grp)? prevBuild = null;
+            foreach (var ctn in presets)
+            {
+                var info = Describe(ctn, InMain(ctn));
+                result.Effects.Add(info);
+                bool isBuild = info.Paragraphs != null;
+                var key = (info.Spid, info.PresetId, info.PresetClass,
+                           IntAttr(ctn, "grpId"));
+                if (!(isBuild && prevBuild == key)) result.EffectCount++;
+                prevBuild = isBuild ? key : null;
+            }
         }
+        catch
+        {
+            // Authored-only fallback must never throw on the very
+            // timing tree that broke Resolve; counting is a notice,
+            // not worth losing the slide over.
+            if (applyTiming) throw;
+            return result;
+        }
+        if (!applyTiming) return result;
 
         ShapeFinalState StateFor(int spid)
         {
-            if (!states.TryGetValue(spid, out var st))
-                states[spid] = st = new ShapeFinalState();
+            // Animation targets resolve to the first occurrence.
+            if (!states.TryGetValue((spid, 0), out var st))
+                states[(spid, 0)] = st = new ShapeFinalState();
             return st;
         }
 
@@ -210,16 +413,36 @@ internal static class PptxAnimationLogic
                 st.Visible = true;
                 st.HiddenParagraphs.Clear();
             }
-            else st.Visible = false;
+            else if (!st.ProtectedBackground)
+                st.Visible = false;
+            // else: exit/hidden never removes the ≥90% background.
         }
 
         void ApplyMotion(int spid, XElement animMotion)
         {
+            var st = StateFor(spid);
+            // A motion path must not slide the background away
+            // either — same white page by another route.
+            if (st.ProtectedBackground) return;
             if (MotionOffsetPt(animMotion, slideWidthPt, slideHeightPt)
                     is not { } off) return;
-            var st = StateFor(spid);
             st.OffsetXPt += off.X;
             st.OffsetYPt += off.Y;
+        }
+
+        // End visibility of an entr/exit preset: last held
+        // visibility set for the target wins over the class
+        // (Appear/Disappear carry one); an unheld set reverts at
+        // effect end, so it must not override the class.
+        bool? PresetEndVisible(XElement node, PresetEffectInfo info)
+        {
+            if (info.PresetClass is not ("entr" or "exit")) return null;
+            bool? endVisible = null;
+            foreach (var set in node.Descendants(P + "set"))
+                if (VisibilitySet(set) is { Held: true } vs
+                    && vs.Spid == info.Spid)
+                    endVisible = vs.Visible;
+            return endVisible ?? info.PresetClass == "entr";
         }
 
         // One document-order pass over the main sequence so preset
@@ -234,20 +457,7 @@ internal static class PptxAnimationLogic
             {
                 var info = Describe(node, inMain: true);
                 if (info.Spid is not int spid) continue;
-                bool? endVisible = null;
-                if (info.PresetClass is "entr" or "exit")
-                {
-                    // Last held visibility set for this target wins
-                    // over the class (Appear/Disappear carry one).
-                    // An unheld set reverts at effect end, so it
-                    // must not override the class.
-                    foreach (var set in node.Descendants(P + "set"))
-                        if (VisibilitySet(set) is { Held: true } vs
-                            && vs.Spid == spid)
-                            endVisible = vs.Visible;
-                    endVisible ??= info.PresetClass == "entr";
-                }
-                if (endVisible is bool vis)
+                if (PresetEndVisible(node, info) is bool vis)
                     ApplyVisibility(spid, info.Paragraphs, vis);
                 foreach (var motion in node.Descendants(P + "animMotion"))
                     if (TargetOf(motion).Spid == spid
@@ -269,6 +479,23 @@ internal static class PptxAnimationLogic
                     && MotionPersists(node, null, isPathPreset: false))
                     ApplyMotion(spid, node);
             }
+        }
+
+        // Trigger (interactive) sequences: entrances reveal
+        // authored-hidden shapes — click-to-reveal content is
+        // authored hidden and only a trigger entrance shows it,
+        // so ignoring triggers rendered those slides white.
+        // Trigger exits/emphasis/paths stay unapplied: they only
+        // run on a click that may never happen, and applying an
+        // exit would hide content the presenter may never remove.
+        foreach (var node in presets)
+        {
+            if (InMain(node)) continue;
+            var info = Describe(node, inMain: false);
+            if (info.PresetClass != "entr"
+                || info.Spid is not int spid) continue;
+            if (PresetEndVisible(node, info) == true)
+                ApplyVisibility(spid, info.Paragraphs, visible: true);
         }
         return result;
     }
@@ -554,8 +781,13 @@ internal static class PptxAnimationLogic
 ///    style.visibility set wins over the preset class, and a motion
 ///    path (presetClass="path") shifts the shape by the path's end
 ///    displacement. Trigger-sequence effects are counted in
-///    AnimationCount but not applied (they only run when clicked),
-///    and emphasis scale/rotation/colour end states are not applied
+///    AnimationCount; trigger entrances reveal authored-hidden
+///    shapes (click-to-reveal), other trigger effects are not
+///    applied. A shape covering ≥90% of the slide is the
+///    background and exit/hidden/motion never removes it, and a
+///    slide that fails or renders blank retries once with
+///    animation disabled (authored state) instead of staying
+///    white. Emphasis scale/rotation/colour end states are not applied
 ///    — those shapes stay at their authored size/angle/colour.
 ///    AnimationCount reports the effect count so the UI can say
 ///    "N animations (final state)" instead of pretending.
@@ -578,6 +810,9 @@ internal static class PptxAnimationLogic
 ///
 /// Robustness: a corrupt or missing part skips that shape (or leaves a
 /// blank page for a corrupt slide) instead of failing the whole deck.
+/// Per-slide diagnostics (shape total/drawn/hidden/failed) ride along
+/// in the result for the log, and blank/failed conversions report
+/// Cacheable=false so callers never cache a white deck.
 /// Only a file that is not a readable presentation at all — not a zip,
 /// no ppt/presentation.xml, or zero slides — throws
 /// <see cref="InvalidDataException"/>. Zip-bomb guards cap the entry
@@ -646,25 +881,19 @@ public static class PptxService
             pdf.Info.Title = title;
             pdf.Info.Creator = "AnyInk";
             var renderer = new SlideRenderer(parts, weakPc);
-            int animations = 0;
+            var slideDiags = new List<PptxSlideDiagnostics>();
 
-            foreach (string slidePath in slidePaths)
+            for (int i = 0; i < slidePaths.Count; i++)
             {
+                string slidePath = slidePaths[i];
                 var page = pdf.AddPage();
                 page.Width = XUnit.FromPoint(slideWidthPt);
                 page.Height = XUnit.FromPoint(slideHeightPt);
                 using var gfx = XGraphics.FromPdfPage(page);
                 gfx.DrawRectangle(XBrushes.White, 0, 0, slideWidthPt, slideHeightPt);
-                try
-                {
-                    animations += renderer.RenderSlide(
-                        gfx, slidePath, slideWidthPt, slideHeightPt);
-                }
-                catch
-                {
-                    // One corrupt slide must not lose the whole deck:
-                    // it stays as the blank page drawn above.
-                }
+                slideDiags.Add(RenderSlideWithRetry(
+                    renderer, gfx, slidePath, i + 1,
+                    slideWidthPt, slideHeightPt));
             }
 
             using var ms = new MemoryStream();
@@ -673,8 +902,74 @@ public static class PptxService
             {
                 PdfBytes = ms.ToArray(),
                 SlideCount = slidePaths.Count,
-                AnimationCount = animations
+                AnimationCount = slideDiags.Sum(d => d.Animations),
+                Slides = slideDiags
             };
+        }
+    }
+
+    /// <summary>Draw one slide with the white-slide safety net:
+    /// any failure, or a blank result (shapes exist but none
+    /// drawn — the animation final state hid/failed them all),
+    /// retries once with animation disabled (authored state).
+    /// The retry paints over the first attempt on the same page:
+    /// a blank first attempt left only background, and visible
+    /// content beats a faithful white page. Every outcome lands
+    /// in the returned diagnostics for the per-slide log; a slide
+    /// that still fails stays as the blank page and marks the
+    /// conversion uncacheable.</summary>
+    private static PptxSlideDiagnostics RenderSlideWithRetry(
+        SlideRenderer renderer, XGraphics gfx, string slidePath,
+        int index, double slideWidthPt, double slideHeightPt)
+    {
+        PptxSlideDiagnostics diag;
+        string? firstError = null;
+        try
+        {
+            diag = renderer.RenderSlide(
+                gfx, slidePath, index, slideWidthPt, slideHeightPt,
+                applyAnimation: true);
+        }
+        catch (Exception ex)
+        {
+            firstError = ex.GetType().Name + ": " + ex.Message;
+            diag = renderer.LastDiagnostics
+                   ?? new PptxSlideDiagnostics
+                   { Index = index, PartPath = slidePath };
+        }
+
+        bool blank = diag.ShapesTotal > 0 && diag.ShapesDrawn == 0
+                     && (diag.ShapesHidden > 0 || diag.ShapesFailed > 0);
+        if (firstError == null && !blank) return diag;
+        if (diag.Failed && firstError == null)
+            return diag; // missing/corrupt part: retry cannot help
+
+        string reason = firstError != null
+            ? "render failed (" + firstError + ")"
+            : $"blank after animation final state " +
+              $"({diag.ShapesHidden} hidden, {diag.ShapesFailed} failed " +
+              $"of {diag.ShapesTotal})";
+        try
+        {
+            var retry = renderer.RenderSlide(
+                gfx, slidePath, index, slideWidthPt, slideHeightPt,
+                applyAnimation: false);
+            retry.Retried = true;
+            retry.AnimationDisabled = true;
+            retry.Animations = Math.Max(retry.Animations, diag.Animations);
+            retry.Error = reason + "; retried with animation disabled" +
+                          (retry.Error != null ? "; " + retry.Error : "");
+            return retry;
+        }
+        catch (Exception ex)
+        {
+            diag.Failed = true;
+            diag.Retried = true;
+            diag.AnimationDisabled = true;
+            diag.Error = reason + "; animation-disabled retry also " +
+                         "failed (" + ex.GetType().Name + ": " +
+                         ex.Message + ")";
+            return diag;
         }
     }
 
@@ -1185,9 +1480,20 @@ public static class PptxService
         // Animation final state for the slide tree being drawn.
         // Master/layout trees never apply it: timing targets slide
         // shape ids, and master shapes may reuse the same ids.
-        private Dictionary<int, PptxAnimationLogic.ShapeFinalState>
+        // Keyed by (id, occurrence) for duplicate-id decks; the
+        // occurrence counter advances in draw order, which is the
+        // same walk Resolve seeded with.
+        private Dictionary<(int Id, int Occurrence),
+                           PptxAnimationLogic.ShapeFinalState>
             _animShapes = new();
-        private bool _applyAnim;
+        private readonly Dictionary<int, int> _occurrences = new();
+        private bool _inSlideTree;
+        private double _slideWidthPt, _slideHeightPt;
+        private PptxSlideDiagnostics _diag = new();
+
+        /// <summary>Diagnostics of the slide being / last drawn,
+        /// so a mid-slide failure still reports its shape counts.</summary>
+        public PptxSlideDiagnostics? LastDiagnostics { get; private set; }
 
         public SlideRenderer(Dictionary<string, ZipArchiveEntry> parts, bool weakPc)
         {
@@ -1230,18 +1536,68 @@ public static class PptxService
             return ctx;
         }
 
-        /// <summary>Draw one slide; returns its preset-animation count.</summary>
-        public int RenderSlide(XGraphics gfx, string slidePath,
-                               double slideWidthPt, double slideHeightPt)
+        /// <summary>Draw one slide; returns its diagnostics
+        /// (shape counts, animation count, guard flags).
+        /// <paramref name="applyAnimation"/> false draws the
+        /// authored state (animation disabled) — the retry path
+        /// for a blank/failed first attempt. A Resolve failure
+        /// likewise falls back to authored state here, before
+        /// anything is painted, instead of losing the slide.</summary>
+        public PptxSlideDiagnostics RenderSlide(
+            XGraphics gfx, string slidePath, int index,
+            double slideWidthPt, double slideHeightPt,
+            bool applyAnimation)
         {
+            _diag = new PptxSlideDiagnostics
+            {
+                Index = index,
+                PartPath = slidePath,
+                AnimationDisabled = !applyAnimation
+            };
+            LastDiagnostics = _diag;
+            _slideWidthPt = slideWidthPt;
+            _slideHeightPt = slideHeightPt;
             var doc = ReadXml(_parts, slidePath);
             var root = doc?.Root;
-            if (root == null) return 0;
+            if (root == null)
+            {
+                _diag.Failed = true;
+                _diag.Error = "slide part missing or corrupt";
+                return _diag;
+            }
             _ctx = ContextFor(slidePath);
 
-            var anim = PptxAnimationLogic.Resolve(
-                root, slideWidthPt, slideHeightPt);
+            PptxAnimationLogic.SlideAnimationResult anim;
+            if (applyAnimation)
+            {
+                try
+                {
+                    anim = PptxAnimationLogic.Resolve(
+                        root, slideWidthPt, slideHeightPt);
+                }
+                catch (Exception ex)
+                {
+                    // Never let animation resolution white a slide:
+                    // authored state is always drawable.
+                    anim = PptxAnimationLogic.ResolveAuthoredOnly(
+                        root, slideWidthPt, slideHeightPt);
+                    _diag.AnimationDisabled = true;
+                    _diag.Error =
+                        "animation resolve failed (" +
+                        ex.GetType().Name + ": " + ex.Message +
+                        "); authored state used";
+                }
+            }
+            else
+            {
+                anim = PptxAnimationLogic.ResolveAuthoredOnly(
+                    root, slideWidthPt, slideHeightPt);
+            }
             _animShapes = anim.Shapes;
+            _occurrences.Clear();
+            _diag.Animations = anim.EffectCount;
+            _diag.DuplicateShapeIds = anim.DuplicateShapeIds;
+            _diag.ProtectedBackgrounds = anim.ProtectedBackgrounds;
 
             DrawBackground(gfx, root, slideWidthPt, slideHeightPt);
 
@@ -1254,22 +1610,19 @@ public static class PptxService
             if (showMaster && layoutShowMaster && _ctx.MasterDoc != null
                 && _ctx.MasterPath != null)
                 DrawShapeTree(gfx, _ctx.MasterDoc, _ctx.MasterPath,
-                              skipPlaceholders: true,
-                              applyAnimationFinalState: false);
+                              skipPlaceholders: true, isSlideTree: false);
             if (showMaster && _ctx.LayoutDoc != null && _ctx.LayoutPath != null)
                 DrawShapeTree(gfx, _ctx.LayoutDoc, _ctx.LayoutPath,
-                              skipPlaceholders: true,
-                              applyAnimationFinalState: false);
+                              skipPlaceholders: true, isSlideTree: false);
             DrawShapeTree(gfx, doc!, slidePath, skipPlaceholders: false,
-                          applyAnimationFinalState: true);
-            return anim.EffectCount;
+                          isSlideTree: true);
+            return _diag;
         }
 
         private void DrawShapeTree(XGraphics gfx, XDocument doc, string partPath,
-                                   bool skipPlaceholders,
-                                   bool applyAnimationFinalState)
+                                   bool skipPlaceholders, bool isSlideTree)
         {
-            _applyAnim = applyAnimationFinalState;
+            _inSlideTree = isSlideTree;
             var spTree = doc.Root?.Element(P + "cSld")?.Element(P + "spTree");
             if (spTree == null) return;
             var rels = Relationships(_parts, partPath);
@@ -1284,7 +1637,8 @@ public static class PptxService
                 }
                 catch
                 {
-                    // Skip the broken shape, keep the rest of the slide.
+                    // Skip the broken shape (counted in DrawShape),
+                    // keep the rest of the slide.
                 }
             }
         }
@@ -1383,54 +1737,122 @@ public static class PptxService
                                Dictionary<string, string> rels,
                                PptxLogic.PptxTransform transform)
         {
-            // Animation final state (slide tree only): exited or
-            // authored-hidden shapes are not drawn; a motion path
-            // shifts the shape — for a group the shift rides the
-            // transform into its children. Master/layout shapes only
-            // honour authored-hidden (cNvPr @hidden).
-            PptxAnimationLogic.ShapeFinalState? animState = null;
-            if (shape.Name.LocalName != "AlternateContent")
+            if (shape.Name.LocalName == "AlternateContent")
             {
-                if (_applyAnim
-                    && PptxAnimationLogic.ShapeId(shape) is int shapeId
-                    && _animShapes.TryGetValue(shapeId, out animState))
+                // SmartArt/diagram fallback carries plain shapes;
+                // the wrapper itself is not counted, its fallback
+                // children are (matching Resolve's seeding walk).
+                var fallback = shape.Elements()
+                    .FirstOrDefault(e => e.Name.LocalName == "Fallback");
+                if (fallback != null)
+                    foreach (var child in fallback.Elements())
+                        DrawShape(gfx, child, rels, transform);
+                return;
+            }
+
+            // Non-shape children (nvGrpSpPr and friends) draw
+            // nothing and must not count as drawn content.
+            if (!PptxAnimationLogic.IsShapeElement(shape)) return;
+
+            // Leaf shapes are counted; a group is only counted
+            // when hidden (as one hidden unit), so a visible group
+            // whose children are all hidden still reads as blank.
+            bool isGroup = shape.Name.LocalName == "grpSp";
+            if (_inSlideTree && !isGroup) _diag.ShapesTotal++;
+            try
+            {
+                // Animation/authored state (slide tree only): exited
+                // or authored-hidden shapes are not drawn; a motion
+                // path shifts the shape — for a group the shift
+                // rides the transform into its children.
+                // Master/layout shapes only honour authored-hidden,
+                // and even then never for a ≥90% background shape.
+                PptxAnimationLogic.ShapeFinalState? animState = null;
+                bool hidden = false;
+                if (_inSlideTree
+                    && PptxAnimationLogic.ShapeId(shape) is int shapeId)
                 {
-                    if (!animState.Visible) return;
-                    if (animState.OffsetXPt != 0 || animState.OffsetYPt != 0)
-                        transform = new PptxLogic.PptxTransform(
-                            transform.Sx, transform.Sy,
-                            transform.Tx + animState.OffsetXPt,
-                            transform.Ty + animState.OffsetYPt);
+                    int occurrence = _occurrences.TryGetValue(
+                        shapeId, out int n) ? n : 0;
+                    _occurrences[shapeId] = occurrence + 1;
+                    if (_animShapes.TryGetValue(
+                            (shapeId, occurrence), out animState))
+                    {
+                        if (!animState.Visible) hidden = true;
+                        else if (animState.OffsetXPt != 0
+                                 || animState.OffsetYPt != 0)
+                            transform = new PptxLogic.PptxTransform(
+                                transform.Sx, transform.Sy,
+                                transform.Tx + animState.OffsetXPt,
+                                transform.Ty + animState.OffsetYPt);
+                    }
+                    else if (PptxAnimationLogic.AuthoredHidden(shape)
+                             && !PptxAnimationLogic.IsProtectedBackground(
+                                    shape, _slideWidthPt, _slideHeightPt))
+                        hidden = true;
                 }
                 else if (PptxAnimationLogic.AuthoredHidden(shape))
+                {
+                    if (PptxAnimationLogic.IsProtectedBackground(
+                            shape, _slideWidthPt, _slideHeightPt))
+                        _diag.ProtectedBackgrounds++;
+                    else hidden = true;
+                }
+                if (hidden)
+                {
+                    if (_inSlideTree)
+                    {
+                        if (isGroup) _diag.ShapesTotal++;
+                        _diag.ShapesHidden++;
+                        ConsumeDescendantOccurrences(shape);
+                    }
                     return;
+                }
+
+                switch (shape.Name.LocalName)
+                {
+                    case "grpSp":
+                        DrawGroup(gfx, shape, rels, transform);
+                        break;
+                    case "pic":
+                        DrawPicture(gfx, shape, rels, transform);
+                        break;
+                    case "sp":
+                    case "cxnSp":
+                        DrawAutoshape(gfx, shape, rels, transform,
+                            animState is { HiddenParagraphs.Count: > 0 }
+                                ? animState.HiddenParagraphs : null);
+                        break;
+                    case "graphicFrame":
+                        DrawGraphicFrame(gfx, shape, rels, transform);
+                        break;
+                }
+                if (!isGroup)
+                {
+                    if (_inSlideTree) _diag.ShapesDrawn++;
+                    else _diag.MasterShapesDrawn++;
+                }
             }
-            switch (shape.Name.LocalName)
+            catch
             {
-                case "grpSp":
-                    DrawGroup(gfx, shape, rels, transform);
-                    break;
-                case "pic":
-                    DrawPicture(gfx, shape, rels, transform);
-                    break;
-                case "sp":
-                case "cxnSp":
-                    DrawAutoshape(gfx, shape, rels, transform,
-                        animState is { HiddenParagraphs.Count: > 0 }
-                            ? animState.HiddenParagraphs : null);
-                    break;
-                case "graphicFrame":
-                    DrawGraphicFrame(gfx, shape, rels, transform);
-                    break;
-                case "AlternateContent":
-                    // SmartArt/diagram fallback carries plain shapes.
-                    var fallback = shape.Elements()
-                        .FirstOrDefault(e => e.Name.LocalName == "Fallback");
-                    if (fallback != null)
-                        foreach (var child in fallback.Elements())
-                            DrawShape(gfx, child, rels, transform);
-                    break;
+                if (_inSlideTree && !isGroup) _diag.ShapesFailed++;
+                throw;
             }
+        }
+
+        /// <summary>A hidden group/frame is not recursed into, but
+        /// its descendant shapes still consumed duplicate-id
+        /// occurrences when Resolve seeded them — advance the
+        /// counter past them so later duplicates stay aligned.</summary>
+        private void ConsumeDescendantOccurrences(XElement shape)
+        {
+            if (shape.Name.LocalName != "grpSp") return;
+            PptxAnimationLogic.WalkShapes(shape, child =>
+            {
+                if (PptxAnimationLogic.ShapeId(child) is int id)
+                    _occurrences[id] = _occurrences.TryGetValue(
+                        id, out int n) ? n + 1 : 1;
+            });
         }
 
         private void DrawGraphicFrame(XGraphics gfx, XElement frame,
