@@ -56,6 +56,10 @@ public partial class MainWindow
     // first close, asks per annotated tab, then re-closes with
     // _allowAppClose set. Cancel at any point stays in the app.
     private bool _allowAppClose;
+    // True while a tab activation is rendering: the canvas still
+    // shows the outgoing tab, so SaveSession must journal the
+    // incoming tab's stored view, not capture the canvas view.
+    private bool _tabActivationInProgress;
     private bool _appClosePromptRunning;
     private (double Scale, Point Offset)? _pendingTabView;
 
@@ -135,20 +139,30 @@ public partial class MainWindow
             ? (tab.ViewScale, tab.ViewOffset) : null;
         _fitWidthOnNextSwap = !tab.HasView;
         Canvas.PageSwapPending = true;
-        await RenderCurrentPageAsync();
-        _ = Dispatcher.BeginInvoke(
-            System.Windows.Threading.DispatcherPriority.Background,
-            () => { if (ReferenceEquals(tab.Doc, _doc)) BuildThumbnails(); });
-        if (_pendingTabView is { } pending)
+        // Journal NOW, before the first render: a crash/power cut
+        // while this tab opens must still recover it (blank and
+        // project tabs exist only in this journal). The flag keeps
+        // SaveSession from capturing the outgoing canvas view.
+        _tabActivationInProgress = true;
+        SaveSession();
+        try
         {
-            // Swap already happened without consuming it (cached page):
-            // apply now so the tab still lands where it was left.
-            _pendingTabView = null;
-            _applyingFit = true;
-            Canvas.RestoreView(pending.Scale, pending.Offset);
-            _applyingFit = false;
-            UpdateSegButtons();
+            await RenderCurrentPageAsync();
+            _ = Dispatcher.BeginInvoke(
+                System.Windows.Threading.DispatcherPriority.Background,
+                () => { if (ReferenceEquals(tab.Doc, _doc)) BuildThumbnails(); });
+            if (_pendingTabView is { } pending)
+            {
+                // Swap already happened without consuming it (cached page):
+                // apply now so the tab still lands where it was left.
+                _pendingTabView = null;
+                _applyingFit = true;
+                Canvas.RestoreView(pending.Scale, pending.Offset);
+                _applyingFit = false;
+                UpdateSegButtons();
+            }
         }
+        finally { _tabActivationInProgress = false; }
         SaveSession();
     }
 
@@ -191,8 +205,7 @@ public partial class MainWindow
             CaptureActiveTab();
             foreach (var tab in _tabs.ToList())
             {
-                AnnotationStore.Save(tab.Doc.SourcePath, tab.Strokes,
-                                     tab.Pages, tab.Doc.PageCount);
+                SaveTabAutosave(tab);
                 if (!PageSequence.CloseSavePromptNeeded(
                         tab.Strokes.Count, tab.Pages,
                         tab.Doc.PageCount))
@@ -201,9 +214,8 @@ public partial class MainWindow
                     $"Save \u201c{tab.Doc.DisplayName}\u201d as an " +
                     "editable .ink file before closing AnyInk?\n\n" +
                     "Yes \u2014 choose where to save the .ink file.\n" +
-                    "No \u2014 close without a .ink file. Your " +
-                    "annotations stay autosaved and will be " +
-                    "restored when you reopen this file.\n" +
+                    "No \u2014 close without a .ink file. " +
+                    AutosaveAssurance() + "\n" +
                     "Cancel \u2014 keep AnyInk open.",
                     "AnyInk \u2014 save as .ink?",
                     MessageBoxButton.YesNoCancel,
@@ -259,8 +271,7 @@ public partial class MainWindow
         }
         else
         {
-            AnnotationStore.Save(tab.Doc.SourcePath, tab.Strokes,
-                                 tab.Pages, tab.Doc.PageCount);
+            SaveTabAutosave(tab);
         }
         // Close button / tab X / Ctrl+W on an annotated slide or
         // PDF: ask about saving an editable .ink file. Yes =
@@ -273,9 +284,8 @@ public partial class MainWindow
                 $"Save “{tab.Doc.DisplayName}” as an editable " +
                 ".ink file before closing?\n\n" +
                 "Yes — choose where to save the .ink file.\n" +
-                "No — close without a .ink file. Your annotations " +
-                "stay autosaved and will be restored when you " +
-                "reopen this file.\n" +
+                "No — close without a .ink file. " +
+                AutosaveAssurance() + "\n" +
                 "Cancel — keep it open.",
                 "AnyInk — save as .ink?",
                 MessageBoxButton.YesNoCancel,
@@ -303,6 +313,7 @@ public partial class MainWindow
         if (!wasActive)
         {
             RefreshTabBar();
+            SaveSession(); // closed tab leaves the recovery journal
             return;
         }
         _activeTab = null;
@@ -592,6 +603,10 @@ public partial class MainWindow
             if (string.IsNullOrWhiteSpace(tab.SourceName))
                 tab.SourceName = doc.DisplayName;
             RefreshTabBar();
+            // Journal the project path at once: crash recovery must
+            // reopen this tab as a project (project-keyed autosave),
+            // not as a plain library/blank tab.
+            SaveSession();
             if (warnings.Count > 0)
                 MessageBox.Show(this,
                     "Project saved, but these page images were missing " +
@@ -644,79 +659,15 @@ public partial class MainWindow
         SetBusy(true, "Opening project...");
         try
         {
-            var (doc, data) = await Task.Run(() =>
-            {
-                OpenDocument? opened = null;
-                var project = ProjectFile.Load(full, (manifest, bytes) =>
-                {
-                    string display = string.IsNullOrWhiteSpace(
-                                         manifest.DisplayName)
-                        ? Path.GetFileName(full)
-                        : manifest.DisplayName;
-                    opened = manifest.SourceKind == "image"
-                        ? DocumentService.OpenImageBytes(full, bytes, display)
-                        : DocumentService.OpenPdf(full, bytes, display);
-                    return opened.OriginalSizes;
-                });
-                // Extract page images where the renderer/exporter
-                // already look for them (autosave page-images folder).
-                if (project.PageImages.Count > 0)
-                {
-                    string dir = AnnotationStore.PageImagesDir(full);
-                    Directory.CreateDirectory(dir);
-                    foreach (var (name, bytes) in project.PageImages)
-                    {
-                        string target = Path.Combine(
-                            dir, Path.GetFileName(name));
-                        string tmp = target + ".tmp";
-                        File.WriteAllBytes(tmp, bytes);
-                        File.Move(tmp, target, overwrite: true);
-                    }
-                }
-                // Newer autosave (unsaved edits) wins over embedded ink.
-                if (AnnotationStore.TryLoadDocument(
-                        full, opened!.OriginalSizes, out var autosave))
-                {
-                    project = new ProjectData
-                    {
-                        Manifest = project.Manifest,
-                        DocumentBytes = project.DocumentBytes,
-                        Pages = autosave.Pages,
-                        Strokes = autosave.Strokes,
-                        PageImages = project.PageImages,
-                        Warnings = project.Warnings,
-                    };
-                }
-                return (opened!, project);
-            });
-
+            var (tab, warnings) = await LoadProjectTabAsync(full);
             CaptureActiveTab();
-            var tab = new DocumentTab
-            {
-                Doc = doc,
-                Pages = data.Pages,
-                Strokes = data.Strokes,
-                Page = Math.Clamp(data.Manifest.CurrentPage, 0,
-                                  Math.Max(0, data.Pages.Count - 1)),
-                Entry = null,
-                ProjectPath = full,
-                SourceName = string.IsNullOrWhiteSpace(
-                                 data.Manifest.SourceName)
-                    ? doc.DisplayName : data.Manifest.SourceName,
-                ViewScale = data.Manifest.ViewScale,
-                ViewOffset = new Point(data.Manifest.ViewOffsetX,
-                                       data.Manifest.ViewOffsetY),
-                HasView = data.Manifest.ViewScale > 0,
-                Mode = data.Manifest.ViewScale > 0
-                    ? ViewMode.Free : ViewMode.FitWidth,
-            };
             _tabs.Add(tab);
             _activeTab = null; // force full activation path below
             await ActivateTabAsync(tab);
-            if (data.Warnings.Count > 0)
+            if (warnings.Count > 0)
                 MessageBox.Show(this,
                     "Project opened with notes:\n" +
-                    string.Join("\n", data.Warnings),
+                    string.Join("\n", warnings),
                     "AnyInk", MessageBoxButton.OK,
                     MessageBoxImage.Information);
         }
@@ -731,4 +682,167 @@ public partial class MainWindow
         }
         finally { SetBusy(false); }
     }
+
+    /// <summary>
+    /// Loads a .ink project into a not-yet-open tab: embedded
+    /// document, page sequence and re-editable ink, page images
+    /// extracted beside the autosave, exact page/view from the
+    /// manifest, newer autosave winning over embedded ink. Shared
+    /// by Open Project and crash/update session restore; the caller
+    /// adds the tab and decides when to activate it. Throws on a
+    /// unreadable project — the caller reports it.
+    /// </summary>
+    private async Task<(DocumentTab Tab, List<string> Warnings)>
+        LoadProjectTabAsync(string full)
+    {
+        var (doc, data) = await Task.Run(() =>
+        {
+            OpenDocument? opened = null;
+            var project = ProjectFile.Load(full, (manifest, bytes) =>
+            {
+                string display = string.IsNullOrWhiteSpace(
+                                     manifest.DisplayName)
+                    ? Path.GetFileName(full)
+                    : manifest.DisplayName;
+                opened = manifest.SourceKind == "image"
+                    ? DocumentService.OpenImageBytes(full, bytes, display)
+                    : DocumentService.OpenPdf(full, bytes, display);
+                return opened.OriginalSizes;
+            });
+            // Extract page images where the renderer/exporter
+            // already look for them (autosave page-images folder).
+            if (project.PageImages.Count > 0)
+            {
+                string dir = AnnotationStore.PageImagesDir(full);
+                Directory.CreateDirectory(dir);
+                foreach (var (name, bytes) in project.PageImages)
+                {
+                    string target = Path.Combine(
+                        dir, Path.GetFileName(name));
+                    string tmp = target + ".tmp";
+                    File.WriteAllBytes(tmp, bytes);
+                    File.Move(tmp, target, overwrite: true);
+                }
+            }
+            // Newer autosave (unsaved edits) wins over embedded ink.
+            if (AnnotationStore.TryLoadDocument(
+                    full, opened!.OriginalSizes, out var autosave))
+            {
+                project = new ProjectData
+                {
+                    Manifest = project.Manifest,
+                    DocumentBytes = project.DocumentBytes,
+                    Pages = autosave.Pages,
+                    Strokes = autosave.Strokes,
+                    PageImages = project.PageImages,
+                    Warnings = project.Warnings,
+                };
+            }
+            return (opened!, project);
+        });
+
+        var tab = new DocumentTab
+        {
+            Doc = doc,
+            Pages = data.Pages,
+            Strokes = data.Strokes,
+            Page = Math.Clamp(data.Manifest.CurrentPage, 0,
+                              Math.Max(0, data.Pages.Count - 1)),
+            Entry = null,
+            ProjectPath = full,
+            SourceName = string.IsNullOrWhiteSpace(
+                             data.Manifest.SourceName)
+                ? doc.DisplayName : data.Manifest.SourceName,
+            ViewScale = data.Manifest.ViewScale,
+            ViewOffset = new Point(data.Manifest.ViewOffsetX,
+                                   data.Manifest.ViewOffsetY),
+            HasView = data.Manifest.ViewScale > 0,
+            Mode = data.Manifest.ViewScale > 0
+                ? ViewMode.Free : ViewMode.FitWidth,
+        };
+        return (tab, data.Warnings);
+    }
+
+    // ----- Session journal: tab identity -----
+
+    /// <summary>Journal form of one open tab. A tab with a library
+    /// entry is a library tab (ProjectPath rides along when it was
+    /// saved as .ink); without an entry, a ProjectPath makes it a
+    /// project tab; otherwise it is a blank tab known only by its
+    /// synthetic path. Matches DocumentTab.Key/IsProject.</summary>
+    private static SessionTab SessionTabFor(DocumentTab tab) => new()
+    {
+        Kind = tab.Entry != null ? SessionTab.KindLibrary
+             : tab.ProjectPath != null ? SessionTab.KindProject
+             : SessionTab.KindBlank,
+        Path = tab.Entry?.Path ?? tab.ProjectPath ?? tab.Doc.SourcePath,
+        ProjectPath = tab.Entry != null ? tab.ProjectPath : null,
+        SourceName = tab.SourceName,
+        Page = tab.Page,
+        HasView = tab.HasView,
+        ViewScale = tab.ViewScale,
+        ViewOffsetX = tab.ViewOffset.X,
+        ViewOffsetY = tab.ViewOffset.Y,
+        Mode = (int)tab.Mode,
+    };
+
+    /// <summary>File to pass as the update-relaunch argument: the
+    /// active tab's project or library path (a blank tab has no
+    /// real file). The session journal is the primary restore path;
+    /// this is only the fallback if the journal cannot be read.</summary>
+    private string? ActiveTabRelaunchPath =>
+        _activeTab?.ProjectPath ?? _activeTab?.Entry?.Path;
+
+    /// <summary>Rebuilds a blank tab from its journal entry: the
+    /// blank document is recreated under the same synthetic path,
+    /// so the autosave keyed by that path returns its ink and page
+    /// sequence. No autosave yet (crashed before first save) means
+    /// the untouched single blank page, exactly as created.</summary>
+    private async Task<DocumentTab> LoadBlankTabAsync(SessionTab journal)
+    {
+        var (doc, loaded, hasAutosave) = await Task.Run(() =>
+        {
+            var blank = DocumentService.CreateBlankLandscape(journal.Path);
+            bool found = AnnotationStore.TryLoadDocument(
+                journal.Path, blank.OriginalSizes, out var autosave);
+            return (blank, autosave, found);
+        });
+        var pages = hasAutosave && loaded.Pages.Count > 0
+            ? loaded.Pages
+            : new List<PageEntry> { PageEntry.Blank(960, 540, "#FFFFFFFF") };
+        var tab = new DocumentTab
+        {
+            Doc = doc,
+            Pages = pages,
+            Strokes = hasAutosave ? loaded.Strokes : new List<Stroke>(),
+            Page = Math.Clamp(journal.Page, 0,
+                              Math.Max(0, pages.Count - 1)),
+            Entry = null,
+            SourceName = string.IsNullOrWhiteSpace(journal.SourceName)
+                ? doc.DisplayName : journal.SourceName,
+            Mode = ViewMode.FitPage,
+        };
+        ApplyJournalView(tab, journal);
+        if (!journal.HasView && journal.Mode == 0)
+            tab.Mode = ViewMode.FitPage; // blank pages start Fit Page
+        return tab;
+    }
+
+    /// <summary>Journal page/view/mode are newer than any manifest
+    /// or library record: they win when present.</summary>
+    private static void ApplyJournalView(DocumentTab tab,
+                                         SessionTab journal)
+    {
+        tab.Page = Math.Clamp(journal.Page, 0,
+                              Math.Max(0, tab.Pages.Count - 1));
+        tab.Mode = (ViewMode)Math.Clamp(journal.Mode, 0, 2);
+        if (journal.HasView)
+        {
+            tab.ViewScale = journal.ViewScale;
+            tab.ViewOffset = new Point(journal.ViewOffsetX,
+                                       journal.ViewOffsetY);
+            tab.HasView = true;
+        }
+    }
+
 }

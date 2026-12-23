@@ -36,9 +36,11 @@
     <Compile Include="..\..\Models\InkSupersample.cs" Link="InkSupersample.cs" />
     <Compile Include="..\..\Models\PerfPolicy.cs" Link="PerfPolicy.cs" />
     <Compile Include="..\..\Models\HardwareProfile.cs" Link="HardwareProfile.cs" />
+    <Compile Include="..\..\Models\FrameTelemetry.cs" Link="FrameTelemetry.cs" />
     <Compile Include="..\..\Models\ShapePreviewLogic.cs" Link="ShapePreviewLogic.cs" />
     <Compile Include="..\..\Models\WorkerProtocol.cs" Link="WorkerProtocol.cs" />
     <Compile Include="..\..\Models\InkCore.cs" Link="InkCore.cs" />
+    <Compile Include="..\..\Models\ScreenLiveInkLogic.cs" Link="ScreenLiveInkLogic.cs" />
     <Compile Include="..\..\Models\OpenSpeedLogic.cs" Link="OpenSpeedLogic.cs" />
     <Compile Include="..\..\Models\PptxLogic.cs" Link="PptxLogic.cs" />
     <Compile Include="..\..\Models\PointerOwnership.cs" Link="PointerOwnership.cs" />
@@ -50,5 +52,13 @@
     <Compile Include="..\..\Services\ShellLogic.cs" Link="ShellLogic.cs" />
     <Compile Include="..\..\Services\UpdateService.cs" Link="UpdateService.cs" />
     <Compile Include="..\..\Services\ErrorLog.cs" Link="ErrorLog.cs" />
+    <Compile Include="..\..\Services\SessionStore.cs" Link="SessionStore.cs" />
+    <!-- PPTX animation final-state logic + synthetic-deck conversion.
+         Same package versions as AnyInk.csproj. -->
+    <Compile Include="..\..\Services\PptxService.cs" Link="PptxService.cs" />
+  </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="PdfSharpCore" Version="1.3.67" />
+    <PackageReference Include="SkiaSharp.HarfBuzz" Version="3.119.2" />
   </ItemGroup>
 </Project>

@@ -138,11 +138,14 @@ public partial class MainWindow
             LibraryPanel.MaxHeight = Math.Max(240, stageH - 88);
             LibraryPanel.Margin = new Thickness(12 * m, 12 * m, 0, 62 * m);
         }
-        ClampPop(PenPop, 580, 110, stageW, stageH, bottom: true);
-        ClampPop(HighlighterPop, 470, 150, stageW, stageH, bottom: true);
-        ClampPop(EraserPop, 340, 230, stageW, stageH, bottom: true);
-        ClampPop(SelectPop, 320, 330, stageW, stageH, bottom: true);
-        ClampPop(ShapesPop, 580, 140, stageW, stageH, bottom: true);
+        // Anchor each popover to its live toolbar button centre
+        // (clamped to the stage), instead of fixed constants that
+        // detach on ultrawide/narrow/scaled displays.
+        ClampPop(PenPop, 580, AnchorLeft(PenBtn, 580, 110), stageW, stageH, bottom: true);
+        ClampPop(HighlighterPop, 470, AnchorLeft(HighlighterBtn, 470, 150), stageW, stageH, bottom: true);
+        ClampPop(EraserPop, 340, AnchorLeft(EraserBtn, 340, 230), stageW, stageH, bottom: true);
+        ClampPop(SelectPop, 320, AnchorLeft(SelectBtn, 320, 330), stageW, stageH, bottom: true);
+        ClampPop(ShapesPop, 580, AnchorLeft(ShapesBtn, 580, 140), stageW, stageH, bottom: true);
         ClampPop(PageColourPop, 286, 256, stageW, stageH, bottom: false);
         if (AboutOverlay != null)
         {
@@ -160,6 +163,22 @@ public partial class MainWindow
             banner.MaxWidth = Math.Max(280, stageW - 24);
             banner.MaxHeight = Math.Max(200, stageH - 32);
         }
+    }
+
+    private double AnchorLeft(FrameworkElement? button, double popDesignW,
+                              double fallback)
+    {
+        try
+        {
+            if (button == null || Stage == null ||
+                button.ActualWidth <= 0 || !button.IsVisible)
+                return fallback;
+            var centre = button.TransformToAncestor(Stage)
+                .Transform(new Point(button.ActualWidth / 2, 0));
+            double m = _uiScale > 0 ? _uiScale : 1;
+            return centre.X / m - popDesignW / 2;
+        }
+        catch { return fallback; }
     }
 
     private void ClampPop(Border? pop, double designW, double desiredLeft,

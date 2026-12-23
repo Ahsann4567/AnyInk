@@ -16,7 +16,27 @@ namespace AhsAnnotate.Controls;
 public sealed class ScreenInkCanvas : FrameworkElement
 {
     public List<Stroke> Strokes { get; } = new();
-    public Stroke? Current { get; set; }
+
+    private Stroke? _current;
+
+    /// <summary>The live stroke being laid (raw points, appended
+    /// by the host). Setting it starts the incremental live
+    /// renderer (first dot painted synchronously); setting null
+    /// (lift commit or palm cancel) clears the live visuals at
+    /// once — the committed stroke then renders from Strokes
+    /// exactly as before. The host calls
+    /// <see cref="NotifyLiveInkChanged"/> after appending points.</summary>
+    public Stroke? Current
+    {
+        get => _current;
+        set
+        {
+            if (ReferenceEquals(_current, value)) return;
+            _current = value;
+            ResetLiveInk();
+            if (value != null) ProcessLiveInkNow();
+        }
+    }
 
     /// <summary>Laser trail points with birth time (ms tick count).</summary>
     public List<(Point P, long Born)> LaserTrail { get; } = new();
@@ -665,12 +685,55 @@ public sealed class ScreenInkCanvas : FrameworkElement
     private (int Count, int Points, int Hash, double W, double H) _committedKey;
     private static readonly Brush HitBrush = FrozenBrush(Color.FromArgb(1, 0, 0, 0));
     private static Brush FrozenBrush(Color c) { var b = new SolidColorBrush(c); b.Freeze(); return b; }
-    protected override int VisualChildrenCount => 1;
-    protected override Visual GetVisualChild(int index) => _committedVisual;
+
+    // Incremental live ink visuals, above committed ink (the
+    // live stroke is the newest ink; on lift it becomes the
+    // topmost committed stroke, so no colour pop at crossings).
+    // _livePrefixVisual holds retained chunk visuals for the
+    // immutable smoothed prefix; _liveTipVisual is the one
+    // bounded tip window re-recorded per display frame. Updating
+    // child visuals dirties only their bounds — the old path
+    // invalidated the whole element and re-smoothed/re-outlined
+    // the entire live stroke in OnRender per sample (O(n^2)
+    // over a long overlay stroke, full-screen repaint).
+    private readonly DrawingVisual _livePrefixVisual = new();
+    private readonly DrawingVisual _liveTipVisual = new();
+
+    // Incremental live-ink state (ScreenLiveInkLogic has the
+    // planning maths). Smoothed segment samples are generated
+    // once, one raw sample behind the hand; samples a holdback
+    // arc behind the tip emit into retained prefix chunks and
+    // never change again; the rest (pending + straight tail to
+    // the last raw point) is the bounded tip redrawn per frame.
+    // Prefix + tip together are exactly the SmoothLive curve
+    // the old whole-stroke redraw painted, and lift still
+    // commits SmoothLive(all raw) verbatim.
+    private bool _liveStarted;
+    private bool _liveEmitted; // a prefix chunk exists
+    private int _liveNextSegment = 1; // next raw index to segment
+    private int _liveRawSeen;
+    private InkPoint? _liveAnchor; // last emitted sample (or raw0)
+    private InkPoint? _livePrevCenter; // sample before the anchor
+    private double _liveAnchorArc; // arc from stroke start to anchor
+    private (double X, double Y) _liveAnchorLeft, _liveAnchorRight;
+    private readonly List<InkPoint> _livePending = new();
+    private readonly InkSampleBuffer _liveSampleBuffer = new();
+    private double[] _liveArcScratch = new double[256];
+    private bool _liveFrameHooked;
+
+    protected override int VisualChildrenCount => 3;
+    protected override Visual GetVisualChild(int index) => index switch
+    {
+        0 => _committedVisual,
+        1 => _livePrefixVisual,
+        _ => _liveTipVisual,
+    };
 
     public ScreenInkCanvas()
     {
         AddVisualChild(_committedVisual);
+        AddVisualChild(_livePrefixVisual);
+        AddVisualChild(_liveTipVisual);
         IsManipulationEnabled = false;
         Stylus.SetIsPressAndHoldEnabled(this, false);
         Stylus.SetIsFlicksEnabled(this, false);
@@ -707,20 +770,11 @@ public sealed class ScreenInkCanvas : FrameworkElement
     {
         dc.DrawRectangle(HitBrush, null, new Rect(0, 0, ActualWidth, ActualHeight));
         RefreshCommitted();
-        // Live stroke: same midpoint-curve smoothing as committed
-        // ink, so it is final-quality while writing (sparse mouse
-        // samples interpolated, corners preserved), not a polygon
-        // that only smooths after lift.
-        if (Current != null)
-        {
-            // Direct vector live ink (perf trial): the old path
-            // re-rasterised the WHOLE current stroke into a fresh
-            // bitmap on every point (O(n^2) bitmap work over a
-            // long overlay stroke). Same fill-only ribbon
-            // geometry, GPU anti-aliased, no per-frame bitmap.
-            DrawStroke(dc, Current,
-                InkSmoothing.SmoothLive(Current.Points));
-        }
+        // Live stroke is NOT drawn here: it lives in the retained
+        // prefix/tip child visuals (see NotifyLiveInkChanged), so
+        // writing never invalidates this whole element or
+        // re-smooths the stroke. Laser/duster stay in OnRender
+        // exactly as before (under committed ink).
 
         // Laser: fading red glow dots, newest brightest.
         long now = Environment.TickCount64;
@@ -812,6 +866,317 @@ public sealed class ScreenInkCanvas : FrameworkElement
             _committedVisual.Children.Add(visual);
             QueueSupersampleUpgrade(stroke);
         }
+    }
+
+    // ----- Incremental live ink -----
+    //
+    // Frame-coalesced: the host appends raw points on every
+    // input event and calls NotifyLiveInkChanged; rendering
+    // work runs at most once per display frame and costs
+    // O(new samples + bounded tip), never O(whole stroke).
+    // No prediction: the tip ends exactly at the last raw
+    // point, as the old whole-stroke redraw did.
+
+    /// <summary>Raw points were appended to Current. The first
+    /// contact paints synchronously (instant dot); later samples
+    /// coalesce into the next display frame.</summary>
+    public void NotifyLiveInkChanged()
+    {
+        if (_current == null) return;
+        if (!_liveStarted) { ProcessLiveInkNow(); return; }
+        if (_liveFrameHooked) return;
+        _liveFrameHooked = true;
+        CompositionTarget.Rendering += OnLiveFrame;
+    }
+
+    private void OnLiveFrame(object? sender, EventArgs e)
+    {
+        CompositionTarget.Rendering -= OnLiveFrame;
+        _liveFrameHooked = false;
+        if (_current != null) ProcessLiveInkNow();
+    }
+
+    private void ResetLiveInk()
+    {
+        if (_liveFrameHooked)
+        {
+            CompositionTarget.Rendering -= OnLiveFrame;
+            _liveFrameHooked = false;
+        }
+        _livePrefixVisual.Children.Clear();
+        using (_liveTipVisual.RenderOpen()) { }
+        _livePending.Clear();
+        _liveStarted = false;
+        _liveEmitted = false;
+        _liveNextSegment = 1;
+        _liveRawSeen = 0;
+        _liveAnchor = null;
+        _livePrevCenter = null;
+        _liveAnchorArc = 0;
+    }
+
+    private static double LiveDist(InkPoint a, InkPoint b)
+    {
+        double dx = b.X - a.X, dy = b.Y - a.Y;
+        return Math.Sqrt(dx * dx + dy * dy);
+    }
+
+    /// <summary>Generate newly-immutable curve segments, emit
+    /// the prefix that is a holdback behind the tip, redraw the
+    /// bounded tip. Synchronous flush; normally frame-coalesced
+    /// through NotifyLiveInkChanged.</summary>
+    private void ProcessLiveInkNow()
+    {
+        var stroke = _current;
+        if (stroke == null || stroke.Points.Count == 0)
+        {
+            using (_liveTipVisual.RenderOpen()) { }
+            return;
+        }
+        var pts = stroke.Points;
+        // Points replaced/shrunk under us (no host path does
+        // this): rebuild rather than paint a stale prefix.
+        if (pts.Count < _liveRawSeen) ResetLiveInk();
+        if (!_liveStarted)
+        {
+            _liveAnchor = pts[0].Clone();
+            _liveStarted = true;
+        }
+        // Segment i needs raw[i+1]; each segment is generated
+        // exactly once and can never change afterwards.
+        while (_liveNextSegment <= pts.Count - 2)
+        {
+            int i = _liveNextSegment++;
+            _liveSampleBuffer.Reset();
+            InkCore.WriteSegmentSamples(
+                pts[i - 1], pts[i], pts[i + 1], isFirst: i == 1,
+                _liveSampleBuffer);
+            for (int j = 0; j < _liveSampleBuffer.Count; j++)
+                _livePending.Add(_liveSampleBuffer[j].ToPoint());
+        }
+        // Straight tail from the last curve point to the last
+        // raw point: the only part SmoothLive revises as new
+        // points arrive, and it is at most half a raw segment.
+        var tail = pts.Count >= 2
+            ? ScreenLiveInkLogic.TailSamples(
+                _livePending.Count > 0 ? _livePending[^1]
+                                       : _liveAnchor!,
+                pts[^1])
+            : new List<InkPoint>();
+
+        if (_liveArcScratch.Length < _livePending.Count)
+            Array.Resize(ref _liveArcScratch,
+                Math.Max(_livePending.Count,
+                         _liveArcScratch.Length * 2));
+        double pendingArc = 0;
+        var prev = _liveAnchor!;
+        for (int i = 0; i < _livePending.Count; i++)
+        {
+            pendingArc += LiveDist(prev, _livePending[i]);
+            _liveArcScratch[i] = pendingArc;
+            prev = _livePending[i];
+        }
+        double tailArc = 0;
+        foreach (var t in tail)
+        {
+            tailArc += LiveDist(prev, t);
+            prev = t;
+        }
+        double totalArc = _liveAnchorArc + pendingArc + tailArc;
+
+        int emit = ScreenLiveInkLogic.EmitCount(
+            new ArraySegment<double>(
+                _liveArcScratch, 0, _livePending.Count),
+            pendingArc + tailArc,
+            ScreenLiveInkLogic.HoldbackArc(
+                stroke.Width, stroke.Profile,
+                stroke.PressureSensitive),
+            ScreenLiveInkLogic.MinBatchArc(stroke.IsHighlighterInk),
+            maxPending: 240);
+        if (emit > 0) EmitLiveChunk(emit, totalArc);
+        DrawLiveTip(tail, totalArc);
+        _liveRawSeen = pts.Count;
+    }
+
+    /// <summary>Retain the oldest <paramref name="emit"/> pending
+    /// samples as one prefix chunk visual. Their sections are
+    /// the final committed sections (same InkGeometry.Sections,
+    /// end taper already 1 by the holdback rule, central-
+    /// difference normals from the true neighbours), so emitted
+    /// ink never changes shape on lift. Opaque pen overlaps one
+    /// sample quad into the tip to hide the joint; translucent
+    /// highlighter abuts exactly — overlap would double-darken
+    /// a band at every joint.</summary>
+    private void EmitLiveChunk(int emit, double totalArc)
+    {
+        var stroke = _current!;
+        var centers = new List<InkPoint>(emit + 3);
+        if (_livePrevCenter != null) centers.Add(_livePrevCenter);
+        int anchorIdx = centers.Count;
+        centers.Add(_liveAnchor!);
+        for (int i = 0; i < emit; i++) centers.Add(_livePending[i]);
+        InkPoint? lookahead =
+            emit < _livePending.Count ? _livePending[emit] : null;
+        if (lookahead != null) centers.Add(lookahead);
+
+        double prevDist = _livePrevCenter != null
+            ? LiveDist(_livePrevCenter, _liveAnchor!) : 0;
+        var sections = InkGeometry.Sections(
+            centers, stroke.Width, stroke.Profile,
+            Math.Max(0, _liveAnchorArc - prevDist), totalArc,
+            stroke.PressureSensitive);
+        int endIdx = anchorIdx + emit; // new anchor section
+        int geoEnd = !stroke.IsHighlighterInk && lookahead != null
+            ? endIdx + 1 : endIdx;
+        var lefts = new List<(double X, double Y)>(
+            geoEnd - anchorIdx + 1);
+        var rights = new List<(double X, double Y)>(
+            geoEnd - anchorIdx + 1);
+        for (int i = anchorIdx; i <= geoEnd; i++)
+        {
+            lefts.Add(sections[i].Left);
+            rights.Add(sections[i].Right);
+        }
+        if (_liveEmitted)
+        {
+            // Exact joint with the previous chunk.
+            lefts[0] = _liveAnchorLeft;
+            rights[0] = _liveAnchorRight;
+        }
+        var brush = BrushFor(stroke);
+        var visual = new DrawingVisual();
+        using (var dc = visual.RenderOpen())
+        {
+            dc.DrawGeometry(brush, null,
+                ExportService.SmoothOpenRibbonGeometry(lefts, rights));
+            if (!_liveEmitted)
+                DrawLiveCap(dc, brush, _liveAnchor!,
+                    lefts[0], rights[0],
+                    _liveAnchor!.X - centers[anchorIdx + 1].X,
+                    _liveAnchor!.Y - centers[anchorIdx + 1].Y,
+                    sections[anchorIdx].HalfWidth);
+        }
+        _livePrefixVisual.Children.Add(visual);
+        // Bake many chunks into one retained visual so a very
+        // long stroke cannot grow the visual tree without bound
+        // (same policy as PageCanvas; drawings replay in order,
+        // translucent abutments composite identically).
+        if (_livePrefixVisual.Children.Count > 160)
+            BakeLivePrefix();
+
+        _livePrevCenter = emit >= 2
+            ? _livePending[emit - 2] : _liveAnchor;
+        _liveAnchor = _livePending[emit - 1];
+        _liveAnchorArc += _liveArcScratch[emit - 1];
+        _liveAnchorLeft = sections[endIdx].Left;
+        _liveAnchorRight = sections[endIdx].Right;
+        _livePending.RemoveRange(0, emit);
+        _liveEmitted = true;
+    }
+
+    private void BakeLivePrefix()
+    {
+        var baked = new DrawingVisual();
+        using (var dc = baked.RenderOpen())
+            foreach (DrawingVisual child in
+                     _livePrefixVisual.Children)
+                dc.DrawDrawing(child.Drawing);
+        _livePrefixVisual.Children.Clear();
+        _livePrefixVisual.Children.Add(baked);
+    }
+
+    /// <summary>Redraw the bounded tip window in place: anchor +
+    /// pending samples + tail, with the current total length so
+    /// its end taper is already the final taper. Sections are
+    /// the same InkGeometry.Sections committed ink uses; the
+    /// anchor edge is pinned to the emitted chunk's edge.</summary>
+    private void DrawLiveTip(List<InkPoint> tail, double totalArc)
+    {
+        var stroke = _current!;
+        using var dc = _liveTipVisual.RenderOpen();
+        if (stroke.Points.Count == 1 && _livePending.Count == 0
+            && tail.Count == 0 && !_liveEmitted)
+        {
+            // Instant dot at final dot size (same radius the old
+            // whole-stroke DrawStroke used for a single point).
+            var p = stroke.Points[0];
+            double r = stroke.PressureSensitive
+                ? InkGeometry.HalfWidth(
+                    stroke.Width, p.P, stroke.Profile)
+                : Math.Max(0.5, stroke.Width / 2);
+            dc.DrawEllipse(BrushFor(stroke), null,
+                           new Point(p.X, p.Y), r, r);
+            return;
+        }
+        var centers = new List<InkPoint>(
+            _livePending.Count + tail.Count + 2);
+        if (_livePrevCenter != null) centers.Add(_livePrevCenter);
+        int anchorIdx = centers.Count;
+        centers.Add(_liveAnchor!);
+        centers.AddRange(_livePending);
+        centers.AddRange(tail);
+        if (centers.Count < 2) return;
+
+        double prevDist = _livePrevCenter != null
+            ? LiveDist(_livePrevCenter, _liveAnchor!) : 0;
+        var sections = InkGeometry.Sections(
+            centers, stroke.Width, stroke.Profile,
+            Math.Max(0, _liveAnchorArc - prevDist), totalArc,
+            stroke.PressureSensitive);
+        var lefts = new List<(double X, double Y)>(
+            centers.Count - anchorIdx);
+        var rights = new List<(double X, double Y)>(
+            centers.Count - anchorIdx);
+        for (int i = anchorIdx; i < centers.Count; i++)
+        {
+            lefts.Add(sections[i].Left);
+            rights.Add(sections[i].Right);
+        }
+        if (_liveEmitted)
+        {
+            lefts[0] = _liveAnchorLeft;
+            rights[0] = _liveAnchorRight;
+        }
+        var brush = BrushFor(stroke);
+        dc.DrawGeometry(brush, null,
+            ExportService.SmoothOpenRibbonGeometry(lefts, rights));
+        if (!_liveEmitted)
+            DrawLiveCap(dc, brush, _liveAnchor!,
+                lefts[0], rights[0],
+                _liveAnchor!.X - centers[anchorIdx + 1].X,
+                _liveAnchor!.Y - centers[anchorIdx + 1].Y,
+                sections[anchorIdx].HalfWidth);
+        var end = centers[^1];
+        DrawLiveCap(dc, brush, end,
+            lefts[^1], rights[^1],
+            end.X - centers[^2].X, end.Y - centers[^2].Y,
+            sections[^1].HalfWidth);
+    }
+
+    /// <summary>Semicircle cap abutting the ribbon butt edge —
+    /// the committed outline's cap, without the interior
+    /// overlap a full ellipse would double-darken on
+    /// highlighter ink.</summary>
+    private static void DrawLiveCap(
+        DrawingContext dc, Brush brush, InkPoint centre,
+        (double X, double Y) left, (double X, double Y) right,
+        double outwardX, double outwardY, double radius)
+    {
+        if (radius <= 0) return;
+        if (outwardX * outwardX + outwardY * outwardY < 1e-12)
+        { outwardX = 1; outwardY = 0; }
+        var pts = ScreenLiveInkLogic.CapArcPoints(
+            centre.X, centre.Y, left, right,
+            outwardX, outwardY, radius);
+        var geo = new StreamGeometry();
+        using (var ctx = geo.Open())
+        {
+            ctx.BeginFigure(new Point(pts[0].X, pts[0].Y), true, true);
+            for (int i = 1; i < pts.Count; i++)
+                ctx.LineTo(new Point(pts[i].X, pts[i].Y), true, false);
+        }
+        geo.Freeze();
+        dc.DrawGeometry(brush, null, geo);
     }
 
     private static void DrawStroke(DrawingContext dc, Stroke stroke,

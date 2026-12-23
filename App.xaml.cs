@@ -1,3 +1,5 @@
+using System.IO;
+using System.IO.Pipes;
 using System.Windows;
 using System.Windows.Interop;
 using System.Windows.Media;
@@ -9,6 +11,8 @@ namespace AhsAnnotate;
 public partial class App : Application
 {
     private MainWindow? _window;
+    private Mutex? _singleInstanceMutex;
+    private const string SingleInstancePipe = "AnyInk.SingleInstance.v1";
 
     protected override void OnStartup(StartupEventArgs e)
     {
@@ -44,6 +48,17 @@ public partial class App : Application
         }
         catch { /* diagnostics must never block startup */ }
 
+        // Single instance: a second double-click must not start a
+        // rival process racing autosave/session files. It forwards
+        // its file argument to the running copy and exits.
+        _singleInstanceMutex = new Mutex(true,
+            @"Local\AnyInk.SingleInstance", out bool isFirst);
+        if (!isFirst)
+        {
+            ForwardToRunningInstance(e.Args);
+            Shutdown();
+            return;
+        }
         WindowsTouchGestures.RestoreStaleJournal();
         base.OnStartup(e);
 
@@ -77,6 +92,7 @@ public partial class App : Application
             _window = new MainWindow(e?.Args is { Length: > 0 } ? e.Args[0] : null);
             MainWindow = _window;
             _window.Show();
+            _ = ListenForForwardedFilesAsync();
             // Warm the backend worker off-thread so the first
             // autosave/export never pays process-start cost.
             BackendWorker.WarmUp(e?.Args is { Length: > 0 } ? 3000 : 0);
@@ -96,9 +112,56 @@ public partial class App : Application
         }
     }
 
+    private static void ForwardToRunningInstance(string[] args)
+    {
+        try
+        {
+            using var client = new NamedPipeClientStream(".",
+                SingleInstancePipe, PipeDirection.Out,
+                PipeOptions.CurrentUserOnly);
+            client.Connect(1500);
+            using var writer = new StreamWriter(client);
+            writer.WriteLine(args.Length > 0 ? args[0] : "");
+        }
+        catch (Exception ex)
+        { ErrorLog.Append(ex, "SingleInstance:forward"); }
+    }
+
+    private async Task ListenForForwardedFilesAsync()
+    {
+        while (true)
+        {
+            try
+            {
+                using var server = new NamedPipeServerStream(
+                    SingleInstancePipe, PipeDirection.In, 1,
+                    PipeTransmissionMode.Byte,
+                    PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
+                await server.WaitForConnectionAsync();
+                using var reader = new StreamReader(server);
+                string? path = await reader.ReadLineAsync();
+                if (_window == null) continue;
+                await Dispatcher.InvokeAsync(async () =>
+                {
+                    if (_window.WindowState == WindowState.Minimized)
+                        _window.WindowState = WindowState.Normal;
+                    _window.Activate();
+                    if (!string.IsNullOrEmpty(path) && File.Exists(path))
+                        await _window.OpenExternalFileAsync(path);
+                });
+            }
+            catch (Exception ex)
+            {
+                ErrorLog.Append(ex, "SingleInstance:listen");
+                await Task.Delay(1000);
+            }
+        }
+    }
+
     protected override void OnExit(ExitEventArgs e)
     {
         try { BackendWorker.Shutdown(); } catch { }
+        try { _singleInstanceMutex?.Dispose(); } catch { }
         base.OnExit(e);
     }
 

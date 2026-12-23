@@ -222,7 +222,7 @@
                         <StackPanel x:Name="TabStrip" Orientation="Horizontal"
                                     VerticalAlignment="Center"/>
                         <Button x:Name="TabPlusBtn"
-                                Style="{StaticResource LabelButton}" Content="＋ Open"
+                                Style="{StaticResource LabelButton}" Content="+ Open"
                                 Margin="0" Padding="12,6" FontSize="12.5"
                                 VerticalAlignment="Center"
                                 ToolTip="Open another document in a new tab (Ctrl+O). Ctrl+Tab switches tabs."
@@ -339,7 +339,7 @@
                                 <ColumnDefinition Width="*"/>
                             </Grid.ColumnDefinitions>
                             <Button x:Name="ThumbAddBtn" Style="{StaticResource LabelButton}"
-                                    Content="＋ Add" MinHeight="40" FontSize="13" Margin="0,0,4,0"
+                                    Content="+ Add" MinHeight="40" FontSize="13" Margin="0,0,4,0"
                                     ToolTip="Add blank page after the selected slide"
                                     Click="ThumbAdd_Click"/>
                             <Button x:Name="ThumbDeleteBtn" Grid.Column="1"
@@ -383,6 +383,8 @@
                         </Grid>
                     </StackPanel>
                 <ListBox x:Name="ThumbsList" Background="Transparent" BorderThickness="0"
+                         VirtualizingPanel.IsVirtualizing="True"
+                         VirtualizingPanel.VirtualizationMode="Recycling"
                          ScrollViewer.HorizontalScrollBarVisibility="Disabled"
                          ScrollViewer.PanningMode="VerticalOnly"
                          SelectionChanged="ThumbsList_SelectionChanged">
@@ -462,9 +464,11 @@
                                             Background="{Binding SwatchBrush}"
                                             Margin="0,0,6,0"
                                             ToolTip="Page colour (blank page recolours; new pages use this colour)">
-                                        <TextBlock Text="🎨" FontSize="13"
-                                                   HorizontalAlignment="Center"
-                                                   VerticalAlignment="Center"/>
+                                        <Path Data="{StaticResource IconPalette}" Width="17" Height="17"
+                                              Stretch="Uniform" Stroke="White"
+                                              StrokeThickness="1.8" StrokeLineJoin="Round"
+                                              StrokeStartLineCap="Round" StrokeEndLineCap="Round"
+                                              Fill="Transparent"/>
                                     </Button>
                                     <Button Tag="{Binding TrashTag}"
                                             Style="{StaticResource ThumbTrashButton}"
@@ -562,7 +566,7 @@
                                 <ColumnDefinition Width="*"/>
                                 <ColumnDefinition Width="*"/>
                             </Grid.ColumnDefinitions>
-                            <Button Style="{StaticResource LabelButton}" Content="＋ Add files"
+                            <Button Style="{StaticResource LabelButton}" Content="+ Add files"
                                     Margin="0,0,4,0" Click="Open_Click"/>
                             <Button Grid.Column="1" Style="{StaticResource LabelButton}" Content="Import folder"
                                     Margin="4,0,0,0" Click="ImportFolder_Click"/>
@@ -1663,7 +1667,7 @@
                               StrokeLineJoin="Round" Fill="Transparent"/>
                     </Button>
                     <Button x:Name="AddPageToolbarBtn" Style="{StaticResource ToolButton}" Foreground="#86EFAC" FontWeight="Bold"
-                            Content="＋" FontSize="15" IsEnabled="False"
+                            Content="+" FontSize="15" IsEnabled="False"
                             ToolTip="Add blank page after this one, matching slide colour (Ctrl+Shift+N)"
                             Click="AddPage_Click"/>
 

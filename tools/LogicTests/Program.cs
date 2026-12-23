@@ -1,3 +1,5 @@
+using System.IO.Compression;
+using System.Xml.Linq;
 using AhsAnnotate.Models;
 using AhsAnnotate.Services;
 
@@ -808,8 +810,13 @@ Check(FingerLogic.Decide(ToolKind.Laser, 1, false, false) ==
                                          new AppVersion(0, 6, 9));
     Check(fb.Status == UpdateCheckStatus.UpdateAvailable &&
           fb.Info!.AssetSize == 0 &&
-          fb.Info.DownloadUrl.EndsWith("/download/v0.7.0/AnyInk.exe"),
+          fb.Info.DownloadUrl.EndsWith("/download/v0.7.0/AnyInk-Portable.exe"),
           "fallback builds standard asset URL, unknown size");
+    var fb86 = UpdateService.ResultFromTag(new AppVersion(0, 7, 0),
+                                           new AppVersion(0, 6, 9), x86: true);
+    Check(fb86.Info!.DownloadUrl.EndsWith(
+              "/download/v0.7.0/AnyInk-Portable-x86.exe"),
+          "fallback x86 never receives x64 exe");
     Check(UpdateService.ResultFromTag(new AppVersion(0, 6, 9),
                                       new AppVersion(0, 6, 9)).Status
               == UpdateCheckStatus.UpToDate,
@@ -1527,6 +1534,112 @@ Check(new InkSettings { StampSize = 999 }.Normalized().StampSize ==
           Math.Abs(oneShot[1].Points[0].X -
                    stepwise[1].Points[0].X) < 20,
           "merged capsule cut matches chunk-by-chunk cut");
+    // Audit 4.1: single-pass + segment-interval index. Indexed cut
+    // must produce byte-identical pieces to the plain cut, piece
+    // bounds must match a rescan, and a long surviving piece must
+    // hand back a reusable index.
+    {
+        Stroke Wavy() => new()
+        {
+            Kind = ShapeKind.Freehand, Width = 4,
+            Points = Enumerable.Range(0, 2000)
+                .Select(i => new InkPoint(i * 1.5,
+                    300 + 120 * Math.Sin(i * 0.02), 0.4 + (i % 7) * 0.05))
+                .ToList()
+        };
+        var wavy = Wavy();
+        var wbounds = ShapeGeometry.Bounds(wavy);
+        var index = EraserGeometry.BuildSegmentIndex(wavy);
+        Check(index != null && index.BlockCount > 10,
+              "segment index built for long freehand stroke");
+        Check(EraserGeometry.BuildSegmentIndex(new Stroke
+              {
+                  Kind = ShapeKind.Freehand,
+                  Points = { new(0, 0), new(10, 0) }
+              }) == null,
+              "segment index skipped for short stroke");
+        var plain = EraserGeometry.SplitStrokeCapsule(
+            Wavy(), 1400, 200, 1600, 420, 18, wbounds);
+        var indexed = EraserGeometry.SplitStrokeCapsuleIndexed(
+            wavy, 1400, 200, 1600, 420, 18, wbounds, index);
+        Check(plain != null && indexed != null &&
+              plain.Count == indexed.Value.Pieces.Count &&
+              plain.Zip(indexed.Value.Pieces).All(pair =>
+                  pair.First.Points.Count == pair.Second.Points.Count &&
+                  pair.First.Points.Zip(pair.Second.Points).All(pt =>
+                      pt.First.X == pt.Second.X &&
+                      pt.First.Y == pt.Second.Y &&
+                      pt.First.P == pt.Second.P)),
+              "indexed capsule cut identical to plain cut");
+        Check(indexed!.Value.Pieces.Zip(indexed.Value.PieceBounds)
+                  .All(pair =>
+                      ShapeGeometry.Bounds(pair.First) == pair.Second),
+              "piece bounds tracked during cut match rescan");
+        Check(indexed.Value.PieceIndexes.Any(ix => ix != null),
+              "long surviving piece hands back its segment index");
+        // Reuse a handed-back index for the next chunk.
+        int longAt = indexed.Value.PieceIndexes
+            .FindIndex(ix => ix != null);
+        var piece = indexed.Value.Pieces[longAt];
+        var pieceBounds = indexed.Value.PieceBounds[longAt];
+        var againPlain = EraserGeometry.SplitStrokeCapsule(
+            piece, pieceBounds.MinX + 40, pieceBounds.MinY - 50,
+            pieceBounds.MinX + 40, pieceBounds.MaxY + 50, 14,
+            pieceBounds);
+        var againIndexed = EraserGeometry.SplitStrokeCapsuleIndexed(
+            piece, pieceBounds.MinX + 40, pieceBounds.MinY - 50,
+            pieceBounds.MinX + 40, pieceBounds.MaxY + 50, 14,
+            pieceBounds, indexed.Value.PieceIndexes[longAt]);
+        Check((againPlain == null) == (againIndexed == null) &&
+              (againPlain == null ||
+               againPlain.Count == againIndexed?.Pieces.Count),
+              "handed-back piece index cuts like plain");
+        // Untouched long stroke: null, nothing cloned into pieces.
+        Check(EraserGeometry.SplitStrokeCapsuleIndexed(
+                  Wavy(), 0, 900, 3000, 900, 18, wbounds,
+                  EraserGeometry.BuildSegmentIndex(Wavy())) == null,
+              "indexed cut missing long stroke changes nothing");
+        // Stroke looping back through the capsule twice: two
+        // touched ranges, three surviving pieces.
+        var loop = new Stroke
+        {
+            Kind = ShapeKind.Freehand, Width = 4,
+            Points = Enumerable.Range(0, 601)
+                .Select(i => new InkPoint(
+                    i <= 300 ? i * 2.0 : 1200 - i * 2.0,
+                    i <= 300 ? 100 : 160))
+                .ToList()
+        };
+        var loopPieces = EraserGeometry.SplitStrokeCapsuleIndexed(
+            loop, 300, 40, 300, 220, 15, ShapeGeometry.Bounds(loop),
+            EraserGeometry.BuildSegmentIndex(loop));
+        Check(loopPieces != null && loopPieces.Value.Pieces.Count == 3,
+              "loop-back stroke cut in both touched ranges");
+        // Circle cut bounds twin.
+        var circleCut = EraserGeometry.SplitStrokeWithBounds(
+            Wavy(), 1500, 410, 60, wbounds);
+        Check(circleCut != null &&
+              circleCut.Value.Pieces.Zip(circleCut.Value.PieceBounds)
+                  .All(pair =>
+                      ShapeGeometry.Bounds(pair.First) == pair.Second),
+              "circle cut piece bounds match rescan");
+        // Stroke starting inside the capsule: its first point is
+        // erased, not bulk-cloned as an untouched head.
+        var startsInside = new Stroke
+        {
+            Kind = ShapeKind.Freehand, Width = 4,
+            Points = Enumerable.Range(0, 401)
+                .Select(i => new InkPoint(100 + i * 1.0, 100)).ToList()
+        };
+        var headCut = EraserGeometry.SplitStrokeCapsuleIndexed(
+            startsInside, 100, 100, 130, 100, 18,
+            ShapeGeometry.Bounds(startsInside),
+            EraserGeometry.BuildSegmentIndex(startsInside));
+        Check(headCut != null && headCut.Value.Pieces.Count == 1 &&
+              headCut.Value.Pieces[0].Points[0].X > 145,
+              "stroke head inside capsule is erased, not cloned");
+    }
+
 
     // Adaptive budget: backlog and hand-up drain earn more,
     // a struggling/slow frame caps it, 120 Hz caps it lower.
@@ -2860,8 +2973,8 @@ Check(PerfPolicy.ToolSelectIsNoOp(true, false)
               weak.PageScalingAlwaysLinear) == PageScaling.Linear
           && !RenderPolicy.ToolbarShadowEnabled(2, weak.IsWeak)
           && !weak.ShadowsEnabled && !weak.AnimationsEnabled
-          && !weak.PrefetchNeighbors,
-          "weak: Linear always, shadows/animations/prefetch off");
+          && weak.PrefetchNeighbors && weak.PrefetchNextPreviewOnly,
+          "weak: Linear/shadow/animation off, next-preview prefetch on");
     Eq(RenderPolicy.CacheRenderAtScale(1.5, weak.ToolbarCacheMaxScale), 1,
        "weak: toolbar cache RenderAtScale capped at 1");
     Check(weak.SupersampleUpgradeDelayMs > PerfPolicy.SupersampleUpgradeDelayMs
@@ -2897,6 +3010,22 @@ Check(PerfPolicy.ToolSelectIsNoOp(true, false)
           && strong.ClockSampleThrottleMs == 120
           && strong.EraseBudgetScale == 1.0,
           "strong: profile reproduces every old constant exactly");
+    var mid = HardwareProfile.For(2, 8 * GiB, 8);
+    var mid86 = HardwareProfile.For(2, 16 * GiB, 20, isX86: true);
+    Check(mid.IsMid && !mid.IsWeak && mid.PageRenderMaxPixels == 12_000_000
+          && mid.InkSupersampleFactorCap == 2.0
+          && mid.ThumbnailByteBudget == 48L * 1024 * 1024,
+          "mid: 8GB Tier2 capped, not weak, not full strong");
+    Check(mid86.IsMid && mid86.GcHeapHardLimitBytes == GiB
+          && !strong.IsMid && strong.ThumbnailByteBudget == 64L * 1024 * 1024
+          && weak.ThumbnailByteBudget == 32L * 1024 * 1024,
+          "mid: x86 capped even on 16GB; thumbnail budgets set");
+    var tel = new FrameTelemetry(100);
+    for (int i = 1; i <= 100; i++) tel.Record(i);
+    tel.Record(double.NaN); tel.Record(-5);
+    Check(tel.Count == 100 && tel.Percentile(50) == 50
+          && tel.Percentile(95) == 95,
+          "telemetry: ring buffer p50/p95, junk rejected");
     // Page render DPI: fit-width A4 on a 1920 board, then deep zoom.
     double fit = 1920.0 / 595;
     Check(strong.PageRenderDpi(595, 842, fit, 1.0) == 275
@@ -3083,6 +3212,267 @@ Check(PerfPolicy.ToolSelectIsNoOp(true, false)
           "pptx align: centred overflow even both sides");
 }
 
+// ----- PPTX animation final state / count -----
+{
+    const string pns =
+        "http://schemas.openxmlformats.org/presentationml/2006/main";
+    const string ans =
+        "http://schemas.openxmlformats.org/drawingml/2006/main";
+    string Para(string text) =>
+        $"<a:p><a:r><a:t>{text}</a:t></a:r></a:p>";
+    string Shape(int id, bool hidden = false, int paras = 1) =>
+        $"<p:sp><p:nvSpPr><p:cNvPr id=\"{id}\" name=\"S{id}\"" +
+        (hidden ? " hidden=\"1\"" : "") +
+        "/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:txBody><a:bodyPr/>" +
+        "<a:lstStyle/>" +
+        string.Concat(Enumerable.Range(0, paras)
+            .Select(i => Para($"t{id}-{i}"))) +
+        "</p:txBody></p:sp>";
+    string TxEl(string? para) => para == null ? ""
+        : para == "char"
+            ? "<p:txEl><p:charRg st=\"0\" end=\"5\"/></p:txEl>"
+            : $"<p:txEl><p:pRg st=\"{para.Split('-')[0]}\" " +
+              $"end=\"{para.Split('-')[1]}\"/></p:txEl>";
+    string Tgt(int spid, string? para = null) =>
+        $"<p:tgtEl><p:spTgt spid=\"{spid}\">{TxEl(para)}</p:spTgt></p:tgtEl>";
+    string SetVis(int spid, string val, bool held = true,
+                  string? para = null) =>
+        "<p:set><p:cBhvr><p:cTn" + (held ? " fill=\"hold\"" : "") +
+        "/>" + Tgt(spid, para) +
+        "<p:attrNameLst><p:attrName>style.visibility</p:attrName>" +
+        $"</p:attrNameLst></p:cBhvr><p:to><p:strVal val=\"{val}\"/>" +
+        "</p:to></p:set>";
+    string Motion(int spid, string path, int rAng = 0) =>
+        $"<p:animMotion origin=\"layout\" path=\"{path}\" rAng=\"{rAng}\">" +
+        $"<p:cBhvr><p:cTn/>{Tgt(spid)}</p:cBhvr></p:animMotion>";
+    string Eff(string cls, int spid, int preset = 1, int subtype = 0,
+               string node = "clickEffect", string inner = "",
+               string? para = null, int grp = 0, string fill = "") =>
+        $"<p:par><p:cTn presetID=\"{preset}\" presetClass=\"{cls}\" " +
+        $"presetSubtype=\"{subtype}\" grpId=\"{grp}\" nodeType=\"{node}\" " +
+        (fill.Length == 0 ? "" : $"fill=\"{fill}\" ") + ">" +
+        $"<p:childTnLst>{inner}<p:anim><p:cBhvr>{Tgt(spid, para)}" +
+        "</p:cBhvr></p:anim></p:childTnLst></p:cTn></p:par>";
+    string Timing(string main, string trigger = "") =>
+        "<p:timing><p:tnLst><p:par><p:cTn dur=\"indefinite\" " +
+        "nodeType=\"tmRoot\"><p:childTnLst>" +
+        "<p:seq concurrent=\"1\" nextAc=\"seek\"><p:cTn " +
+        "dur=\"indefinite\" nodeType=\"mainSeq\"><p:childTnLst>" +
+        main + "</p:childTnLst></p:cTn></p:seq>" +
+        (trigger.Length == 0 ? "" :
+            "<p:seq concurrent=\"1\" nextAc=\"seek\"><p:cTn " +
+            "dur=\"indefinite\" nodeType=\"interactiveSeq\">" +
+            $"<p:childTnLst>{trigger}</p:childTnLst></p:cTn></p:seq>") +
+        "</p:childTnLst></p:cTn></p:par></p:tnLst></p:timing>";
+    PptxAnimationLogic.SlideAnimationResult Resolve(
+        string shapes, string timing) =>
+        PptxAnimationLogic.Resolve(XElement.Parse(
+            $"<p:sld xmlns:p=\"{pns}\" xmlns:a=\"{ans}\"><p:cSld>" +
+            $"<p:spTree>{shapes}</p:spTree></p:cSld>{timing}</p:sld>"),
+            960, 540);
+
+    // Entrance ends visible; exit after it ends hidden; count both.
+    var r = Resolve(Shape(2), Timing(Eff("entr", 2)));
+    Check(r.EffectCount == 1 && r.Shapes[2].Visible,
+          "pptx anim: entrance final visible, counted");
+    r = Resolve(Shape(2), Timing(Eff("entr", 2) + Eff("exit", 2)));
+    Check(r.EffectCount == 2 && !r.Shapes[2].Visible,
+          "pptx anim: exit after entrance final hidden");
+    r = Resolve(Shape(2), Timing(Eff("exit", 2) + Eff("entr", 2)));
+    Check(r.Shapes[2].Visible,
+          "pptx anim: re-entrance after exit final visible");
+    // Emphasis/path classes alone never change visibility.
+    r = Resolve(Shape(2), Timing(
+        Eff("emph", 2, inner: SetVis(2, "hidden"))));
+    Check(r.Shapes[2].Visible,
+          "pptx anim: emph visibility set cannot hide shape");
+    // Held visibility set inside entr/exit beats the class.
+    r = Resolve(Shape(2), Timing(
+        Eff("exit", 2, inner: SetVis(2, "visible"))));
+    Check(r.Shapes[2].Visible,
+          "pptx anim: held set visible overrides exit class");
+    r = Resolve(Shape(2), Timing(
+        Eff("entr", 2, inner: SetVis(2, "hidden"))));
+    Check(!r.Shapes[2].Visible,
+          "pptx anim: held set hidden overrides entr class");
+    r = Resolve(Shape(2), Timing(
+        Eff("exit", 2, inner: SetVis(2, "visible", held: false))));
+    Check(!r.Shapes[2].Visible,
+          "pptx anim: unheld set does not override exit class");
+    // Authored-hidden: stays hidden untouched, entrance reveals it,
+    // and its paragraphs start hidden until entered.
+    r = Resolve(Shape(2, hidden: true, paras: 2), "");
+    Check(r.EffectCount == 0 && !r.Shapes[2].Visible
+          && r.Shapes[2].HiddenParagraphs.Count == 2,
+          "pptx anim: authored-hidden stays hidden, no timing");
+    r = Resolve(Shape(2, hidden: true, paras: 2),
+                Timing(Eff("entr", 2)));
+    Check(r.Shapes[2].Visible
+          && r.Shapes[2].HiddenParagraphs.Count == 0,
+          "pptx anim: entrance reveals authored-hidden shape+text");
+    r = Resolve(Shape(2, hidden: true, paras: 2),
+                Timing(Eff("entr", 2, para: "0-0")));
+    Check(r.Shapes[2].Visible
+          && r.Shapes[2].HiddenParagraphs.SetEquals(new[] { 1 }),
+          "pptx anim: paragraph entrance reveals only that paragraph");
+    // Trigger-sequence effects count but do not apply.
+    r = Resolve(Shape(2), Timing("", Eff("exit", 2)));
+    Check(r.EffectCount == 1 && r.Shapes[2].Visible
+          && !r.Effects[0].InMainSequence,
+          "pptx anim: trigger exit counted, not applied");
+    // Paragraph build: three nodes, one pane item; paragraph exit
+    // hides only that paragraph, frame stays.
+    r = Resolve(Shape(2, paras: 3), Timing(
+        Eff("entr", 2, para: "0-0") + Eff("entr", 2, para: "1-1") +
+        Eff("entr", 2, para: "2-2")));
+    Check(r.EffectCount == 1 && r.Shapes[2].Visible
+          && r.Shapes[2].HiddenParagraphs.Count == 0,
+          "pptx anim: paragraph build counted once");
+    r = Resolve(Shape(2, paras: 2), Timing(Eff("exit", 2, para: "0-0")));
+    Check(r.Shapes[2].Visible
+          && r.Shapes[2].HiddenParagraphs.SetEquals(new[] { 0 }),
+          "pptx anim: paragraph exit hides paragraph, not shape");
+    r = Resolve(Shape(2, paras: 2), Timing(
+        Eff("exit", 2, para: "0-0") + Eff("exit", 2, para: "1-1")));
+    Check(r.Shapes[2].Visible
+          && r.Shapes[2].HiddenParagraphs.Count == 2,
+          "pptx anim: all paragraphs exited, frame still final");
+    // Character-range exit must not hide the whole shape.
+    r = Resolve(Shape(2), Timing(Eff("exit", 2, para: "char")));
+    Check(r.Shapes[2].Visible
+          && r.Shapes[2].HiddenParagraphs.Count == 0,
+          "pptx anim: char-range exit leaves shape visible");
+    // Nested preset is part of its outer effect: counted once, and
+    // only the outer class drives the final state.
+    r = Resolve(Shape(2, hidden: true), Timing(
+        Eff("emph", 2, inner: Eff("entr", 2))));
+    Check(r.EffectCount == 1 && !r.Shapes[2].Visible,
+          "pptx anim: nested preset counted/applied once (outer)");
+    // Preset id/subtype/nodeType/target are parsed for the record.
+    r = Resolve(Shape(7), Timing(
+        Eff("entr", 7, preset: 5, subtype: 8, node: "withEffect")));
+    Check(r.Effects.Count == 1 && r.Effects[0].PresetId == 5
+          && r.Effects[0].PresetSubtype == 8
+          && r.Effects[0].NodeType == "withEffect"
+          && r.Effects[0].Spid == 7 && r.Effects[0].InMainSequence,
+          "pptx anim: presetID/subtype/nodeType/target parsed");
+    // Standalone held set in mainSeq applies; unheld reverts.
+    r = Resolve(Shape(2), Timing(SetVis(2, "hidden")));
+    Check(r.EffectCount == 0 && !r.Shapes[2].Visible,
+          "pptx anim: standalone held visibility set applies");
+    r = Resolve(Shape(2), Timing(SetVis(2, "hidden", held: false)));
+    Check(r.Shapes[2].Visible,
+          "pptx anim: unheld visibility set reverts, ignored");
+    // Motion path end displacement, accumulation, curve, relative,
+    // rAng rotation, and by-fallback.
+    r = Resolve(Shape(2), Timing(Eff("path", 2,
+        inner: Motion(2, "M 0 0 L 0.25 -0.1 E"))));
+    Check(Math.Abs(r.Shapes[2].OffsetXPt - 240) < 1e-9
+          && Math.Abs(r.Shapes[2].OffsetYPt + 54) < 1e-9
+          && r.Shapes[2].Visible,
+          "pptx anim: motion path end offset in points");
+    r = Resolve(Shape(2), Timing(
+        Eff("path", 2, inner: Motion(2, "M 0 0 L 0.1 0 E")) +
+        Eff("path", 2, inner: Motion(2, "M 0 0 L 0 0.1 E"))));
+    Check(Math.Abs(r.Shapes[2].OffsetXPt - 96) < 1e-9
+          && Math.Abs(r.Shapes[2].OffsetYPt - 54) < 1e-9,
+          "pptx anim: sequential motion paths accumulate");
+    Check(PptxAnimationLogic.TryMotionPathOffset(
+              "M 0 0 C 0.1 0.1 0.2 0.1 0.3 0.2 E", out double cdx,
+              out double cdy)
+          && Math.Abs(cdx - 0.3) < 1e-9 && Math.Abs(cdy - 0.2) < 1e-9
+          && PptxAnimationLogic.TryMotionPathOffset(
+              "m 0.1 0.1 l 0.1 -0.05 E", out double rdx, out double rdy)
+          && Math.Abs(rdx - 0.1) < 1e-9 && Math.Abs(rdy + 0.05) < 1e-9
+          && !PptxAnimationLogic.TryMotionPathOffset(
+              "junk", out _, out _),
+          "pptx anim: curve/relative path ends, junk rejected");
+    r = Resolve(Shape(2), Timing(Eff("path", 2,
+        inner: Motion(2, "M 0 0 L 0.1 0 E", rAng: 5400000))));
+    Check(Math.Abs(r.Shapes[2].OffsetXPt) < 1e-6
+          && Math.Abs(r.Shapes[2].OffsetYPt - 96) < 1e-6,
+          "pptx anim: motion rAng rotates displacement");
+    r = Resolve(Shape(2), Timing(Eff("path", 2, inner:
+        "<p:animMotion origin=\"layout\"><p:cBhvr><p:cTn/>" +
+        Tgt(2) + "</p:cBhvr><p:by x=\"25000\" y=\"0\"/></p:animMotion>")));
+    Check(Math.Abs(r.Shapes[2].OffsetXPt - 240) < 1e-9,
+          "pptx anim: pathless motion by= fallback");
+    r = Resolve(Shape(2), Timing(
+        Eff("emph", 2, inner: Motion(2, "M 0 0 L 0.25 0 E")) +
+        Eff("path", 2, fill: "remove",
+            inner: Motion(2, "M 0 0 L 0.25 0 E"))));
+    Check(r.Shapes[2].OffsetXPt == 0 && r.Shapes[2].OffsetYPt == 0,
+          "pptx anim: unheld emph motion / fill=remove path revert");
+    // Hidden group seeds hidden; its child keeps its own state
+    // (renderer skips the group subtree as a whole).
+    string group =
+        "<p:grpSp><p:nvGrpSpPr><p:cNvPr id=\"10\" name=\"G\" " +
+        "hidden=\"1\"/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr>" +
+        "<p:grpSpPr/>" + Shape(11) + "</p:grpSp>";
+    r = Resolve(group, "");
+    Check(!r.Shapes[10].Visible && r.Shapes[11].Visible,
+          "pptx anim: authored-hidden group seeded hidden");
+
+    // Synthetic deck end-to-end: exited shape is not drawn, so the
+    // PDF is smaller than the same deck without timing, and the
+    // notice count survives conversion.
+    string FullShape(int id, string text, int y) =>
+        $"<p:sp><p:nvSpPr><p:cNvPr id=\"{id}\" name=\"S{id}\"/>" +
+        "<p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm>" +
+        $"<a:off x=\"914400\" y=\"{y}\"/><a:ext cx=\"4572000\" " +
+        "cy=\"914400\"/></a:xfrm><a:prstGeom prst=\"rect\"/>" +
+        "<a:solidFill><a:srgbClr val=\"FF0000\"/></a:solidFill>" +
+        "</p:spPr><p:txBody><a:bodyPr/><a:lstStyle/>" +
+        Para(text) + "</p:txBody></p:sp>";
+    byte[] Deck(string timing)
+    {
+        using var ms = new MemoryStream();
+        using (var zip = new ZipArchive(ms, ZipArchiveMode.Create, true))
+        {
+            void Entry(string name, string xml)
+            {
+                using var w = new StreamWriter(
+                    zip.CreateEntry(name).Open());
+                w.Write(xml);
+            }
+            Entry("ppt/presentation.xml",
+                $"<p:presentation xmlns:p=\"{pns}\" " +
+                "xmlns:r=\"http://schemas.openxmlformats.org/" +
+                "officeDocument/2006/relationships\"><p:sldIdLst>" +
+                "<p:sldId id=\"256\" r:id=\"rId1\"/></p:sldIdLst>" +
+                "<p:sldSz cx=\"12192000\" cy=\"6858000\"/>" +
+                "</p:presentation>");
+            Entry("ppt/_rels/presentation.xml.rels",
+                "<Relationships xmlns=\"http://schemas.openxml" +
+                "formats.org/package/2006/relationships\">" +
+                "<Relationship Id=\"rId1\" Type=\"http://schemas." +
+                "openxmlformats.org/officeDocument/2006/relationships" +
+                "/slide\" Target=\"slides/slide1.xml\"/></Relationships>");
+            Entry("ppt/slides/slide1.xml",
+                $"<p:sld xmlns:p=\"{pns}\" xmlns:a=\"{ans}\"><p:cSld>" +
+                "<p:spTree>" + FullShape(2, "Keep this text", 914400) +
+                FullShape(3, "Exited shape with plenty of text to " +
+                             "make the drawn version clearly bigger",
+                          2743200) +
+                "</p:spTree></p:cSld>" + timing + "</p:sld>");
+        }
+        return ms.ToArray();
+    }
+    var withExit = PptxService.ConvertToPdf(
+        new MemoryStream(Deck(Timing(Eff("exit", 3)))),
+        weakPc: false, "synthetic");
+    var noTiming = PptxService.ConvertToPdf(
+        new MemoryStream(Deck("")), weakPc: false, "synthetic");
+    Check(withExit.SlideCount == 1 && withExit.AnimationCount == 1
+          && noTiming.AnimationCount == 0
+          && withExit.PdfBytes.Length > 4
+          && System.Text.Encoding.ASCII.GetString(
+                 withExit.PdfBytes, 0, 4) == "%PDF"
+          && withExit.PdfBytes.Length < noTiming.PdfBytes.Length,
+          "pptx anim: synthetic deck exit not drawn, count kept");
+}
+
+
 // ----- Phase-3 ink core + PPTX gate -----
 {
     var a = new InkPoint(0, 0, 0.5);
@@ -3127,6 +3517,342 @@ Check(PerfPolicy.ToolSelectIsNoOp(true, false)
           && !WorkerProtocol.IsPptxPath(null)
           && !WorkerProtocol.IsPptxPath("pptx"),
           "pptx gate: only .pptx activates the section");
+}
+
+
+// ----- Resilient autosave: practically never fail -----
+{
+    Check(AnnotationStore.RetryDelayMs(1) == 150
+          && AnnotationStore.RetryDelayMs(3) == 900
+          && AnnotationStore.RetryDelayMs(99) == 30000,
+          "autosave retry backoff capped");
+    Check(AnnotationStore.IsDiskFull(
+              new IOException("x", unchecked((int)0x80070070)))
+          && !AnnotationStore.IsDiskFull(new IOException("locked")),
+          "autosave disk-full detection");
+    string root = Path.Combine(Path.GetTempPath(),
+        "anyink-autosave-test-" + Guid.NewGuid().ToString("N"));
+    string primary = Path.Combine(root, "annotations");
+    string source = Path.Combine(root, "lesson.pdf");
+    Directory.CreateDirectory(root);
+    File.WriteAllBytes(source, new byte[] { 1, 2, 3 });
+    var ink = new List<Stroke> { new Stroke {
+        Points = new List<InkPoint> { new(1, 1), new(9, 9) } } };
+    var sizes = new List<(double, double)> { (595, 842) };
+    Check(AnnotationStore.Save(primary, source, ink, null, 1),
+          "autosave resilient save ok");
+    Check(AnnotationStore.LoadDocument(primary, source, sizes)
+              .Strokes.Count == 1,
+          "autosave resilient load roundtrip");
+    // Newest empty save beats older ink (deleted strokes stay gone).
+    System.Threading.Thread.Sleep(5);
+    Check(AnnotationStore.Save(primary, source,
+              new List<Stroke>(), null, 1),
+          "autosave empty save ok");
+    Check(AnnotationStore.LoadDocument(primary, source, sizes)
+              .Strokes.Count == 0,
+          "autosave deleted ink does not resurrect from .bak");
+    // Primary impossible (a file where the dir should be):
+    // fallback sibling must land the save and load must find it.
+    string blocked = Path.Combine(root, "blocked");
+    File.WriteAllText(blocked, "not a dir");
+    Check(AnnotationStore.Save(blocked, source, ink, null, 1),
+          "autosave fallback location saves when primary blocked");
+    Check(AnnotationStore.LoadDocument(blocked, source, sizes)
+              .Strokes.Count == 1,
+          "autosave load finds fallback copy");
+    Check(AnnotationStore.HasAnnotations(blocked, source),
+          "autosave badge sees fallback copy");
+    // Journal recovery: tmp + journal, main missing/corrupt.
+    string jdir = Path.Combine(root, "journal");
+    Directory.CreateDirectory(jdir);
+    string jfile = AnnotationStore.PathFor(jdir, source);
+    string payload = System.Text.Json.JsonSerializer.Serialize(
+        new AnnotationDocument { SourcePath = source, Strokes = ink,
+            SavedUtcTicks = DateTime.UtcNow.Ticks });
+    string tmpName = Path.GetFileName(jfile) + ".deadbeef.tmp";
+    File.WriteAllText(Path.Combine(jdir, tmpName), payload);
+    string hash = Convert.ToHexString(
+        System.Security.Cryptography.SHA256.HashData(
+            System.Text.Encoding.UTF8.GetBytes(payload)))
+        .ToLowerInvariant();
+    File.WriteAllText(jfile + ".journal",
+        tmpName + "|" + hash + "|" + DateTime.UtcNow.Ticks);
+    File.WriteAllText(jfile, "{corrupt");
+    Check(AnnotationStore.LoadDocument(jdir, source, sizes)
+              .Strokes.Count == 1,
+          "autosave journal tmp recovers after crash mid-replace");
+    try { Directory.Delete(root, recursive: true); } catch { }
+    try { Directory.Delete(blocked + "-fallback", true); } catch { }
+}
+
+// Screen overlay incremental live ink: prefix segments + tail
+// reconstruct SmoothLive exactly at EVERY raw prefix length, so
+// emitted prefix ink is the final curve and lift changes nothing.
+{
+    var strokes = new List<List<InkPoint>>
+    {
+        // Sparse fast mouse curve.
+        new() { new(0, 0, .5), new(30, 6, .6), new(56, 24, .4),
+                new(90, 30, .7), new(140, 18, .5) },
+        // Sharp corner + reversal.
+        new() { new(0, 0, .5), new(40, 0, .5), new(40, 40, .5),
+                new(41, 80, .5), new(10, 82, .5) },
+        // Dense subdivided-style samples on a sine.
+        Enumerable.Range(0, 120)
+            .Select(i => new InkPoint(i * 2.5,
+                50 + Math.Sin(i * 0.35) * 14, 0.3 + (i % 7) * 0.08))
+            .ToList(),
+        // Tiny stroke / dot.
+        new() { new(10, 10, .6) },
+        new() { new(10, 10, .6), new(13, 12, .6) },
+        new() { new(10, 10, .6), new(11, 10, .6), new(11, 11, .6) },
+    };
+    bool exact = true;
+    foreach (var raw in strokes)
+    {
+        // Incremental generation, as the canvas does it: segment
+        // i is generated once when raw[i+1] exists and never
+        // revised; only the tail is rebuilt per prefix.
+        var generated = new List<InkPoint> { raw[0].Clone() };
+        int nextSegment = 1;
+        for (int n = 1; n <= raw.Count; n++)
+        {
+            while (nextSegment <= n - 2)
+            {
+                int i = nextSegment++;
+                generated.AddRange(InkSmoothing.SegmentSamples(
+                    raw[i - 1], raw[i], raw[i + 1], isFirst: i == 1));
+            }
+            var rebuilt = new List<InkPoint>(generated);
+            if (n >= 2)
+                rebuilt.AddRange(ScreenLiveInkLogic.TailSamples(
+                    generated[^1], raw[n - 1]));
+            var want = InkSmoothing.SmoothLive(raw.Take(n).ToList());
+            if (rebuilt.Count != want.Count) { exact = false; break; }
+            for (int i = 0; i < want.Count; i++)
+                if (Math.Abs(rebuilt[i].X - want[i].X) > 1e-9 ||
+                    Math.Abs(rebuilt[i].Y - want[i].Y) > 1e-9 ||
+                    Math.Abs(rebuilt[i].P - want[i].P) > 1e-9)
+                    exact = false;
+        }
+    }
+    Check(exact,
+        "screen live prefix+tail == SmoothLive at every prefix");
+
+    // Emit planning: never emit inside the holdback, batch small
+    // chunks, dense pending forces emission past the batch gate.
+    double hold = ScreenLiveInkLogic.HoldbackArc(
+        3.75, InkProfile.Standard, pressureSensitive: true);
+    Check(hold >= InkGeometry.TaperLength(3.75, InkProfile.Standard),
+        "screen live holdback covers end taper");
+    Check(ScreenLiveInkLogic.HoldbackArc(
+              15, InkProfile.Standard, pressureSensitive: false) > 0
+          && ScreenLiveInkLogic.MinBatchArc(true) >
+             ScreenLiveInkLogic.MinBatchArc(false),
+        "highlighter chunks batch longer (fewer translucent joints)");
+    var cum = Enumerable.Range(1, 100).Select(i => i * 0.3).ToList();
+    int emit = ScreenLiveInkLogic.EmitCount(
+        cum, arcFromAnchorToTip: 30, holdbackArc: 10,
+        minBatchArc: 12, maxPending: 240);
+    Check(emit > 0 && cum[emit - 1] <= 20
+          && (emit == cum.Count || cum[emit] > 20),
+        "emit stops exactly at holdback behind tip");
+    Check(ScreenLiveInkLogic.EmitCount(
+              cum, 15, holdbackArc: 10, minBatchArc: 12,
+              maxPending: 240) == 0,
+        "small emittable arc batches instead of emitting");
+    Check(ScreenLiveInkLogic.EmitCount(
+              cum, 15, holdbackArc: 10, minBatchArc: 12,
+              maxPending: 50) > 0,
+        "dense pending forces emission (bounded tip)");
+    Check(ScreenLiveInkLogic.EmitCount(
+              cum, 9, holdbackArc: 10, minBatchArc: 12,
+              maxPending: 240) == 0,
+        "nothing emits inside holdback");
+
+    // Cap arc: exact endpoints, bulge through outward point,
+    // every point on the cap circle (abuts, never overlaps).
+    var cap = ScreenLiveInkLogic.CapArcPoints(
+        100, 100, (100, 94), (100, 106), 1, 0, 6);
+    Check(cap[0] == (100.0, 94.0) && cap[^1] == (100.0, 106.0)
+          && cap.Any(p => p.X > 105.9 && Math.Abs(p.Y - 100) < 0.6)
+          && cap.All(p => Math.Abs(Math.Sqrt(
+              (p.X - 100) * (p.X - 100) +
+              (p.Y - 100) * (p.Y - 100)) - 6) < 1e-9),
+        "live cap semicircle abuts butt edge exactly");
+    var capBack = ScreenLiveInkLogic.CapArcPoints(
+        100, 100, (100, 106), (100, 94), -1, 0, 6);
+    Check(capBack.Any(p => p.X < 94.1),
+        "start cap bulges outward, not into the ribbon");
+}
+
+
+// ----- Session journal: crash/update tab recovery -----
+{
+    string dir = Path.Combine(Path.GetTempPath(),
+        "anyink-session-tests-" + Guid.NewGuid().ToString("N"));
+    Directory.CreateDirectory(dir);
+    try
+    {
+        string pdf = Path.Combine(dir, "lesson.pdf");
+        string ink = Path.Combine(dir, "saved.ink");
+        File.WriteAllText(pdf, "pdf");
+        File.WriteAllText(ink, "ink");
+        string blank = Path.Combine(dir, "blank-pages",
+            "blank-" + Guid.NewGuid().ToString("N") + ".pdf");
+        string blank2 = Path.Combine(dir, "blank-pages",
+            "blank-" + Guid.NewGuid().ToString("N") + ".pdf");
+
+        // Round trip: library + project + two blanks, active = blank.
+        var data = new SessionData
+        {
+            CleanShutdown = false,
+            ActivePath = pdf,
+            ActiveTabIndex = 2,
+            Entries = new() { new SessionEntry { Path = pdf, Page = 3 } },
+            Tabs = new()
+            {
+                new SessionTab { Kind = SessionTab.KindLibrary,
+                    Path = pdf, ProjectPath = ink, Page = 3,
+                    HasView = true, ViewScale = 1.5,
+                    ViewOffsetX = -10, ViewOffsetY = 20, Mode = 2 },
+                new SessionTab { Kind = SessionTab.KindProject,
+                    Path = ink, Page = 1 },
+                new SessionTab { Kind = SessionTab.KindBlank,
+                    Path = blank, Page = 0, Mode = 1 },
+                new SessionTab { Kind = SessionTab.KindBlank,
+                    Path = blank2, Page = 2, Mode = 1 },
+            },
+        };
+        SessionStore.SaveTo(dir, data);
+        var loaded = SessionStore.LoadFrom(dir);
+        Check(loaded != null && loaded.Tabs.Count == 4,
+            "session: all tab kinds journaled");
+        Check(loaded!.ActiveTabIndex == 2 &&
+              loaded.Tabs[2].Kind == SessionTab.KindBlank &&
+              loaded.Tabs[2].Path == blank,
+            "session: active blank tab remembered");
+        Check(loaded.Tabs[0].ProjectPath == ink &&
+              loaded.Tabs[0].ViewScale == 1.5 && loaded.Tabs[0].Mode == 2,
+            "session: library tab keeps project path + view");
+        Check(SessionStore.NeedsRecovery(loaded),
+            "session: unclean shutdown offers recovery");
+        Check(SessionStore.RestorableTabs(loaded).Count == 4,
+            "session: blank tabs restorable without a file");
+
+        // Update restart: silent restore, no crash prompt.
+        data.RestoreAfterUpdate = true;
+        SessionStore.SaveTo(dir, data);
+        loaded = SessionStore.LoadFrom(dir);
+        Check(SessionStore.ShouldRestoreAfterUpdate(loaded) &&
+              !SessionStore.NeedsRecovery(loaded),
+            "session: update restart restores silently");
+
+        // Clean close: nothing offered even with tabs journaled.
+        data.RestoreAfterUpdate = false;
+        data.CleanShutdown = true;
+        SessionStore.SaveTo(dir, data);
+        loaded = SessionStore.LoadFrom(dir);
+        Check(!SessionStore.NeedsRecovery(loaded) &&
+              !SessionStore.ShouldRestoreAfterUpdate(loaded),
+            "session: clean close offers nothing");
+
+        // Duplicates/invalid tabs never reach the journal.
+        var messy = new SessionData
+        {
+            CleanShutdown = false,
+            ActiveTabIndex = 99,
+            Entries = new()
+            {
+                new SessionEntry { Path = pdf, Page = 1 },
+                new SessionEntry { Path = pdf.ToUpperInvariant(), Page = 9 },
+                new SessionEntry { Path = "  ", Page = 0 },
+            },
+            Tabs = new()
+            {
+                new SessionTab { Kind = SessionTab.KindLibrary, Path = pdf },
+                new SessionTab { Kind = SessionTab.KindLibrary,
+                    Path = pdf.ToUpperInvariant() },
+                new SessionTab { Kind = SessionTab.KindBlank, Path = pdf },
+                new SessionTab { Kind = "bogus", Path = ink },
+                new SessionTab { Kind = SessionTab.KindProject, Path = ink,
+                    Page = -5, HasView = true, ViewScale = double.NaN },
+            },
+        };
+        SessionStore.SaveTo(dir, messy);
+        loaded = SessionStore.LoadFrom(dir);
+        Check(loaded!.Entries.Count == 1 && loaded.Entries[0].Page == 1,
+            "session: duplicate library entries dropped, first wins");
+        Check(loaded.Tabs.Count == 2 &&
+              loaded.Tabs[1].Kind == SessionTab.KindProject &&
+              loaded.Tabs[1].Page == 0 && !loaded.Tabs[1].HasView,
+            "session: duplicate/invalid tabs dropped, values clamped");
+        Check(loaded.ActiveTabIndex == -1,
+            "session: out-of-range active index cleared");
+
+        // Missing files are not restorable; blank still is.
+        string gone = Path.Combine(dir, "gone.pdf");
+        var missing = new SessionData
+        {
+            CleanShutdown = false,
+            Tabs = new()
+            {
+                new SessionTab { Kind = SessionTab.KindLibrary, Path = gone },
+                new SessionTab { Kind = SessionTab.KindBlank, Path = blank },
+            },
+        };
+        var restorable = SessionStore.RestorableTabs(missing);
+        Check(restorable.Count == 1 &&
+              restorable[0].Kind == SessionTab.KindBlank,
+            "session: missing library file skipped, blank kept");
+        Check(SessionStore.NeedsRecovery(missing),
+            "session: blank-only crash still offers recovery");
+        missing.Tabs.RemoveAt(1);
+        Check(!SessionStore.NeedsRecovery(missing),
+            "session: nothing restorable, no recovery offer");
+
+        // Legacy journal (entries + active path only) still recovers
+        // the one tab old versions opened; no active path = none.
+        File.WriteAllText(Path.Combine(dir, "session.json"),
+            "{\"CleanShutdown\":false,\"ActivePath\":" +
+            System.Text.Json.JsonSerializer.Serialize(pdf) +
+            ",\"Entries\":[{\"Path\":" +
+            System.Text.Json.JsonSerializer.Serialize(pdf) +
+            ",\"Page\":4}]}");
+        loaded = SessionStore.LoadFrom(dir);
+        var legacy = SessionStore.RestorableTabs(loaded);
+        Check(SessionStore.NeedsRecovery(loaded) && legacy.Count == 1 &&
+              legacy[0].Kind == SessionTab.KindLibrary &&
+              legacy[0].Page == 4,
+            "session: legacy journal recovers active library tab");
+        File.WriteAllText(Path.Combine(dir, "session.json"),
+            "{\"CleanShutdown\":false,\"ActivePath\":null,\"Entries\":[{\"Path\":" +
+            System.Text.Json.JsonSerializer.Serialize(pdf) +
+            ",\"Page\":4}]}");
+        loaded = SessionStore.LoadFrom(dir);
+        Check(SessionStore.RestorableTabs(loaded).Count == 0 &&
+              SessionStore.NeedsRecovery(loaded),
+            "session: legacy library-only journal opens no tab unasked");
+
+        // Corrupt main journal falls back to .bak.
+        SessionStore.SaveTo(dir, data); // .bak = previous journal
+        File.WriteAllText(Path.Combine(dir, "session.json"), "{corrupt");
+        loaded = SessionStore.LoadFrom(dir);
+        Check(loaded != null,
+            "session: corrupt journal falls back to .bak");
+
+        Check(SessionStore.IsBlankSyntheticPath(blank) &&
+              !SessionStore.IsBlankSyntheticPath(pdf) &&
+              !SessionStore.IsBlankSyntheticPath(
+                  Path.Combine(dir, "blank-pages", "other.pdf")) &&
+              !SessionStore.IsBlankSyntheticPath(null),
+            "session: blank synthetic path validation");
+    }
+    finally
+    {
+        try { Directory.Delete(dir, recursive: true); } catch { }
+    }
 }
 
 Console.WriteLine(failures == 0 ? "ALL PASS" : $"{failures} FAILURES");

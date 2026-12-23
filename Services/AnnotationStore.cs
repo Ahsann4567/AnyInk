@@ -80,6 +80,100 @@ public static class AnnotationStore
 
     public static string CacheDir => Path.Combine(AppDataDir, "cache");
 
+    /// <summary>Resilient autosave locations, in order: the primary
+    /// roaming AppData folder, then LocalAppData, then Temp. If the
+    /// primary is locked, permission-denied or its disk is full, the
+    /// same snapshot lands in a fallback and load picks the newest
+    /// copy — annotation must practically never fail to save.
+    /// A non-default (test/custom) dir falls back to a sibling so
+    /// tests never touch the real AppData.</summary>
+    public static IReadOnlyList<string> CandidateDirs(string annotationsDir)
+    {
+        var dirs = new List<string> { annotationsDir };
+        try
+        {
+            if (string.Equals(Path.GetFullPath(annotationsDir),
+                    Path.GetFullPath(AnnotationsDir),
+                    StringComparison.OrdinalIgnoreCase))
+            {
+                string local = Environment.GetFolderPath(
+                    Environment.SpecialFolder.LocalApplicationData);
+                if (!string.IsNullOrEmpty(local))
+                    dirs.Add(Path.Combine(local, "AnyInk", "annotations"));
+                dirs.Add(Path.Combine(Path.GetTempPath(), "AnyInk", "annotations"));
+            }
+            else
+            {
+                dirs.Add(annotationsDir.TrimEnd(
+                    Path.DirectorySeparatorChar,
+                    Path.AltDirectorySeparatorChar) + "-fallback");
+            }
+        }
+        catch { /* primary alone still works */ }
+        return dirs.Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+    }
+
+    /// <summary>Backoff before retry attempt n (1-based retry):
+    /// quick for transient locks (antivirus/OneDrive), then slower.</summary>
+    public static int RetryDelayMs(int retry) => retry switch
+    {
+        <= 0 => 0,
+        1 => 150,
+        2 => 400,
+        3 => 900,
+        _ => Math.Min(30000, 2000 * (1 << Math.Min(4, retry - 4))),
+    };
+
+    /// <summary>True for disk-full / quota errors (Win32 112/39).</summary>
+    public static bool IsDiskFull(Exception? ex)
+    {
+        for (var e = ex; e != null; e = e.InnerException)
+        {
+            int code = e.HResult & 0xFFFF;
+            if (e is IOException && (code == 112 || code == 39))
+                return true;
+            if (e.Message.Contains("not enough space",
+                    StringComparison.OrdinalIgnoreCase) ||
+                e.Message.Contains("disk full",
+                    StringComparison.OrdinalIgnoreCase))
+                return true;
+        }
+        return false;
+    }
+
+    private static string HashHex(byte[] bytes) =>
+        Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
+
+    /// <summary>All candidate files for a document across locations:
+    /// main, .bak, and a journal-referenced tmp whose hash verifies
+    /// (a crash between tmp write and atomic replace).</summary>
+    private static List<string> CandidateFiles(
+        string annotationsDir, string sourcePath)
+    {
+        var files = new List<string>();
+        foreach (string dir in CandidateDirs(annotationsDir))
+        {
+            string file;
+            try { file = PathFor(dir, sourcePath); }
+            catch { continue; }
+            files.Add(file);
+            files.Add(file + ".bak");
+            try
+            {
+                string journal = file + ".journal";
+                if (!File.Exists(journal)) continue;
+                string[] parts = File.ReadAllText(journal).Trim().Split('|');
+                if (parts.Length < 2) continue;
+                string tmp = Path.Combine(dir, Path.GetFileName(parts[0]));
+                if (File.Exists(tmp) &&
+                    HashHex(File.ReadAllBytes(tmp)) == parts[1])
+                    files.Add(tmp);
+            }
+            catch { /* journal is best-effort recovery */ }
+        }
+        return files;
+    }
+
     /// <summary>Folder holding added screenshot/image page PNGs for one
     /// document, beside its autosave JSON (bytes never bloat the JSON).</summary>
     public static string PageImagesDir(string sourcePath) =>
@@ -171,34 +265,51 @@ public static class AnnotationStore
         string annotationsDir, string sourcePath,
         IReadOnlyList<(double WidthPt, double HeightPt)> originalSizes)
     {
-        string file;
-        try { file = PathFor(annotationsDir, sourcePath); }
+        var best = LoadNewest(annotationsDir, sourcePath, originalSizes);
+        return best ?? Empty(originalSizes);
+    }
+
+    /// <summary>Newest parseable autosave across primary, .bak,
+    /// journal tmp and fallback locations. Newest is by the
+    /// snapshot's SavedUtcTicks (file mtime for old files), so an
+    /// empty newest save (ink deleted) beats older ink elsewhere.</summary>
+    private static LoadedAnnotations? LoadNewest(
+        string annotationsDir, string sourcePath,
+        IReadOnlyList<(double WidthPt, double HeightPt)> originalSizes)
+    {
+        LoadedAnnotations? best = null;
+        long bestScore = long.MinValue;
+        List<string> candidates;
+        try { candidates = CandidateFiles(annotationsDir, sourcePath); }
         catch (Exception ex)
         {
-            ErrorLog.Append(ex, "AnnotationStore.LoadDocument:path");
-            return Empty(originalSizes);
+            ErrorLog.Append(ex, "AnnotationStore.LoadNewest:path");
+            return null;
         }
-
-        foreach (string candidate in new[] { file, file + ".bak" })
+        foreach (string candidate in candidates)
         {
             try
             {
                 if (!File.Exists(candidate)) continue;
-                var loaded = ParseDocument(File.ReadAllText(candidate), originalSizes);
-                if (loaded != null) return loaded;
-                // File exists but does not parse: ink may be lost,
-                // that is always worth a log line (not per-entry
-                // badge checks — those stay silent in HasAnnotations).
-                ErrorLog.Append(null,
-                    "AnnotationStore.LoadDocument:unparseable " + candidate);
+                string json = File.ReadAllText(candidate);
+                var loaded = ParseDocument(json, originalSizes,
+                    out long savedTicks);
+                if (loaded == null)
+                {
+                    ErrorLog.Append(null,
+                        "AnnotationStore.LoadNewest:unparseable " + candidate);
+                    continue;
+                }
+                long score = savedTicks > 0 ? savedTicks
+                    : File.GetLastWriteTimeUtc(candidate).Ticks;
+                if (score > bestScore) { bestScore = score; best = loaded; }
             }
             catch (Exception ex)
             {
-                // Corrupt main copy: fall through to the .bak copy.
-                ErrorLog.Append(ex, "AnnotationStore.LoadDocument");
+                ErrorLog.Append(ex, "AnnotationStore.LoadNewest");
             }
         }
-        return Empty(originalSizes);
+        return best;
     }
 
     /// <summary>Like LoadDocument but reports whether an autosave
@@ -209,30 +320,9 @@ public static class AnnotationStore
         IReadOnlyList<(double WidthPt, double HeightPt)> originalSizes,
         out LoadedAnnotations loaded)
     {
-        loaded = Empty(originalSizes);
-        string file;
-        try { file = PathFor(sourcePath); }
-        catch (Exception ex)
-        {
-            ErrorLog.Append(ex, "AnnotationStore.TryLoadDocument:path");
-            return false;
-        }
-        foreach (string candidate in new[] { file, file + ".bak" })
-        {
-            try
-            {
-                if (!File.Exists(candidate)) continue;
-                var parsed = ParseDocument(File.ReadAllText(candidate), originalSizes);
-                if (parsed != null) { loaded = parsed; return true; }
-                ErrorLog.Append(null,
-                    "AnnotationStore.TryLoadDocument:unparseable " + candidate);
-            }
-            catch (Exception ex)
-            {
-                ErrorLog.Append(ex, "AnnotationStore.TryLoadDocument");
-            }
-        }
-        return false;
+        var best = LoadNewest(AnnotationsDir, sourcePath, originalSizes);
+        loaded = best ?? Empty(originalSizes);
+        return best != null;
     }
 
     private static LoadedAnnotations Empty(
@@ -245,13 +335,21 @@ public static class AnnotationStore
     /// </summary>
     public static LoadedAnnotations? ParseDocument(
         string? json,
-        IReadOnlyList<(double WidthPt, double HeightPt)> originalSizes)
+        IReadOnlyList<(double WidthPt, double HeightPt)> originalSizes) =>
+        ParseDocument(json, originalSizes, out _);
+
+    public static LoadedAnnotations? ParseDocument(
+        string? json,
+        IReadOnlyList<(double WidthPt, double HeightPt)> originalSizes,
+        out long savedUtcTicks)
     {
+        savedUtcTicks = 0;
         if (string.IsNullOrWhiteSpace(json)) return null;
         try
         {
             var doc = JsonSerializer.Deserialize<AnnotationDocument>(json, JsonOptions);
             if (doc == null) return null;
+            savedUtcTicks = doc.SavedUtcTicks;
             var strokes = Sanitize(doc.Strokes);
             PageSequence.AssignStrokePageIds(strokes);
             var pages = originalSizes.Count > 0
@@ -314,8 +412,8 @@ public static class AnnotationStore
     {
         try
         {
-            string file = PathFor(sourcePath);
-            return File.Exists(file) || File.Exists(file + ".bak");
+            return CandidateFiles(AnnotationsDir, sourcePath)
+                .Any(File.Exists);
         }
         catch { return false; }
     }
@@ -324,29 +422,19 @@ public static class AnnotationStore
     {
         try
         {
-            string file = PathFor(annotationsDir, sourcePath);
-            foreach (string candidate in new[] { file, file + ".bak" })
-            {
-                if (!File.Exists(candidate)) continue;
-                // Our serializer writes ..."Strokes":[{...}] for non-empty
-                // ink and "Pages":[{...}] only for a modified sequence.
-                // Head only: badge check must not read whole ink JSON
-                // for every library entry (audit M3).
-                string text;
-                using (var fs = File.OpenRead(candidate))
-                {
-                    var buf = new byte[Math.Min(65536, fs.Length)];
-                    int read = fs.Read(buf, 0, buf.Length);
-                    text = System.Text.Encoding.UTF8.GetString(buf, 0, read);
-                }
-                if (text.Contains("\"Strokes\":[{", StringComparison.Ordinal) ||
-                    text.Contains("\"Pages\":[{", StringComparison.Ordinal))
-                    return true;
-                // Main autosave exists and is readable but empty:
-                // ink was deleted; stale .bak must not resurrect badge.
-                if (candidate == file && text.Contains("\"Strokes\"", StringComparison.Ordinal))
-                    return false;
-            }
+            // Newest existing candidate only: a stale fallback/.bak
+            // must not resurrect a badge after ink was deleted.
+            string? newest = CandidateFiles(annotationsDir, sourcePath)
+                .Where(File.Exists)
+                .OrderByDescending(f => File.GetLastWriteTimeUtc(f))
+                .FirstOrDefault();
+            if (newest == null) return false;
+            using var fs = File.OpenRead(newest);
+            var buf = new byte[Math.Min(65536, fs.Length)];
+            int read = fs.Read(buf, 0, buf.Length);
+            string text = Encoding.UTF8.GetString(buf, 0, read);
+            return text.Contains("\"Strokes\":[{", StringComparison.Ordinal) ||
+                   text.Contains("\"Pages\":[{", StringComparison.Ordinal);
         }
         catch { /* badge is best-effort */ }
         return false;
@@ -368,57 +456,141 @@ public static class AnnotationStore
                             IReadOnlyCollection<Stroke> strokes,
                             IReadOnlyList<PageEntry>? pages, int originalCount)
     {
-        string? tmp = null;
+        byte[] payload;
         try
         {
-            Directory.CreateDirectory(annotationsDir);
             var clean = Sanitize(strokes);
             if (pages != null)
             {
                 var indexById = new Dictionary<string, int>(StringComparer.Ordinal);
                 for (int i = 0; i < pages.Count; i++) indexById[pages[i].Id] = i;
-                foreach (var s in clean)
-                    if (!string.IsNullOrEmpty(s.PageId) &&
-                        indexById.TryGetValue(s.PageId, out int idx))
-                        s.Page = idx;
+                foreach (var st in clean)
+                    if (!string.IsNullOrEmpty(st.PageId) &&
+                        indexById.TryGetValue(st.PageId, out int idx))
+                        st.Page = idx;
             }
             var doc = new AnnotationDocument
             {
                 Version = 3,
                 SourcePath = Path.GetFullPath(sourcePath),
                 Pages = pages != null && PageSequence.IsModified(pages, originalCount)
-                    ? pages.Select(p => p.Clone()).ToList()
+                    ? pages.Select(pg => pg.Clone()).ToList()
                     : null,
-                Strokes = clean
+                Strokes = clean,
+                SavedUtcTicks = DateTime.UtcNow.Ticks,
             };
-            string file = PathFor(annotationsDir, sourcePath);
-            tmp = file + "." + Guid.NewGuid().ToString("N") + ".tmp";
-            // Serialize straight to UTF-8 bytes: no string copy.
-            WriteBytesDurable(tmp,
-                JsonSerializer.SerializeToUtf8Bytes(doc, JsonOptions));
-            // Atomic replace keeping previous good copy as .bak
-            // (no whole-file copy: audit write amplification).
-            if (File.Exists(file))
-                File.Replace(tmp, file, file + ".bak");
-            else
-                File.Move(tmp, file);
-            tmp = null;
-            return true;
+            payload = JsonSerializer.SerializeToUtf8Bytes(doc, JsonOptions);
         }
         catch (Exception ex)
         {
-            // Autosave is best-effort; never crash the app over it.
-            // But a silently failing autosave loses ink, so log it.
-            // Report failure so the worker path can fall back
-            // in-process instead of claiming success.
-            ErrorLog.Append(ex, "AnnotationStore.Save");
+            ErrorLog.Append(ex, "AnnotationStore.Save:serialize");
             return false;
+        }
+
+        // Resilient write: each location gets retries with backoff
+        // (transient antivirus/OneDrive locks), a journal before the
+        // atomic replace (crash recovery), verify-after-write by
+        // hash, and disk-full cleanup + fallback locations. Success
+        // in ANY location is a real save; load picks the newest.
+        Exception? last = null;
+        foreach (string dir in CandidateDirs(annotationsDir))
+        {
+            for (int attempt = 0; attempt < 4; attempt++)
+            {
+                if (attempt > 0)
+                    Thread.Sleep(RetryDelayMs(attempt));
+                try
+                {
+                    if (TrySaveToDir(dir, sourcePath, payload))
+                        return true;
+                }
+                catch (Exception ex)
+                {
+                    last = ex;
+                    if (IsDiskFull(ex)) CleanupForDiskFull(dir);
+                }
+            }
+        }
+        if (last != null) ErrorLog.Append(last, "AnnotationStore.Save");
+        return false;
+    }
+
+    /// <summary>One atomic, journalled, verified write into a dir.
+    /// Throws on failure so the caller can retry/fall back.</summary>
+    private static bool TrySaveToDir(
+        string dir, string sourcePath, byte[] payload)
+    {
+        Directory.CreateDirectory(dir);
+        string file = PathFor(dir, sourcePath);
+        string tmpName = Path.GetFileName(file) + "." +
+            Guid.NewGuid().ToString("N") + ".tmp";
+        string tmp = Path.Combine(dir, tmpName);
+        string journal = file + ".journal";
+        try
+        {
+            WriteBytesDurable(tmp, payload);
+            // Journal first (durable): if power dies before the
+            // replace, load recovers this exact tmp by hash.
+            WriteTextDurable(journal,
+                tmpName + "|" + HashHex(payload) + "|" +
+                DateTime.UtcNow.Ticks);
+            try
+            {
+                if (File.Exists(file))
+                    File.Replace(tmp, file, file + ".bak");
+                else
+                    File.Move(tmp, file);
+            }
+            catch
+            {
+                // .bak locked etc.: overwrite move still lands the
+                // new snapshot (previous copy is the only loss).
+                if (File.Exists(tmp))
+                    File.Move(tmp, file, overwrite: true);
+                else throw;
+            }
+            // Verify after write: what is on disk must hash to the
+            // payload, otherwise this location did not save.
+            byte[] onDisk = File.ReadAllBytes(file);
+            if (HashHex(onDisk) != HashHex(payload))
+                throw new IOException("autosave verify mismatch: " + file);
+            try { File.Delete(journal); } catch { }
+            return true;
         }
         finally
         {
-            if (tmp != null)
-                try { File.Delete(tmp); } catch { }
+            try { if (File.Exists(tmp)) File.Delete(tmp); } catch { }
         }
+    }
+
+    /// <summary>Disk-full relief: stale tmp/journal files and the
+    /// regenerable PPTX cache go first, never autosaves.</summary>
+    private static void CleanupForDiskFull(string dir)
+    {
+        try
+        {
+            foreach (string f in Directory.GetFiles(dir, "*.tmp"))
+            {
+                try
+                {
+                    if (File.GetLastWriteTimeUtc(f) <
+                        DateTime.UtcNow.AddHours(-1))
+                        File.Delete(f);
+                }
+                catch { }
+            }
+        }
+        catch { }
+        try
+        {
+            if (!Directory.Exists(CacheDir)) return;
+            foreach (string f in Directory.GetFiles(CacheDir)
+                         .OrderBy(File.GetLastWriteTimeUtc))
+            {
+                try { File.Delete(f); } catch { }
+            }
+        }
+        catch { }
     }
 }
 

@@ -59,6 +59,8 @@ public partial class MainWindow : Window
     private CancellationTokenSource? _prefetchCts;
     private readonly DispatcherTimer _renderTimer;
     private readonly DispatcherTimer _autosaveTimer;
+    private readonly Models.FrameTelemetry _frameTelemetry = new();
+    private TimeSpan _lastFrameTime;
     private CancellationTokenSource? _thumbCts;
     private bool _thumbsLoaded;
     private bool _thumbsLoading;
@@ -252,6 +254,16 @@ public partial class MainWindow : Window
             SaveCurrentBackground();
         };
 
+        // Local frame telemetry (ring buffer, no disk/network):
+        // About shows p50/p95 so lag tuning is measured on the
+        // actual board, not guessed.
+        CompositionTarget.Rendering += (_, e) =>
+        {
+            var t = ((RenderingEventArgs)e).RenderingTime;
+            if (_lastFrameTime != TimeSpan.Zero)
+                _frameTelemetry.Record((t - _lastFrameTime).TotalMilliseconds);
+            _lastFrameTime = t;
+        };
         BuildToolbar();
         WireZoomHoldButtons();
         WireScreenPress();
@@ -546,6 +558,7 @@ public partial class MainWindow : Window
         if (!ReferenceEquals(_cacheDoc, doc) || _cacheDpi != dpi)
         {
             _pageCache.Clear(); // document or zoom-DPI changed: cache invalid
+            _previewCache.Clear(); _previewCacheDoc = null;
             _cacheDoc = doc;
             _cacheDpi = dpi;
         }
@@ -580,6 +593,18 @@ public partial class MainWindow : Window
             // render before showing anything was the open delay.
             bool needsSwap = !ReferenceEquals(_displayedDoc, doc) ||
                              _displayedPageId != entry.Id;
+            if (needsSwap && ReferenceEquals(_previewCacheDoc, doc)
+                && _previewCache.TryGetValue(page, out var prefetched)
+                && prefetched.EntryId == entry.Id)
+            {
+                _previewCache.Remove(page);
+                SwapToPage(doc, page, prefetched.Image);
+                int fullDpi0 = DesiredDpi();
+                if (_cacheDpi != fullDpi0)
+                { _pageCache.Clear(); _cacheDoc = doc; _cacheDpi = fullDpi0; }
+                _ = RenderFullUpgradeAsync(doc, page, entry, fullDpi0, seq, token);
+                return true;
+            }
             int previewDpi = needsSwap && !doc.IsImage
                 ? OpenSpeedLogic.PreviewDpi(entry.WidthPt, dpi,
                       Services.GraphicsInfo.Profile.IsWeak)
@@ -717,36 +742,66 @@ public partial class MainWindow : Window
     /// the next slide change is an instant cache swap.</summary>
     private async Task PrefetchNeighborsAsync(OpenDocument doc, int dpi)
     {
-        // Weak PC: no neighbour prefetch at all (two extra page
-        // bitmaps + PDFium renders competing with the hand).
         _prefetchCts?.Cancel();
-        if (!Services.GraphicsInfo.Profile.PrefetchNeighbors) return;
-        // Let the just-opened page paint and the UI settle before
-        // neighbour renders compete for PDFium/CPU.
-        if (dpi > 250) return; // neighbours at zoom DPI: pure waste
+        var profile = Services.GraphicsInfo.Profile;
+        if (!profile.PrefetchNeighbors) return;
+        // Pixel/byte gate, not DPI: fit-width A4 is 250-275 DPI
+        // (the old dpi>250 gate disabled prefetch in exactly the
+        // common classroom motion). Deep-zoom neighbours whose
+        // bitmap would exceed the profile pixel budget are waste.
+        double estPixels = CurrentEntry == null ? 0
+            : CurrentEntry.WidthPt * dpi / 72.0
+              * (CurrentEntry.HeightPt * dpi / 72.0);
+        if (estPixels > profile.PageRenderMaxPixels * 1.25) return;
         _prefetchCts = new CancellationTokenSource();
         var token = _prefetchCts.Token;
-        try { await Task.Delay(350, token); } catch { return; }
+        try { await Task.Delay(profile.IsWeak ? 600 : 350, token); }
+        catch { return; }
         if (!ReferenceEquals(doc, _doc) || token.IsCancellationRequested) return;
+        if (_autosaveTimer.IsEnabled) return; // hand just wrote: don't compete
         int center = _page;
-        foreach (int page in new[] { center + 1, center - 1 })
+        // Weak: next page only, preview DPI (instant forward flip,
+        // full quality upgrades after swap). Others: both neighbours
+        // at full DPI, next first (reading direction).
+        foreach (int page in profile.PrefetchNextPreviewOnly
+                     ? new[] { center + 1 }
+                     : new[] { center + 1, center - 1 })
         {
             if (page < 0 || page >= _pages.Count || _pageCache.ContainsKey(page))
                 continue;
             var entry = _pages[page];
+            int renderDpi = profile.PrefetchNextPreviewOnly
+                ? OpenSpeedLogic.PreviewDpi(entry.WidthPt, dpi, weakPc: true)
+                : dpi;
+            if (renderDpi <= 0) continue; // preview not cheaper
+            if (profile.PrefetchNextPreviewOnly
+                && ReferenceEquals(_previewCacheDoc, doc)
+                && _previewCache.ContainsKey(page))
+                continue;
             try
             {
                 var image = await Task.Run(() =>
                     token.IsCancellationRequested
                         ? null
                         : DocumentService.RenderEntry(
-                            doc, entry, dpi, background: true), token);
-                if (image == null || token.IsCancellationRequested || !ReferenceEquals(_cacheDoc, doc) ||
+                            doc, entry, renderDpi, background: true), token);
+                if (image == null || token.IsCancellationRequested ||
                     page >= _pages.Count || _pages[page].Id != entry.Id ||
-                    _cacheDpi != dpi || !ReferenceEquals(doc, _doc))
+                    !ReferenceEquals(doc, _doc))
                     return;
-                _pageCache[page] = image;
-                PruneCache(doc);
+                if (profile.PrefetchNextPreviewOnly)
+                {
+                    _previewCacheDoc = doc;
+                    _previewCache.Clear();
+                    _previewCache[page] = (entry.Id, image);
+                }
+                else
+                {
+                    if (!ReferenceEquals(_cacheDoc, doc) || _cacheDpi != dpi)
+                        return;
+                    _pageCache[page] = image;
+                    PruneCache(doc);
+                }
             }
             catch { return; } // prefetch is best-effort
         }
@@ -758,11 +813,14 @@ public partial class MainWindow : Window
         _renderCts?.Cancel();
         _prefetchCts?.Cancel();
         _pageCache.Clear();
+        _previewCache.Clear(); _previewCacheDoc = null;
         _cacheDoc = null;
         _pendingEntryDirection = 0;
     }
 
     private readonly ObservableCollection<ThumbItem> _thumbs = new();
+    private readonly Dictionary<int, (string EntryId, BitmapSource Image)> _previewCache = new();
+    private OpenDocument? _previewCacheDoc;
 
     private void BuildThumbnails()
     {
@@ -809,6 +867,34 @@ public partial class MainWindow : Window
         if (ThumbsList != null) ThumbsList.ItemsSource = _thumbs;
         UpdatePageUi();
         UpdateThumbHeader();
+    }
+
+    /// <summary>Thumbnail byte-budget LRU: retained bitmaps are
+    /// capped per profile (weak 32 MB / mid 48 MB / strong 64 MB);
+    /// farthest-from-current evicted first, current ±2 pinned.
+    /// Evicted thumbs keep their page-number label and reload on
+    /// panel reopen (nearest first).</summary>
+    private void EvictThumbnailsOverBudget(Models.HardwareProfile profile)
+    {
+        long budget = profile.ThumbnailByteBudget;
+        if (budget <= 0) return;
+        long total = 0;
+        foreach (var t in _thumbs)
+            if (t.Thumbnail != null)
+                total += (long)t.Thumbnail.PixelWidth
+                         * t.Thumbnail.PixelHeight * 4;
+        if (total <= budget) return;
+        foreach (var t in _thumbs
+                     .Where(t => t.Thumbnail != null
+                                 && Math.Abs(t.Index - _page) > 2)
+                     .OrderByDescending(t => Math.Abs(t.Index - _page))
+                     .ToList())
+        {
+            if (total <= budget) break;
+            total -= (long)t.Thumbnail!.PixelWidth
+                     * t.Thumbnail.PixelHeight * 4;
+            t.Thumbnail = null;
+        }
     }
 
     private async Task LoadThumbnailsAsync()
@@ -880,7 +966,10 @@ public partial class MainWindow : Window
                 // Pages may have moved/been deleted during the load:
                 // never stamp a thumbnail onto the wrong slide.
                 if (page < _thumbs.Count && _thumbs[page].PageId == entry.Id)
+                {
                     _thumbs[page].Thumbnail = image;
+                    EvictThumbnailsOverBudget(profile);
+                }
                 renderedThisLoad++;
                 // Weak PC: breathe between batches so thumbnail
                 // PDFium renders never starve ink/input frames.
@@ -896,7 +985,9 @@ public partial class MainWindow : Window
                     catch (OperationCanceledException) { return; }
                 }
             }
-            _thumbsLoaded = true; // only on completion: reopen retries
+            // Complete only if nothing was evicted for memory:
+            // reopening then reloads the nearest missing thumbs.
+            _thumbsLoaded = _thumbs.All(t => t.Thumbnail != null);
         }
         catch (OperationCanceledException) { }
         catch { /* thumbnails are decorative */ }

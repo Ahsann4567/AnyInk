@@ -119,8 +119,8 @@ public static class EraserGeometry
                 var nextBounds = new List<(double, double, double, double)>();
                 for (int j = 0; j < pieces.Count; j++)
                 {
-                    var cut = SplitStroke(pieces[j], c.X, c.Y, c.Radius,
-                                          pieceBounds[j]);
+                    var cut = SplitStrokeWithBounds(
+                        pieces[j], c.X, c.Y, c.Radius, pieceBounds[j]);
                     if (cut == null)
                     {
                         next.Add(pieces[j]); nextBounds.Add(pieceBounds[j]);
@@ -128,11 +128,11 @@ public static class EraserGeometry
                     else
                     {
                         changed = true;
-                        foreach (var piece in cut)
-                        {
-                            next.Add(piece);
-                            nextBounds.Add(ShapeGeometry.Bounds(piece));
-                        }
+                        // Bounds were tracked while the pieces were
+                        // emitted: no rescan of every surviving
+                        // point to re-index them.
+                        next.AddRange(cut.Value.Pieces);
+                        nextBounds.AddRange(cut.Value.PieceBounds);
                     }
                 }
                 pieces = next; pieceBounds = nextBounds;
@@ -159,6 +159,14 @@ public static class EraserGeometry
     /// no per-move scan of every point of every stroke.</summary>
     public static List<Stroke>? SplitStroke(
         Stroke stroke, double cx, double cy, double radius,
+        (double MinX, double MinY, double MaxX, double MaxY) bounds) =>
+        SplitStrokeWithBounds(stroke, cx, cy, radius, bounds)?.Pieces;
+
+    /// <summary>Circle cut that also returns each piece's bounds,
+    /// tracked while the piece was emitted, so the caller can
+    /// re-index pieces without rescanning every surviving point.</summary>
+    public static CapsuleCut? SplitStrokeWithBounds(
+        Stroke stroke, double cx, double cy, double radius,
         (double MinX, double MinY, double MaxX, double MaxY) bounds)
     {
         double reach = radius + stroke.Width / 2;
@@ -167,148 +175,431 @@ public static class EraserGeometry
             return null;
         // Outline ink only: a circle inside a closed shape but not
         // touching its outline erases nothing (and must not convert
-        // the shape to freehand pieces).
-        if (!NearStroke(stroke, cx, cy, reach))
+        // the shape to freehand pieces). Freehand needs no separate
+        // gate: its touched-segment range below is the gate.
+        if (stroke.Kind != ShapeKind.Freehand &&
+            !NearStroke(stroke, cx, cy, reach))
             return null;
 
-        // Path to cut: freehand points, or shape/stamp outline runs.
-        var runs = new List<List<InkPoint>>();
-        if (stroke.Kind == ShapeKind.Freehand)
+        var runs = OutlineRuns(stroke);
+        // One classification scan per run finds the touched segment
+        // range; the cut then bulk-clones the untouched head/tail
+        // and only classifies/subdivides inside the range. The old
+        // path scanned the whole stroke for touch, scanned it again
+        // to cut, and cloned through per-segment span logic even
+        // kilometres from the eraser.
+        var ranges = new (int First, int Last)[runs.Count];
+        bool touches = false;
+        for (int r = 0; r < runs.Count; r++)
         {
-            runs.Add(stroke.Points);
+            ranges[r] = TouchedRangeCircle(runs[r], cx, cy, reach);
+            if (ranges[r].First >= 0) touches = true;
         }
-        else
-        {
-            foreach (var seg in ShapeGeometry.Segments(stroke))
-                runs.Add(new List<InkPoint>
-                {
-                    new(seg.X1, seg.Y1), new(seg.X2, seg.Y2)
-                });
-            runs = JoinRuns(runs);
-        }
+        if (!touches) return null;
 
-        var pieces = new List<Stroke>();
-        foreach (var run in runs)
-            foreach (var piece in CutRun(run, cx, cy, reach))
+        var builder = new PieceBuilder(trackBlocks: false);
+        for (int r = 0; r < runs.Count; r++)
+            CutRunCircle(builder, runs[r], ranges[r], cx, cy, reach);
+        return FinishCut(stroke, builder);
+    }
+
+    /// <summary>
+    /// Segment-interval index over one long freehand stroke: the
+    /// AABB of every block of <see cref="BlockSegments"/> segments.
+    /// A capsule cut only classifies segments in blocks whose AABB
+    /// overlaps the capsule; far blocks are skipped without touching
+    /// their points. Built lazily by the erase session for strokes
+    /// that actually become candidates, and handed back for long
+    /// surviving pieces (computed while they were emitted), so a
+    /// rub along one long stroke never rescans it per chunk.
+    /// Valid only while the stroke's points do not move: the erase
+    /// session owns it and drops it at finalize; a segment-count
+    /// mismatch makes the cutter ignore a stale index.
+    /// </summary>
+    public sealed class StrokeSegmentIndex
+    {
+        internal const int BlockSegments = 64;
+        /// <summary>Below this many points the plain scan is
+        /// already cheaper than maintaining blocks.</summary>
+        internal const int MinPoints = 257;
+
+        internal (double MinX, double MinY, double MaxX, double MaxY)[]
+            Blocks { get; }
+        internal int SegmentCount { get; }
+        public int BlockCount => Blocks.Length;
+
+        internal StrokeSegmentIndex(
+            (double MinX, double MinY, double MaxX, double MaxY)[] blocks,
+            int segmentCount)
+        {
+            Blocks = blocks;
+            SegmentCount = segmentCount;
+        }
+    }
+
+    /// <summary>Result of a capsule/circle cut: surviving pieces
+    /// with their bounds (and segment index for long pieces),
+    /// aligned by position, ready to re-index without a rescan.</summary>
+    public readonly record struct CapsuleCut(
+        List<Stroke> Pieces,
+        List<(double MinX, double MinY, double MaxX, double MaxY)>
+            PieceBounds,
+        List<StrokeSegmentIndex?> PieceIndexes);
+
+    /// <summary>Build the segment index for a long freehand stroke,
+    /// or null when the stroke is short or not freehand (plain scan
+    /// is fine there). One pass over the points.</summary>
+    public static StrokeSegmentIndex? BuildSegmentIndex(Stroke stroke)
+    {
+        if (stroke.Kind != ShapeKind.Freehand ||
+            stroke.Points.Count < StrokeSegmentIndex.MinPoints)
+            return null;
+        var pts = stroke.Points;
+        int segments = pts.Count - 1;
+        int blockCount = (segments + StrokeSegmentIndex.BlockSegments - 1)
+            / StrokeSegmentIndex.BlockSegments;
+        var blocks = new (double, double, double, double)[blockCount];
+        for (int b = 0; b < blockCount; b++)
+        {
+            int i0 = b * StrokeSegmentIndex.BlockSegments + 1;
+            int i1 = Math.Min(segments,
+                              (b + 1) * StrokeSegmentIndex.BlockSegments);
+            double minX = double.MaxValue, minY = double.MaxValue;
+            double maxX = double.MinValue, maxY = double.MinValue;
+            for (int i = i0 - 1; i <= i1; i++)
             {
-                var clone = stroke.CloneShell();
-                clone.Kind = ShapeKind.Freehand;
-                clone.PressureSensitive = stroke.Kind == ShapeKind.Freehand
-                    ? stroke.PressureSensitive : false;
-                clone.Points = piece;
-                pieces.Add(clone);
+                var p = pts[i];
+                if (p.X < minX) minX = p.X;
+                if (p.X > maxX) maxX = p.X;
+                if (p.Y < minY) minY = p.Y;
+                if (p.Y > maxY) maxY = p.Y;
             }
-        return pieces;
+            blocks[b] = (minX, minY, maxX, maxY);
+        }
+        return new StrokeSegmentIndex(blocks, segments);
     }
 
     /// <summary>
     /// Split one stroke against the eraser CAPSULE swept from
-    /// (ax,ay) to (bx,by) in ONE pass over its points (v0.6.5).
-    /// The old real-time path re-ran SplitStroke once per sampled
-    /// circle along the segment: every circle rescanned and
-    /// re-cloned every surviving point, so a fast rub over a long
-    /// stroke cost O(circles x points) allocations per move event
-    /// — the remaining board lag. Here each segment is classified
-    /// once by its distance to the eraser segment; only segments
-    /// near the boundary are subdivided. Returns null when the
-    /// capsule does not touch the stroke.
+    /// (ax,ay) to (bx,by). Returns null when the capsule does not
+    /// touch the stroke.
     /// </summary>
     public static List<Stroke>? SplitStrokeCapsule(
         Stroke stroke, double ax, double ay, double bx, double by,
         double radius,
-        (double MinX, double MinY, double MaxX, double MaxY) bounds)
+        (double MinX, double MinY, double MaxX, double MaxY) bounds) =>
+        SplitStrokeCapsuleIndexed(stroke, ax, ay, bx, by, radius,
+                                  bounds, null)?.Pieces;
+
+    /// <summary>
+    /// Capsule cut, single-pass (audit section 4.1): one scan
+    /// classifies segments and records the touched range — with a
+    /// <see cref="StrokeSegmentIndex"/> only near blocks are even
+    /// scanned — then the untouched head/tail are bulk-cloned in a
+    /// tight loop and only the touched range is subdivided. Piece
+    /// bounds and long-piece indexes are tracked during emission.
+    /// Surviving points are still cloned (never shared with the
+    /// undo original, which selection transforms mutate in place);
+    /// what is gone is the second full scan, the per-segment span
+    /// logic far from the cut, and the re-index rescan.
+    /// </summary>
+    public static CapsuleCut? SplitStrokeCapsuleIndexed(
+        Stroke stroke, double ax, double ay, double bx, double by,
+        double radius,
+        (double MinX, double MinY, double MaxX, double MaxY) bounds,
+        StrokeSegmentIndex? index)
     {
         double reach = radius + stroke.Width / 2;
-        double reach2 = reach * reach;
         double minX = Math.Min(ax, bx) - reach, maxX = Math.Max(ax, bx) + reach;
         double minY = Math.Min(ay, by) - reach, maxY = Math.Max(ay, by) + reach;
         if (bounds.MaxX < minX || bounds.MinX > maxX ||
             bounds.MaxY < minY || bounds.MinY > maxY)
             return null;
 
-        // Freehand (the common case) cuts its point list directly:
-        // no runs-of-runs allocation per candidate per chunk.
-        List<List<InkPoint>>? shapeRuns = null;
-        if (stroke.Kind != ShapeKind.Freehand)
+        bool freehand = stroke.Kind == ShapeKind.Freehand;
+        var runs = OutlineRuns(stroke);
+        var ranges = new (int First, int Last)[runs.Count];
+        bool touches = false;
+        for (int r = 0; r < runs.Count; r++)
         {
-            shapeRuns = new List<List<InkPoint>>();
-            foreach (var seg in ShapeGeometry.Segments(stroke))
-                shapeRuns.Add(new List<InkPoint>
-                {
-                    new(seg.X1, seg.Y1), new(seg.X2, seg.Y2)
-                });
-            shapeRuns = JoinRuns(shapeRuns);
+            ranges[r] = TouchedRangeCapsule(
+                runs[r], ax, ay, bx, by, reach, minX, minY, maxX, maxY,
+                freehand ? index : null);
+            if (ranges[r].First >= 0) touches = true;
         }
+        // Outline ink only: a capsule inside a closed shape (or
+        // missing the outline) erases nothing, and no point was
+        // cloned speculatively to learn that.
+        if (!touches) return null;
 
-        // Touch test first (no allocation): outline ink only, so a
-        // capsule inside a closed shape erases nothing. Squared
-        // distances throughout: no sqrt per segment (v0.6.7).
-        bool RunTouches(List<InkPoint> run)
+        var builder = new PieceBuilder(
+            trackBlocks: freehand &&
+                stroke.Points.Count >= StrokeSegmentIndex.MinPoints);
+        for (int r = 0; r < runs.Count; r++)
+            CutRunCapsule(builder, runs[r], ranges[r],
+                          ax, ay, bx, by, reach, minX, minY, maxX, maxY);
+        return FinishCut(stroke, builder);
+    }
+
+    /// <summary>Path to cut: freehand points directly (no
+    /// runs-of-runs allocation per candidate), or shape/stamp
+    /// outline runs joined at shared endpoints.</summary>
+    private static List<List<InkPoint>> OutlineRuns(Stroke stroke)
+    {
+        if (stroke.Kind == ShapeKind.Freehand)
+            return new List<List<InkPoint>> { stroke.Points };
+        var runs = new List<List<InkPoint>>();
+        foreach (var seg in ShapeGeometry.Segments(stroke))
+            runs.Add(new List<InkPoint>
+            {
+                new(seg.X1, seg.Y1), new(seg.X2, seg.Y2)
+            });
+        return JoinRuns(runs);
+    }
+
+    private static CapsuleCut FinishCut(Stroke stroke, PieceBuilder builder)
+    {
+        builder.Finish();
+        var pieces = new List<Stroke>(builder.Pieces.Count);
+        foreach (var piece in builder.Pieces)
         {
-            if (run.Count == 1)
-                return DistToSegmentSq(run[0].X, run[0].Y, ax, ay, bx, by)
-                    <= reach2;
-            for (int i = 1; i < run.Count; i++)
+            var clone = stroke.CloneShell();
+            clone.Kind = ShapeKind.Freehand;
+            clone.PressureSensitive = stroke.Kind == ShapeKind.Freehand
+                ? stroke.PressureSensitive : false;
+            clone.Points = piece;
+            pieces.Add(clone);
+        }
+        return new CapsuleCut(pieces, builder.BoundsList, builder.Indexes);
+    }
+
+    /// <summary>First/last segment index (segment i joins points
+    /// i-1 and i) whose distance to the capsule is within reach;
+    /// (-1,-1) when the run is untouched. With an index, blocks
+    /// whose AABB misses the capsule bbox are skipped whole: a
+    /// touched segment's AABB must overlap that bbox, so its block
+    /// AABB does too.</summary>
+    private static (int First, int Last) TouchedRangeCapsule(
+        List<InkPoint> run, double ax, double ay, double bx, double by,
+        double reach, double minX, double minY, double maxX, double maxY,
+        StrokeSegmentIndex? index)
+    {
+        double reach2 = reach * reach;
+        if (run.Count == 1)
+            return DistToSegmentSq(run[0].X, run[0].Y, ax, ay, bx, by)
+                <= reach2 ? (0, 0) : (-1, -1);
+        int first = -1, last = -1;
+        void Scan(int i0, int i1)
+        {
+            for (int i = i0; i <= i1; i++)
             {
                 var p = run[i - 1]; var q = run[i];
-                // Cheap bbox reject before the distance: most
-                // segments of a long stroke are far away.
                 if (Math.Max(p.X, q.X) < minX || Math.Min(p.X, q.X) > maxX ||
                     Math.Max(p.Y, q.Y) < minY || Math.Min(p.Y, q.Y) > maxY)
                     continue;
                 if (SegSegDistanceSq(p.X, p.Y, q.X, q.Y, ax, ay, bx, by)
                     <= reach2)
-                    return true;
+                {
+                    if (first < 0) first = i;
+                    last = i;
+                }
             }
-            return false;
         }
-
-        bool touches;
-        if (shapeRuns == null) touches = RunTouches(stroke.Points);
-        else
+        if (index != null && index.SegmentCount == run.Count - 1)
         {
-            touches = false;
-            foreach (var run in shapeRuns)
-                if (RunTouches(run)) { touches = true; break; }
-        }
-        if (!touches) return null;
-
-        var pieces = new List<Stroke>();
-        void AddPieces(List<InkPoint> run)
-        {
-            foreach (var piece in CutRunCapsule(
-                         run, ax, ay, bx, by, reach, minX, minY, maxX, maxY))
+            for (int b = 0; b < index.Blocks.Length; b++)
             {
-                var clone = stroke.CloneShell();
-                clone.Kind = ShapeKind.Freehand;
-                clone.PressureSensitive = stroke.Kind == ShapeKind.Freehand
-                    ? stroke.PressureSensitive : false;
-                clone.Points = piece;
-                pieces.Add(clone);
+                var blk = index.Blocks[b];
+                if (blk.MaxX < minX || blk.MinX > maxX ||
+                    blk.MaxY < minY || blk.MinY > maxY)
+                    continue;
+                int i0 = b * StrokeSegmentIndex.BlockSegments + 1;
+                int i1 = Math.Min(run.Count - 1,
+                                  (b + 1) * StrokeSegmentIndex.BlockSegments);
+                Scan(i0, i1);
             }
         }
-        if (shapeRuns == null) AddPieces(stroke.Points);
-        else foreach (var run in shapeRuns) AddPieces(run);
-        return pieces;
+        else Scan(1, run.Count - 1);
+        return (first, last);
+    }
+
+    /// <summary>Circle twin of <see cref="TouchedRangeCapsule"/>.</summary>
+    private static (int First, int Last) TouchedRangeCircle(
+        List<InkPoint> run, double cx, double cy, double reach)
+    {
+        double reach2 = reach * reach;
+        if (run.Count == 1)
+        {
+            double dx = run[0].X - cx, dy = run[0].Y - cy;
+            return dx * dx + dy * dy <= reach2 ? (0, 0) : (-1, -1);
+        }
+        int first = -1, last = -1;
+        for (int i = 1; i < run.Count; i++)
+        {
+            var p = run[i - 1]; var q = run[i];
+            if (Math.Max(p.X, q.X) < cx - reach ||
+                Math.Min(p.X, q.X) > cx + reach ||
+                Math.Max(p.Y, q.Y) < cy - reach ||
+                Math.Min(p.Y, q.Y) > cy + reach)
+                continue;
+            if (DistToSegmentSq(cx, cy, p.X, p.Y, q.X, q.Y) <= reach2)
+            {
+                if (first < 0) first = i;
+                last = i;
+            }
+        }
+        return (first, last);
+    }
+
+    /// <summary>
+    /// Accumulates surviving pieces while a cut emits points:
+    /// bounds per piece and, for long freehand pieces, the segment
+    /// block index — both tracked incrementally so re-indexing a
+    /// piece never rescans it. Points added here are always fresh
+    /// clones/lerps, never shared with the undo original.
+    /// </summary>
+    private sealed class PieceBuilder
+    {
+        private readonly bool _trackBlocks;
+        public List<List<InkPoint>> Pieces { get; } = new();
+        public List<(double MinX, double MinY, double MaxX, double MaxY)>
+            BoundsList { get; } = new();
+        public List<StrokeSegmentIndex?> Indexes { get; } = new();
+
+        private List<InkPoint>? _current;
+        private int _capacityHint;
+        private double _minX, _minY, _maxX, _maxY;
+        private List<(double, double, double, double)>? _blocks;
+        private (double MinX, double MinY, double MaxX, double MaxY) _block;
+        private int _blockSegments;
+
+        public PieceBuilder(bool trackBlocks) => _trackBlocks = trackBlocks;
+
+        public bool HasCurrent => _current is { Count: > 0 };
+        public InkPoint? Last => HasCurrent ? _current![^1] : null;
+
+        public void Add(InkPoint p)
+        {
+            if (_current == null)
+            {
+                _current = new List<InkPoint>(
+                    Math.Max(128, _capacityHint));
+                _minX = _maxX = p.X;
+                _minY = _maxY = p.Y;
+                _blocks = _trackBlocks
+                    ? new List<(double, double, double, double)>()
+                    : null;
+                _blockSegments = 0;
+            }
+            else
+            {
+                if (p.X < _minX) _minX = p.X;
+                if (p.X > _maxX) _maxX = p.X;
+                if (p.Y < _minY) _minY = p.Y;
+                if (p.Y > _maxY) _maxY = p.Y;
+                if (_blocks != null)
+                {
+                    var prev = _current[^1];
+                    if (_blockSegments == StrokeSegmentIndex.BlockSegments)
+                    {
+                        _blocks.Add(_block);
+                        _blockSegments = 0;
+                    }
+                    if (_blockSegments == 0)
+                        _block = (Math.Min(prev.X, p.X),
+                                  Math.Min(prev.Y, p.Y),
+                                  Math.Max(prev.X, p.X),
+                                  Math.Max(prev.Y, p.Y));
+                    else
+                    {
+                        if (p.X < _block.MinX) _block.MinX = p.X;
+                        if (p.X > _block.MaxX) _block.MaxX = p.X;
+                        if (p.Y < _block.MinY) _block.MinY = p.Y;
+                        if (p.Y > _block.MaxY) _block.MaxY = p.Y;
+                    }
+                    _blockSegments++;
+                }
+            }
+            _current.Add(p);
+        }
+
+        /// <summary>Bulk-clone run[from..to] (inclusive) into the
+        /// current piece: the untouched head/tail of a long stroke
+        /// in one tight loop, no per-segment span logic.</summary>
+        public void AddCloneRange(List<InkPoint> run, int from, int to)
+        {
+            if (to < from) return;
+            _capacityHint = (_current?.Count ?? 0) + (to - from + 1);
+            _current?.EnsureCapacity(_capacityHint);
+            for (int i = from; i <= to; i++) Add(run[i].Clone());
+        }
+
+        public void Flush()
+        {
+            if (_current is not { Count: >= 1 }) { _current = null; return; }
+            Pieces.Add(_current);
+            BoundsList.Add((_minX, _minY, _maxX, _maxY));
+            Indexes.Add(_blocks != null &&
+                        _current.Count >= StrokeSegmentIndex.MinPoints
+                ? new StrokeSegmentIndex(
+                    FinishBlocks(), _current.Count - 1)
+                : null);
+            _current = null;
+            _blocks = null;
+        }
+
+        private (double, double, double, double)[] FinishBlocks()
+        {
+            if (_blockSegments > 0) _blocks!.Add(_block);
+            return _blocks!.ToArray();
+        }
+
+        /// <summary>Flush, then drop single-point fragments (with
+        /// their bounds/index, keeping the lists aligned).</summary>
+        public void Finish()
+        {
+            Flush();
+            for (int i = Pieces.Count - 1; i >= 0; i--)
+                if (Pieces[i].Count < 2)
+                {
+                    Pieces.RemoveAt(i);
+                    BoundsList.RemoveAt(i);
+                    Indexes.RemoveAt(i);
+                }
+        }
     }
 
     /// <summary>Cut one polyline by the eraser capsule. Segments
-    /// wholly outside are emitted as-is; boundary segments are
-    /// subdivided to ~reach/4 so the cut edge follows the hand.</summary>
-    private static List<List<InkPoint>> CutRunCapsule(
-        List<InkPoint> run, double ax, double ay, double bx, double by,
+    /// outside the touched range are bulk-cloned; inside it,
+    /// wholly-outside segments are emitted as-is and boundary
+    /// segments subdivided to ~reach/4 so the cut edge follows
+    /// the hand. Output points are identical to the old
+    /// scan-twice cutter.</summary>
+    private static void CutRunCapsule(
+        PieceBuilder builder, List<InkPoint> run, (int First, int Last) range,
+        double ax, double ay, double bx, double by,
         double reach, double minX, double minY, double maxX, double maxY)
     {
         double reach2 = reach * reach;
-        var pieces = new List<List<InkPoint>>();
         if (run.Count == 1)
         {
-            if (DistToSegmentSq(run[0].X, run[0].Y, ax, ay, bx, by) > reach2)
-                pieces.Add(new List<InkPoint> { run[0].Clone() });
-            return pieces;
+            if (range.First < 0) builder.Add(run[0].Clone());
+            builder.Flush();
+            return;
         }
-        List<InkPoint>? current = null;
-        for (int i = 1; i < run.Count; i++)
+        if (range.First < 0)
+        {
+            builder.AddCloneRange(run, 0, run.Count - 1);
+            builder.Flush();
+            return;
+        }
+        // Head: segments before the first touched one are wholly
+        // outside, covering points 0..First-1. First == 1 has no
+        // head: point 0 may itself be inside the capsule, and the
+        // boundary segment below decides whether it survives.
+        if (range.First > 1)
+            builder.AddCloneRange(run, 0, range.First - 1);
+        for (int i = range.First; i <= range.Last; i++)
         {
             var a = run[i - 1]; var b = run[i];
             if (Math.Max(a.X, b.X) < minX || Math.Min(a.X, b.X) > maxX ||
@@ -334,52 +625,56 @@ public static class EraserGeometry
                 {
                     EmitSpan(a, b, spanStart, t0);
                     spanStart = -1;
-                    Flush();
+                    builder.Flush();
                 }
             }
             if (spanStart >= 0)
                 EmitSpan(a, b, spanStart, 1); // may continue next segment
             else if (DistToSegmentSq(b.X, b.Y, ax, ay, bx, by) <= reach2)
-                Flush();
+                builder.Flush();
         }
-        Flush();
-        // Drop single-point fragments (no LINQ in the hot path).
-        for (int i = pieces.Count - 1; i >= 0; i--)
-            if (pieces[i].Count < 2) pieces.RemoveAt(i);
-        return pieces;
+        // Tail: segments after the last touched one are wholly
+        // outside. The last touched segment must end outside the
+        // capsule (an inside end point would touch the next
+        // segment too), so the open piece ends exactly at
+        // run[Last] and the tail simply continues it. The fallback
+        // keeps the old per-segment path if that ever fails.
+        if (range.Last < run.Count - 1)
+        {
+            if (builder.Last is { } tail &&
+                Math.Abs(tail.X - run[range.Last].X) <= 1e-9 &&
+                Math.Abs(tail.Y - run[range.Last].Y) <= 1e-9)
+                builder.AddCloneRange(run, range.Last + 1, run.Count - 1);
+            else
+                for (int i = range.Last + 1; i < run.Count; i++)
+                    EmitSpan(run[i - 1], run[i], 0, 1);
+        }
+        builder.Flush();
 
         void EmitSpan(InkPoint a, InkPoint b, double from, double to)
         {
             if (to - from < 1e-9) return;
-            current ??= new List<InkPoint>(Math.Min(run.Count, 128));
             // Endpoints copy the original point (pieces must not
             // share points with the undo original, which selection
             // transforms mutate in place) — but a span continuing
             // the current piece needs no start copy at all: the
             // previous span already emitted that exact point.
-            // v0.6.6 allocated two lerps per segment and discarded
-            // one; a long stroke paid ~2 allocations per point.
             if (from <= 0)
             {
-                if (current.Count == 0) current.Add(a.Clone());
-                else if (Math.Abs(current[^1].X - a.X) > 1e-9 ||
-                         Math.Abs(current[^1].Y - a.Y) > 1e-9)
-                    current.Add(a.Clone());
+                if (!builder.HasCurrent) builder.Add(a.Clone());
+                else if (Math.Abs(builder.Last!.X - a.X) > 1e-9 ||
+                         Math.Abs(builder.Last!.Y - a.Y) > 1e-9)
+                    builder.Add(a.Clone());
             }
             else
             {
                 var start = LerpPoint(a, b, from);
-                if (current.Count == 0 ||
-                    Math.Abs(current[^1].X - start.X) > 1e-9 ||
-                    Math.Abs(current[^1].Y - start.Y) > 1e-9)
-                    current.Add(start);
+                if (!builder.HasCurrent ||
+                    Math.Abs(builder.Last!.X - start.X) > 1e-9 ||
+                    Math.Abs(builder.Last!.Y - start.Y) > 1e-9)
+                    builder.Add(start);
             }
-            current.Add(to >= 1 ? b.Clone() : LerpPoint(a, b, to));
-        }
-        void Flush()
-        {
-            if (current is { Count: >= 1 }) pieces.Add(current);
-            current = null;
+            builder.Add(to >= 1 ? b.Clone() : LerpPoint(a, b, to));
         }
     }
 
@@ -493,23 +788,29 @@ public static class EraserGeometry
         Math.Abs(a.X - b.X) < 0.01 && Math.Abs(a.Y - b.Y) < 0.01;
 
     /// <summary>Cut one polyline run by the eraser circle using
-    /// exact segment/circle intersections. The old version densified
-    /// and cloned the WHOLE stroke on every move (the stutter);
-    /// untouched points are now shared, only boundary points are new.</summary>
-    private static List<List<InkPoint>> CutRun(
-        List<InkPoint> run, double cx, double cy, double reach)
+    /// exact segment/circle intersections inside the touched
+    /// range; untouched head/tail bulk-cloned. Same output as the
+    /// old whole-run cutter.</summary>
+    private static void CutRunCircle(
+        PieceBuilder builder, List<InkPoint> run, (int First, int Last) range,
+        double cx, double cy, double reach)
     {
-        var pieces = new List<List<InkPoint>>();
+        double r2 = reach * reach;
         if (run.Count == 1)
         {
-            double dx = run[0].X - cx, dy = run[0].Y - cy;
-            if (dx * dx + dy * dy > reach * reach)
-                pieces.Add(new List<InkPoint> { run[0].Clone() });
-            return pieces;
+            if (range.First < 0) builder.Add(run[0].Clone());
+            builder.Flush();
+            return;
         }
-        List<InkPoint>? current = null;
-        double r2 = reach * reach;
-        for (int i = 1; i < run.Count; i++)
+        if (range.First < 0)
+        {
+            builder.AddCloneRange(run, 0, run.Count - 1);
+            builder.Flush();
+            return;
+        }
+        if (range.First > 1)
+            builder.AddCloneRange(run, 0, range.First - 1);
+        for (int i = range.First; i <= range.Last; i++)
         {
             var a = run[i - 1]; var b = run[i];
             double vx = b.X - a.X, vy = b.Y - a.Y;
@@ -523,13 +824,13 @@ public static class EraserGeometry
             // across the erased gap (found by the path test).
             if (qa < 1e-12)
             {
-                if (qc > 0) EmitSpan(a, b, 0, 1); else Flush();
+                if (qc > 0) EmitSpan(a, b, 0, 1); else builder.Flush();
                 continue;
             }
             double disc = qb * qb - 4 * qa * qc;
             if (disc <= 0)
             {
-                if (qc > 0) EmitSpan(a, b, 0, 1); else Flush();
+                if (qc > 0) EmitSpan(a, b, 0, 1); else builder.Flush();
                 continue;
             }
             double sq = Math.Sqrt(disc);
@@ -543,12 +844,22 @@ public static class EraserGeometry
             bool emitted = false;
             if (lo > 0) { EmitSpan(a, b, 0, Math.Min(1, lo)); emitted = true; }
             if (hi < 1) { EmitSpan(a, b, Math.Max(0, hi), 1); emitted = true; }
-            if (!emitted) Flush();
+            if (!emitted) builder.Flush();
         }
-        Flush();
-        for (int i = pieces.Count - 1; i >= 0; i--)
-            if (pieces[i].Count < 2) pieces.RemoveAt(i);
-        return pieces;
+        // Tail wholly outside, continuing the open piece at
+        // run[Last] (same argument as the capsule cutter; fallback
+        // is the old per-segment path).
+        if (range.Last < run.Count - 1)
+        {
+            if (builder.Last is { } tail &&
+                Math.Abs(tail.X - run[range.Last].X) <= 1e-9 &&
+                Math.Abs(tail.Y - run[range.Last].Y) <= 1e-9)
+                builder.AddCloneRange(run, range.Last + 1, run.Count - 1);
+            else
+                for (int i = range.Last + 1; i < run.Count; i++)
+                    EmitSpan(run[i - 1], run[i], 0, 1);
+        }
+        builder.Flush();
 
         void EmitSpan(InkPoint a, InkPoint b, double from, double to)
         {
@@ -556,38 +867,26 @@ public static class EraserGeometry
             {
                 // Segment just touches the circle: break the run here
                 // only if the touch point is interior.
-                if (from > 0 && from < 1) Flush();
+                if (from > 0 && from < 1) builder.Flush();
                 return;
             }
-            current ??= new List<InkPoint>(Math.Min(run.Count, 128));
             if (from <= 0)
             {
-                if (current.Count == 0 ||
-                    Math.Abs(current[^1].X - a.X) > 1e-9 ||
-                    Math.Abs(current[^1].Y - a.Y) > 1e-9)
-                    current.Add(a.Clone());
+                if (!builder.HasCurrent ||
+                    Math.Abs(builder.Last!.X - a.X) > 1e-9 ||
+                    Math.Abs(builder.Last!.Y - a.Y) > 1e-9)
+                    builder.Add(a.Clone());
             }
             else
             {
-                var start = Lerp(a, b, from);
-                if (current.Count == 0 ||
-                    Math.Abs(current[^1].X - start.X) > 1e-9 ||
-                    Math.Abs(current[^1].Y - start.Y) > 1e-9)
-                    current.Add(start);
+                var start = LerpPoint(a, b, from);
+                if (!builder.HasCurrent ||
+                    Math.Abs(builder.Last!.X - start.X) > 1e-9 ||
+                    Math.Abs(builder.Last!.Y - start.Y) > 1e-9)
+                    builder.Add(start);
             }
-            current.Add(to >= 1 ? b.Clone() : Lerp(a, b, to));
-            if (to < 1) Flush();
+            builder.Add(to >= 1 ? b.Clone() : LerpPoint(a, b, to));
+            if (to < 1) builder.Flush();
         }
-        void Flush()
-        {
-            if (current is { Count: >= 1 }) pieces.Add(current);
-            current = null;
-        }
-        static InkPoint Lerp(InkPoint a, InkPoint b, double t) =>
-            // Always a fresh point: pieces must not share points with
-            // the original stroke kept for undo.
-            new InkPoint(
-                a.X + (b.X - a.X) * t, a.Y + (b.Y - a.Y) * t,
-                a.P + (b.P - a.P) * t);
     }
 }

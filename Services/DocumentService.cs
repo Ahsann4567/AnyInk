@@ -64,7 +64,14 @@ public static class DocumentService
     /// autosave, .ink save, PDF/PNG export — works unchanged.
     /// SourcePath is a unique AppData path (autosave identity);
     /// the file itself need not exist.</summary>
-    public static OpenDocument CreateBlankLandscape()
+    public static OpenDocument CreateBlankLandscape() =>
+        CreateBlankLandscape(null);
+
+    /// <summary>Blank landscape under a given synthetic path:
+    /// crash/update recovery recreates the blank document with its
+    /// journaled path so the autosave keyed by that path (ink + page
+    /// sequence) is found again. Null mints a fresh unique path.</summary>
+    public static OpenDocument CreateBlankLandscape(string? sourcePath)
     {
         using var pdf = new PdfSharpCore.Pdf.PdfDocument();
         pdf.Info.Title = "Blank page";
@@ -77,7 +84,7 @@ public static class DocumentService
                 0, 0, 960, 540);
         using var ms = new MemoryStream();
         pdf.Save(ms, closeStream: false);
-        string sourcePath = Path.Combine(AnnotationStore.AppDataDir,
+        sourcePath ??= Path.Combine(AnnotationStore.AppDataDir,
             "blank-pages",
             "blank-" + Guid.NewGuid().ToString("N") + ".pdf");
         return OpenPdf(sourcePath, ms.ToArray(), "Blank page");

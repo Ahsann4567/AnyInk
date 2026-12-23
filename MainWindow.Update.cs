@@ -11,8 +11,9 @@ namespace AhsAnnotate;
 /// fullscreen, reappears after), download with progress + cancel, then the
 /// downloaded exe itself runs once as a detached swap helper
 /// ("--apply-update", no PowerShell) and relaunches. Annotations are
-/// autosaved and the session is marked clean before exit, so crash
-/// recovery never triggers after an update restart.
+/// autosaved and the session journal is marked RestoreAfterUpdate
+/// before exit, so the relaunched app silently reopens the same
+/// tabs (library, project and blank) with no crash prompt.
 /// </summary>
 public partial class MainWindow
 {
@@ -281,9 +282,23 @@ public partial class MainWindow
             step = "autosaving annotations";
             try { SaveCurrentSync(); }
             catch (Exception ex) { ErrorLog.Append(ex, "RestartForUpdate:autosave"); }
+            // Background tabs too: their ink was autosaved when they
+            // were switched away from, but an update restart is the
+            // one moment to re-verify every tab before exit.
+            try
+            {
+                CaptureActiveTab();
+                foreach (var tab in _tabs.ToList())
+                    SaveTabAutosave(tab);
+            }
+            catch (Exception ex) { ErrorLog.Append(ex, "RestartForUpdate:tab-autosave"); }
 
             step = "saving the session";
-            try { SaveSession(cleanShutdown: true); }
+            // Not a clean shutdown: journal every open tab with
+            // RestoreAfterUpdate so the new version reopens them
+            // silently. If the helper never relaunches, the next
+            // manual start still restores instead of losing tabs.
+            try { SaveSession(cleanShutdown: false, restoreAfterUpdate: true); }
             catch (Exception ex) { ErrorLog.Append(ex, "RestartForUpdate:session"); }
 
             step = "starting the update helper";
@@ -292,7 +307,10 @@ public partial class MainWindow
             // window opens). It validates the download, waits for
             // this process to exit, swaps with a .old backup, and
             // relaunches. No PowerShell, no execution-policy bypass.
-            string? relaunchArg = _activeEntry?.Path ?? _initialFile;
+            // Fallback only (journal restore is primary): the
+            // active tab's project/library file, else the file this
+            // run was launched with. A blank tab has no real file.
+            string? relaunchArg = ActiveTabRelaunchPath ?? _initialFile;
             if (!string.IsNullOrEmpty(relaunchArg) && !File.Exists(relaunchArg))
                 relaunchArg = null;
             var helperStart = new ProcessStartInfo
@@ -341,8 +359,10 @@ public partial class MainWindow
         {
             ErrorLog.Append(ex, "RestartForUpdate:" + step);
             _closing = false; // app is still running; keep it fully usable
-            // Session was marked clean for the restart that never
-            // happened: restore crash-recovery journaling.
+            // Session was marked RestoreAfterUpdate for the restart
+            // that never happened: back to crash-recovery journaling
+            // (this also clears the restore flag).
+            ClearUpdateRestoreJournal();
             try { SaveSession(cleanShutdown: false); } catch { }
             ShowUpdateFallback(info, downloaded,
                 $"Update could not restart (failed while {step}).\n\n{ex.Message}");

@@ -197,6 +197,45 @@ public sealed partial class PageCanvas : FrameworkElement
     // annotation room. Whole-table move stays lasso/rectangle.
     private (Stroke Stroke, bool IsRow, int Index)? _tableLine;
 
+    // Select/transform frame coalesce (audit 5.1): input samples
+    // (raw history + WPF duplicate, often dozens per frame) only
+    // update cheap transform state; the expensive part — re-
+    // outlining selected visuals, SelectionChanged (action icons),
+    // whole-canvas invalidate — runs at most once per display
+    // frame, or immediately when a frame is already overdue
+    // (weak-PC Rendering starvation guard, same idea as shape
+    // preview). Lift/interruption flushes synchronously in
+    // FinishTransformDrag, so the final position and the undo
+    // snapshot are exact. Scale is deferred as a factor and
+    // applied in place from the Before snapshot at flush: no
+    // per-sample clone of every selected point.
+    private readonly FrameCoalescer _transformFrames = new();
+    private bool _transformFrameHooked;
+    private double _lastTransformPaintMs;
+    private bool _transformVisualsPending;
+    private bool _overlayPaintPending;
+    private bool _selectionChangedPending;
+    private Stroke? _tableLineVisualPending;
+    private double? _pendingScaleFactor;
+    // Cumulative move-drag translation and the value it had when
+    // the bounds cache was computed: flush translates the cache
+    // by the difference, so a bounds read mid-frame (already
+    // moved points) is never translated twice.
+    private double _moveTotalDx, _moveTotalDy;
+    private double _selBoundsMoveDx, _selBoundsMoveDy;
+    private bool _transformBoundsStale;
+    // Selection bounds cache: DrawSelection + the SelectionChanged
+    // handler (action icons) used to rescan every selected point
+    // per sample/render. Move drags translate the cache
+    // analytically; scale/rotate/table-line invalidate it at
+    // flush (one rescan per frame, shared by both readers);
+    // every selection-set or external stroke change invalidates.
+    private (double MinX, double MinY, double MaxX, double MaxY)?
+        _selBoundsCache;
+    private bool _selBoundsCacheValid;
+    private void InvalidateSelectionBounds() =>
+        _selBoundsCacheValid = false;
+
     public IReadOnlyList<Stroke> SelectedStrokes => _selected;
     public bool HasSelection => _selected.Count > 0;
 
@@ -209,6 +248,7 @@ public sealed partial class PageCanvas : FrameworkElement
         if (_selected.Count == 0 && _tableLine == null) return;
         _selected.Clear();
         _tableLine = null;
+        InvalidateSelectionBounds();
         SelectionChanged?.Invoke();
         InvalidateVisual();
     }
@@ -220,6 +260,7 @@ public sealed partial class PageCanvas : FrameworkElement
         _tableLine = null;
         _selected.Clear();
         _selected.AddRange(strokes.Where(s => Strokes.Contains(s)));
+        InvalidateSelectionBounds();
         SelectionChanged?.Invoke();
         InvalidateVisual();
     }
@@ -742,8 +783,10 @@ public sealed partial class PageCanvas : FrameworkElement
                 FinishTransformDrag();
                 break;
             case DragMode.SelectRect:
+                CancelOverlayPaint();
                 break; // cancel: selection unchanged
             case DragMode.SelectLasso:
+                CancelOverlayPaint();
                 _lassoPoints.Clear(); // cancel: selection unchanged
                 break;
             case DragMode.Shape:
@@ -1353,7 +1396,8 @@ public sealed partial class PageCanvas : FrameworkElement
         _liveStroke = null;
         ClearLiveInk();
         DrawLiveLayer(); // no preview from the old page lingers
-        _selected.Clear(); SelectionChanged?.Invoke(); // always sync selection UI
+        _selected.Clear(); InvalidateSelectionBounds();
+        SelectionChanged?.Invoke(); // always sync selection UI
         PageSwapPending = false;
         MarkInkDirty();
         PageImageChanged?.Invoke(this, EventArgs.Empty);
@@ -1435,6 +1479,9 @@ public sealed partial class PageCanvas : FrameworkElement
             Strokes = strokes;
             MarkInkDirty();
         }
+        // External stroke/point changes (undo/redo/delete) can
+        // move selected ink without a drag: cached bounds die here.
+        InvalidateSelectionBounds();
         if (_selected.RemoveAll(s => !strokes.Contains(s)) > 0)
             SelectionChanged?.Invoke();
         InvalidateVisual();
@@ -1840,6 +1887,7 @@ public sealed partial class PageCanvas : FrameworkElement
             _eraseDirtyVisuals.Clear();
             _eraseDirtyVisualSet.Clear();
             _visualMembers.Clear();
+            _eraseIndexes.Clear();
             _pendingSupersample.Clear();
             _supersampleTimer?.Stop();
             _eraseMaskShown = false;
@@ -2582,6 +2630,7 @@ public sealed partial class PageCanvas : FrameworkElement
     private (double MinX, double MinY, double MaxX, double MaxY)? SelectionBoundsPage()
     {
         if (_selected.Count == 0) return null;
+        if (_selBoundsCacheValid) return _selBoundsCache;
         double minX = double.MaxValue, minY = double.MaxValue, maxX = double.MinValue, maxY = double.MinValue;
         foreach (var s in _selected)
         {
@@ -2589,7 +2638,11 @@ public sealed partial class PageCanvas : FrameworkElement
             minX = Math.Min(minX, b.MinX); minY = Math.Min(minY, b.MinY);
             maxX = Math.Max(maxX, b.MaxX); maxY = Math.Max(maxY, b.MaxY);
         }
-        return (minX, minY, maxX, maxY);
+        _selBoundsCache = (minX, minY, maxX, maxY);
+        _selBoundsCacheValid = true;
+        _selBoundsMoveDx = _moveTotalDx;
+        _selBoundsMoveDy = _moveTotalDy;
+        return _selBoundsCache;
     }
 
     private void DrawSelection(DrawingContext dc)
@@ -3506,6 +3559,7 @@ public sealed partial class PageCanvas : FrameworkElement
             if (ShapeGeometry.TableLineHit(Strokes[i], page.X, page.Y,
                     tol) is not { } hit) continue;
             _selected.Clear();
+            InvalidateSelectionBounds();
             _tableLine = (Strokes[i], hit.IsRow, hit.Index);
             _drag = DragMode.TableLine;
             _transformBefore = SnapshotStrokes(new[] { Strokes[i] });
@@ -3541,7 +3595,147 @@ public sealed partial class PageCanvas : FrameworkElement
         return false;
     }
 
-    /// <summary>Shared select-drag move (mouse + touch shape edit).</summary>
+    /// <summary>Queue one transform paint. Samples between frames
+    /// fold into it; a sample arriving a frame or more after the
+    /// last paint flushes immediately, so a weak PC whose
+    /// Rendering callbacks starve behind input still shows the
+    /// drag moving (paint rate stays capped at ~60/s either way).</summary>
+    private void RequestTransformPaint(bool visuals,
+                                       bool selectionChanged)
+    {
+        _overlayPaintPending = true;
+        if (visuals) _transformVisualsPending = true;
+        if (selectionChanged) _selectionChangedPending = true;
+        if (NowMs - _lastTransformPaintMs >= 16)
+            FlushTransformPaint();
+        else if (_transformFrames.Request())
+        {
+            _transformFrameHooked = true;
+            CompositionTarget.Rendering += OnTransformFrame;
+        }
+    }
+
+    private void OnTransformFrame(object? sender, EventArgs e)
+    {
+        CompositionTarget.Rendering -= OnTransformFrame;
+        _transformFrameHooked = false;
+        if (_transformFrames.Consume()) FlushTransformPaint();
+    }
+
+    /// <summary>Drop a queued frame paint without dropping pending
+    /// transform state (rect/lasso lift paints synchronously
+    /// instead; a pending scale is never discarded unapplied).</summary>
+    private void CancelTransformFrame()
+    {
+        _transformFrames.Cancel();
+        if (_transformFrameHooked)
+        {
+            CompositionTarget.Rendering -= OnTransformFrame;
+            _transformFrameHooked = false;
+        }
+    }
+
+    /// <summary>Rect/lasso lift: the caller paints the final
+    /// selection synchronously, so the queued overlay paint dies.</summary>
+    private void CancelOverlayPaint()
+    {
+        CancelTransformFrame();
+        _overlayPaintPending = false;
+    }
+
+    /// <summary>Apply any deferred scale, re-record pending
+    /// visuals once, notify selection listeners once, invalidate
+    /// once. Called per frame while dragging and synchronously
+    /// on lift/interruption (FinishTransformDrag) so the final
+    /// position is exact before the undo snapshot.</summary>
+    private void FlushTransformPaint()
+    {
+        CancelTransformFrame();
+        if (!_overlayPaintPending && !_transformVisualsPending &&
+            !_selectionChangedPending &&
+            _tableLineVisualPending == null &&
+            _pendingScaleFactor == null)
+            return;
+        _overlayPaintPending = false;
+        _lastTransformPaintMs = NowMs;
+        bool hadScale = _pendingScaleFactor.HasValue;
+        if (hadScale) ApplyPendingScale();
+        if (_transformVisualsPending)
+        {
+            RefreshSelectedVisuals(supersample: false);
+            _transformVisualsPending = false;
+        }
+        if (_tableLineVisualPending is { } lineStroke)
+        {
+            RefreshStrokeVisuals(new[] { lineStroke },
+                                 supersample: false);
+            _tableLineVisualPending = null;
+        }
+        // Bounds cache before SelectionChanged: its handler reads
+        // SelectionScreenBounds for the action icons.
+        if (_selBoundsCacheValid && _selBoundsCache is { } b &&
+            (_selBoundsMoveDx != _moveTotalDx ||
+             _selBoundsMoveDy != _moveTotalDy))
+        {
+            double mdx = _moveTotalDx - _selBoundsMoveDx;
+            double mdy = _moveTotalDy - _selBoundsMoveDy;
+            _selBoundsCache = (b.MinX + mdx, b.MinY + mdy,
+                               b.MaxX + mdx, b.MaxY + mdy);
+            _selBoundsMoveDx = _moveTotalDx;
+            _selBoundsMoveDy = _moveTotalDy;
+        }
+        if (hadScale || _transformBoundsStale)
+        {
+            InvalidateSelectionBounds();
+            _transformBoundsStale = false;
+        }
+        if (_selectionChangedPending)
+        {
+            _selectionChangedPending = false;
+            SelectionChanged?.Invoke(); // action icons follow
+        }
+        InvalidateVisual();
+    }
+
+    /// <summary>Apply the latest deferred scale factor from the
+    /// drag-start snapshot, writing scaled coordinates into the
+    /// existing point objects (identical arithmetic to clone +
+    /// ScaleAbout, zero allocation for dense ink).</summary>
+    private void ApplyPendingScale()
+    {
+        double factor = _pendingScaleFactor!.Value;
+        _pendingScaleFactor = null;
+        if (_transformBefore == null) return;
+        foreach (var item in _transformBefore)
+        {
+            var pts = item.Stroke.Points;
+            if (pts.Count == item.Before.Count)
+            {
+                for (int i = 0; i < pts.Count; i++)
+                {
+                    pts[i].X = _scaleAnchor.X +
+                        (item.Before[i].X - _scaleAnchor.X) * factor;
+                    pts[i].Y = _scaleAnchor.Y +
+                        (item.Before[i].Y - _scaleAnchor.Y) * factor;
+                    pts[i].P = item.Before[i].P;
+                }
+            }
+            else
+            {
+                item.Stroke.Points =
+                    item.Before.Select(pt => pt.Clone()).ToList();
+                ShapeGeometry.ScaleAbout(item.Stroke, _scaleAnchor.X,
+                                         _scaleAnchor.Y, factor);
+            }
+            item.Stroke.Width =
+                Math.Max(0.25, item.WidthBefore * factor);
+        }
+    }
+
+    /// <summary>Shared select-drag move (mouse + touch + raw).
+    /// Samples only update transform state; painting coalesces
+    /// to one flush per frame (RequestTransformPaint). Duplicate
+    /// samples (WPF move repeating the raw position) are free.</summary>
     private void SelectDragTo(Point pos)
     {
         NoteInteraction();
@@ -3553,67 +3747,81 @@ public sealed partial class PageCanvas : FrameworkElement
                 return;
             case DragMode.SelectRect:
                 _selectRectCurrent = page;
-                break;
+                RequestTransformPaint(visuals: false,
+                                      selectionChanged: false);
+                return;
             case DragMode.SelectLasso:
                 AppendLassoPoint(page);
-                break;
+                RequestTransformPaint(visuals: false,
+                                      selectionChanged: false);
+                return;
             case DragMode.TableLine:
             {
                 if (_tableLine is { } line)
                 {
                     ShapeGeometry.MoveTableLine(line.Stroke, line.IsRow,
                                                 line.Index, page.X, page.Y);
-                    RefreshStrokeVisuals(new[] { line.Stroke },
-                                         supersample: false);
+                    _tableLineVisualPending = line.Stroke;
+                    _transformBoundsStale = true;
+                    RequestTransformPaint(visuals: false,
+                                          selectionChanged: false);
                 }
                 _lastPagePos = page;
-                break;
+                return;
             }
             case DragMode.SelectMove:
             {
                 double dx = page.X - _lastPagePos.X, dy = page.Y - _lastPagePos.Y;
                 _lastPagePos = page;
-                foreach (var stroke in _selected) ShapeGeometry.Translate(stroke, dx, dy);
-                RefreshSelectedVisuals(supersample: false); // selected only, not whole page
-                SelectionChanged?.Invoke();
-                break;
+                if (dx == 0 && dy == 0) return;
+                foreach (var stroke in _selected)
+                    ShapeGeometry.Translate(stroke, dx, dy);
+                _moveTotalDx += dx;
+                _moveTotalDy += dy;
+                RequestTransformPaint(visuals: true,
+                                      selectionChanged: true);
+                return;
             }
             case DragMode.SelectScale:
             {
                 if (_transformBefore == null) return;
-                double factor = Math.Clamp((page - _scaleAnchor).Length / _scaleStartDist, 0.05, 20);
-                foreach (var item in _transformBefore)
-                {
-                    item.Stroke.Points = item.Before.Select(pt => pt.Clone()).ToList();
-                    ShapeGeometry.ScaleAbout(item.Stroke, _scaleAnchor.X, _scaleAnchor.Y, factor);
-                    item.Stroke.Width = Math.Max(0.25, item.WidthBefore * factor);
-                }
-                RefreshSelectedVisuals(supersample: false); // selected only, not whole page
-                SelectionChanged?.Invoke();
-                break;
+                double factor = Math.Clamp(
+                    (page - _scaleAnchor).Length / _scaleStartDist,
+                    0.05, 20);
+                if (_pendingScaleFactor == factor) return;
+                // Deferred: applied once per frame from the Before
+                // snapshot, not cloned per sample.
+                _pendingScaleFactor = factor;
+                RequestTransformPaint(visuals: true,
+                                      selectionChanged: true);
+                return;
             }
             case DragMode.SelectRotate:
             {
-                double angle = Math.Atan2(page.Y - _rotateCentre.Y, page.X - _rotateCentre.X);
+                double angle = Math.Atan2(page.Y - _rotateCentre.Y,
+                                          page.X - _rotateCentre.X);
                 double delta = angle - _rotatePrevAngle;
                 while (delta > Math.PI) delta -= 2 * Math.PI;
                 while (delta < -Math.PI) delta += 2 * Math.PI;
                 _rotatePrevAngle = angle;
+                if (delta == 0) return;
                 foreach (var stroke in _selected)
-                    ShapeGeometry.RotateAbout(stroke, _rotateCentre.X, _rotateCentre.Y, delta);
-                RefreshSelectedVisuals(supersample: false); // selected only, not whole page
-                SelectionChanged?.Invoke();
-                break;
+                    ShapeGeometry.RotateAbout(stroke, _rotateCentre.X,
+                                              _rotateCentre.Y, delta);
+                _transformBoundsStale = true;
+                RequestTransformPaint(visuals: true,
+                                      selectionChanged: true);
+                return;
             }
             default:
                 return;
         }
-        InvalidateVisual();
     }
 
     /// <summary>Shared select-drag finish: box/lasso select or transform undo.</summary>
     private void EndSelectDrag()
     {
+        CancelOverlayPaint();
         if (_drag == DragMode.SelectLasso)
         {
             FinishLasso();
@@ -3628,6 +3836,7 @@ public sealed partial class PageCanvas : FrameworkElement
             if (maxX - minX > 2 || maxY - minY > 2)
                 _selected.AddRange(Strokes.Where(st =>
                     ShapeGeometry.IntersectsRect(st, minX, minY, maxX, maxY)));
+            InvalidateSelectionBounds();
             SelectionChanged?.Invoke();
         }
         else FinishTransformDrag();
@@ -3692,6 +3901,7 @@ public sealed partial class PageCanvas : FrameworkElement
         {
             _selected.Clear();
             _selected.AddRange(LassoGeometry.SelectInside(Strokes, polygon));
+            InvalidateSelectionBounds();
             SelectionChanged?.Invoke();
         }
         else if (polygon.Count > 0)
@@ -3750,6 +3960,11 @@ public sealed partial class PageCanvas : FrameworkElement
     /// including custom table line positions.</summary>
     private void FinishTransformDrag()
     {
+        // Synchronous flush: deferred scale applied and final
+        // visuals/selection state painted BEFORE the undo
+        // snapshot below, exactly as the last per-sample paint
+        // used to leave them.
+        FlushTransformPaint();
         if (_transformBefore == null) return;
         var items = _transformBefore
             .Select(t => t with
@@ -3857,60 +4072,14 @@ public sealed partial class PageCanvas : FrameworkElement
                 if (e.LeftButton == MouseButtonState.Pressed) AddLaserPoint(pos);
                 return;
             case DragMode.TableLine:
+            case DragMode.SelectRect:
+            case DragMode.SelectLasso:
+            case DragMode.SelectRotate:
+            case DragMode.SelectMove:
+            case DragMode.SelectScale:
+                // Shared coalesced path (raw/touch/mouse identical).
                 SelectDragTo(pos);
                 return;
-            case DragMode.SelectRect:
-                _selectRectCurrent = ScreenToPage(pos);
-                InvalidateVisual();
-                return;
-            case DragMode.SelectLasso:
-                AppendLassoPoint(ScreenToPage(pos));
-                InvalidateVisual();
-                return;
-            case DragMode.SelectRotate:
-            {
-                var page = ScreenToPage(pos);
-                double angle = Math.Atan2(page.Y - _rotateCentre.Y, page.X - _rotateCentre.X);
-                double delta = angle - _rotatePrevAngle;
-                // Normalise to [-pi, pi] so crossing the branch cut
-                // does not spin the shape a full turn.
-                while (delta > Math.PI) delta -= 2 * Math.PI;
-                while (delta < -Math.PI) delta += 2 * Math.PI;
-                _rotatePrevAngle = angle;
-                foreach (var stroke in _selected)
-                    ShapeGeometry.RotateAbout(stroke, _rotateCentre.X, _rotateCentre.Y, delta);
-                RefreshSelectedVisuals(supersample: false); // selected only, not whole page
-                SelectionChanged?.Invoke();
-                InvalidateVisual();
-                return;
-            }
-            case DragMode.SelectMove:
-            {
-                var page = ScreenToPage(pos);
-                double dx = page.X - _lastPagePos.X, dy = page.Y - _lastPagePos.Y;
-                _lastPagePos = page;
-                foreach (var s in _selected) ShapeGeometry.Translate(s, dx, dy);
-                RefreshSelectedVisuals(supersample: false); // selected only, not whole page
-                SelectionChanged?.Invoke(); // action icons follow the shape
-                InvalidateVisual();
-                return;
-            }
-            case DragMode.SelectScale:
-            {
-                if (_transformBefore == null) return;
-                var page = ScreenToPage(pos);
-                double factor = Math.Clamp((page - _scaleAnchor).Length / _scaleStartDist, 0.05, 20);
-                foreach (var item in _transformBefore)
-                {
-                    item.Stroke.Points = item.Before.Select(p => p.Clone()).ToList();
-                    ShapeGeometry.ScaleAbout(item.Stroke, _scaleAnchor.X, _scaleAnchor.Y, factor);
-                    item.Stroke.Width = Math.Max(0.25, item.WidthBefore * factor);
-                }
-                RefreshSelectedVisuals(supersample: false); // selected only, not whole page
-                SelectionChanged?.Invoke();
-                InvalidateVisual();
-                return;
-            }
             case DragMode.Shape:
                 if (_liveStroke != null)
                     ShapeDragTo(pos, PressureOf(e));
@@ -4107,6 +4276,7 @@ public sealed partial class PageCanvas : FrameworkElement
                 break;
             case DragMode.SelectRect:
             {
+                CancelOverlayPaint();
                 double minX = Math.Min(_selectRectStart.X, _selectRectCurrent.X);
                 double maxX = Math.Max(_selectRectStart.X, _selectRectCurrent.X);
                 double minY = Math.Min(_selectRectStart.Y, _selectRectCurrent.Y);
@@ -4114,11 +4284,13 @@ public sealed partial class PageCanvas : FrameworkElement
                 _selected.Clear();
                 if (maxX - minX > 2 || maxY - minY > 2)
                     _selected.AddRange(Strokes.Where(s => ShapeGeometry.IntersectsRect(s, minX, minY, maxX, maxY)));
+                InvalidateSelectionBounds();
                 SelectionChanged?.Invoke();
                 InvalidateVisual();
                 break;
             }
             case DragMode.SelectLasso:
+                CancelOverlayPaint();
                 FinishLasso();
                 break;
             case DragMode.SelectMove:
@@ -5352,6 +5524,13 @@ public sealed partial class PageCanvas : FrameworkElement
     private readonly Dictionary<Stroke,
         (double MinX, double MinY, double MaxX, double MaxY)> _eraseBounds = new();
     private readonly Dictionary<(int, int), List<Stroke>> _eraseGrid = new();
+    // Segment-interval indexes for long freehand strokes (audit
+    // 4.1): built lazily when a long stroke first becomes an
+    // erase candidate, handed back for long surviving pieces by
+    // the cutter, dropped with the session. Points never move
+    // during a session, so an index cannot go stale inside one.
+    private readonly Dictionary<Stroke,
+        EraserGeometry.StrokeSegmentIndex?> _eraseIndexes = new();
     private readonly Dictionary<Stroke, int> _eraseSeen = new();
     private readonly List<Stroke> _eraseCandidates = new();
     private readonly Dictionary<DrawingVisual, List<Stroke>> _visualMembers = new();
@@ -5408,6 +5587,7 @@ public sealed partial class PageCanvas : FrameworkElement
         _erasePieces.Clear();
         _eraseBounds.Clear();
         _eraseGrid.Clear();
+        _eraseIndexes.Clear();
         _eraseSeen.Clear();
         _eraseLastScreen = null;
         _eraseLastPage = null;
@@ -5425,9 +5605,13 @@ public sealed partial class PageCanvas : FrameworkElement
         }
     }
 
-    private void IndexEraseStroke(Stroke st)
+    private void IndexEraseStroke(
+        Stroke st,
+        (double MinX, double MinY, double MaxX, double MaxY)? knownBounds = null)
     {
-        var b = ShapeGeometry.Bounds(st);
+        // Pieces arrive with bounds tracked during the cut: no
+        // rescan of every surviving point to re-index them.
+        var b = knownBounds ?? ShapeGeometry.Bounds(st);
         _eraseBounds[st] = b;
         _eraseMaxHalfWidth = Math.Max(_eraseMaxHalfWidth, st.Width / 2);
         int x0 = (int)Math.Floor(b.MinX / EraseCell), x1 = (int)Math.Floor(b.MaxX / EraseCell);
@@ -5439,6 +5623,17 @@ public sealed partial class PageCanvas : FrameworkElement
                 _eraseGrid[(gx, gy)] = list = new List<Stroke>();
             list.Add(st);
         }
+    }
+
+    /// <summary>Segment index for a candidate, built once per
+    /// session on first use (null for short/shape strokes, cached
+    /// so the check itself is not repeated per chunk).</summary>
+    private EraserGeometry.StrokeSegmentIndex? EraseIndexFor(Stroke st)
+    {
+        if (!_eraseIndexes.TryGetValue(st, out var index))
+            _eraseIndexes[st] = index =
+                EraserGeometry.BuildSegmentIndex(st);
+        return index;
     }
 
     /// <summary>Alive candidate strokes near the page-space box,
@@ -5472,15 +5667,26 @@ public sealed partial class PageCanvas : FrameworkElement
     /// once per frame slice (z-order kept, no children-list
     /// surgery, no re-record per cut); the final stroke list is
     /// rebuilt once on lift from the pieces map.</summary>
-    private void ReplaceErasedStroke(Stroke old, List<Stroke> pieces)
+    private void ReplaceErasedStroke(
+        Stroke old, List<Stroke> pieces,
+        List<(double MinX, double MinY, double MaxX, double MaxY)>?
+            pieceBounds = null,
+        List<EraserGeometry.StrokeSegmentIndex?>? pieceIndexes = null)
     {
         if (!_eraseAlive.Remove(old)) return;
         _erasePieces[old] = pieces;
-        _selected.Remove(old);
-        foreach (var piece in pieces)
+        _eraseIndexes.Remove(old);
+        if (_selected.Remove(old)) InvalidateSelectionBounds();
+        for (int i = 0; i < pieces.Count; i++)
         {
+            var piece = pieces[i];
             _eraseAlive.Add(piece);
-            IndexEraseStroke(piece);
+            IndexEraseStroke(piece,
+                pieceBounds != null && i < pieceBounds.Count
+                    ? pieceBounds[i] : null);
+            if (pieceIndexes != null && i < pieceIndexes.Count &&
+                pieceIndexes[i] != null)
+                _eraseIndexes[piece] = pieceIndexes[i];
         }
         if (!_inkVisuals.TryGetValue(old, out var visual)) return;
         _inkVisuals.Remove(old);
@@ -5525,9 +5731,11 @@ public sealed partial class PageCanvas : FrameworkElement
         var erased = Strokes.ToList();
         Strokes = Array.Empty<Stroke>();
         _selected.Clear();
+        InvalidateSelectionBounds();
         _eraseSnapshot = null;
         _eraseAlive.Clear(); _erasePieces.Clear();
-        _eraseBounds.Clear(); _eraseGrid.Clear(); _eraseSeen.Clear();
+        _eraseBounds.Clear(); _eraseGrid.Clear(); _eraseIndexes.Clear();
+        _eraseSeen.Clear();
         _eraseQueue.Clear(); _eraseCurrent = null;
         _eraseCurrentCandidates = null; _eraseCommitPending = false;
         _eraseDirtyVisuals.Clear(); _eraseDirtyVisualSet.Clear();
@@ -5758,10 +5966,13 @@ public sealed partial class PageCanvas : FrameworkElement
         var b = _eraseCurrentPageB;
         if (chunk.Partial)
         {
-            var pieces = EraserGeometry.SplitStrokeCapsule(
-                st, a.X, a.Y, b.X, b.Y, _eraseCurrentRadiusPage, bounds);
-            if (pieces == null) return false;
-            ReplaceErasedStroke(st, pieces);
+            var cut = EraserGeometry.SplitStrokeCapsuleIndexed(
+                st, a.X, a.Y, b.X, b.Y, _eraseCurrentRadiusPage, bounds,
+                EraseIndexFor(st));
+            if (cut == null) return false;
+            ReplaceErasedStroke(st, cut.Value.Pieces,
+                                cut.Value.PieceBounds,
+                                cut.Value.PieceIndexes);
             return true;
         }
         double r = _eraseCurrentRadiusPage + st.Width / 2;
@@ -5770,7 +5981,8 @@ public sealed partial class PageCanvas : FrameworkElement
             b.Y < bounds.MinY - r && a.Y < bounds.MinY - r ||
             b.Y > bounds.MaxY + r && a.Y > bounds.MaxY + r)
             return false;
-        if (!NearStrokeCapsule(st, a, b, r)) return false;
+        if (!NearStrokeCapsule(st, a, b, r, EraseIndexFor(st)))
+            return false;
         ReplaceErasedStroke(st, new List<Stroke>());
         return true;
     }
@@ -6033,7 +6245,9 @@ public sealed partial class PageCanvas : FrameworkElement
         if (_eraseSnapshot != null) FinalizeEraseSession();
     }
 
-    private static bool NearStrokeCapsule(Stroke st, Point a, Point b, double r)
+    private static bool NearStrokeCapsule(
+        Stroke st, Point a, Point b, double r,
+        EraserGeometry.StrokeSegmentIndex? index = null)
     {
         double r2 = r * r;
         if (st.Kind != ShapeKind.Freehand)
@@ -6047,16 +6261,39 @@ public sealed partial class PageCanvas : FrameworkElement
         var pts = st.Points;
         if (pts.Count == 1)
             return EraserGeometry.DistToSegmentSq(pts[0].X, pts[0].Y, a.X, a.Y, b.X, b.Y) <= r2;
-        for (int i = 1; i < pts.Count; i++)
+        double minX = Math.Min(a.X, b.X) - r, maxX = Math.Max(a.X, b.X) + r;
+        double minY = Math.Min(a.Y, b.Y) - r, maxY = Math.Max(a.Y, b.Y) + r;
+        bool Near(int i)
         {
-            // Segment-segment proximity via endpoint distances plus
-            // the midpoint, so a crossing eraser path still hits.
-            // Squared distances: no sqrt per point (v0.6.7).
             var p = pts[i - 1]; var q = pts[i];
-            if (EraserGeometry.SegSegDistSq(p.X, p.Y, q.X, q.Y,
-                    a.X, a.Y, b.X, b.Y) <= r2)
-                return true;
+            if (Math.Max(p.X, q.X) < minX || Math.Min(p.X, q.X) > maxX ||
+                Math.Max(p.Y, q.Y) < minY || Math.Min(p.Y, q.Y) > maxY)
+                return false;
+            // Squared distances: no sqrt per point (v0.6.7).
+            return EraserGeometry.SegSegDistSq(p.X, p.Y, q.X, q.Y,
+                    a.X, a.Y, b.X, b.Y) <= r2;
         }
+        // Long stroke: only blocks overlapping the capsule bbox
+        // can contain a near segment; skip the rest whole.
+        if (index != null && index.SegmentCount == pts.Count - 1)
+        {
+            for (int blk = 0; blk < index.Blocks.Length; blk++)
+            {
+                var bb = index.Blocks[blk];
+                if (bb.MaxX < minX || bb.MinX > maxX ||
+                    bb.MaxY < minY || bb.MinY > maxY)
+                    continue;
+                int i0 = blk *
+                    EraserGeometry.StrokeSegmentIndex.BlockSegments + 1;
+                int i1 = Math.Min(pts.Count - 1, (blk + 1) *
+                    EraserGeometry.StrokeSegmentIndex.BlockSegments);
+                for (int i = i0; i <= i1; i++)
+                    if (Near(i)) return true;
+            }
+            return false;
+        }
+        for (int i = 1; i < pts.Count; i++)
+            if (Near(i)) return true;
         return false;
     }
 
@@ -6102,7 +6339,8 @@ public sealed partial class PageCanvas : FrameworkElement
                 QueueSupersampleUpgrade(piece);
         _eraseSnapshot = null;
         _eraseAlive.Clear(); _erasePieces.Clear();
-        _eraseBounds.Clear(); _eraseGrid.Clear(); _eraseSeen.Clear();
+        _eraseBounds.Clear(); _eraseGrid.Clear(); _eraseIndexes.Clear();
+        _eraseSeen.Clear();
         _eraseLastScreen = null;
         _eraseLastPage = null;
         if (originals.Count > 0)

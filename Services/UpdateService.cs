@@ -345,14 +345,15 @@ public static class UpdateService
     /// fallback, no API payload). The download URL is the standard
     /// release-asset address; size is unknown (0) and verified by MZ
     /// header + content length at download time instead.</summary>
-    public static UpdateCheckResult ResultFromTag(AppVersion? latest, AppVersion? current)
+    public static UpdateCheckResult ResultFromTag(AppVersion? latest, AppVersion? current, bool? x86 = null)
     {
         if (latest == null || current == null)
             return new(UpdateCheckStatus.Failed, Failure: UpdateFailureKind.BadResponse);
         string page = $"{ReleasesPageUrl}/tag/v{latest}";
         if (latest.IsPrerelease || latest.CompareTo(current) <= 0)
             return new(UpdateCheckStatus.UpToDate, LatestVersion: latest, ReleasePageUrl: page);
-        string url = $"{ReleasesPageUrl}/download/v{latest}/{AssetName}";
+        string asset = AssetNamesFor(x86 ?? IsX86Process)[0];
+        string url = $"{ReleasesPageUrl}/download/v{latest}/{asset}";
         return new(UpdateCheckStatus.UpdateAvailable,
                    new UpdateInfo(latest, url, 0, page), latest, page);
     }

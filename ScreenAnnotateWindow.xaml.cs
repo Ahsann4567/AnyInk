@@ -948,7 +948,9 @@ public partial class ScreenAnnotateWindow : Window
                     PressureSensitive = _tool == OvTool.Pen,
                     Points = new List<InkPoint> { new(pos.X, pos.Y, pressure) },
                 };
-                Ink.InvalidateVisual();
+                // Setting Current paints the first dot at once
+                // (incremental live ink); no whole-overlay
+                // InvalidateVisual per stroke/sample any more.
                 break;
             case OvTool.Eraser:
                 _erasing = true;
@@ -975,7 +977,9 @@ public partial class ScreenAnnotateWindow : Window
                 last, new InkPoint(pos.X, pos.Y, pressure));
             foreach (var pt in InkDynamics.Subdivide(last, filtered, 3.0))
                 Ink.Current.Points.Add(pt);
-            Ink.InvalidateVisual();
+            // Frame-coalesced incremental live ink: prefix chunks
+            // retained, only the bounded tip redraws next frame.
+            Ink.NotifyLiveInkChanged();
         }
         else if (_erasing)
         {

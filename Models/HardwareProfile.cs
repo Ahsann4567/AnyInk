@@ -47,6 +47,11 @@ public sealed record HardwareProfile
     public const int WeakLogicalCoresMax = 2;
 
     public required bool IsWeak { get; init; }
+    /// <summary>Mid profile: 8 GB Tier-2 or any x86 process.
+    /// Not weak (shadows/animation stay), but raster/memory
+    /// budgets are capped so it cannot behave like 16 GB x64.</summary>
+    public bool IsMid { get; init; }
+    public bool IsX86 { get; init; }
     public required int Tier { get; init; }
     public required long RamBytes { get; init; }
     public required int LogicalCores { get; init; }
@@ -88,6 +93,13 @@ public sealed record HardwareProfile
     /// the next page still renders in the background on demand
     /// while the current slide stays up.</summary>
     public required bool PrefetchNeighbors { get; init; }
+    /// <summary>Weak: prefetch only the NEXT page, at preview
+    /// DPI, so a forward flip swaps instantly without two full
+    /// neighbour bitmaps competing with the hand.</summary>
+    public bool PrefetchNextPreviewOnly { get; init; }
+    /// <summary>Byte budget for retained thumbnail bitmaps (LRU
+    /// eviction beyond this; visible/current pinned).</summary>
+    public long ThumbnailByteBudget { get; init; } = 64L * 1024 * 1024;
 
     // ----- Thumbnails -----
     public required double ThumbnailTargetWidthPx { get; init; }
@@ -150,10 +162,18 @@ public sealed record HardwareProfile
             && ramBytes <= WeakRamPartialGpuMaxBytes)
         || (logicalCores > 0 && logicalCores <= WeakLogicalCoresMax);
 
+    public static bool IsMidHardware(int tier, long ramBytes,
+                                     int logicalCores, bool isX86) =>
+        !IsWeakHardware(tier, ramBytes, logicalCores)
+        && (isX86 || (ramBytes > 0 && ramBytes <= 10 * GiB));
+
     public static HardwareProfile For(int tier, long ramBytes,
-                                      int logicalCores)
+                                      int logicalCores,
+                                      bool isX86 = false)
     {
         bool weak = IsWeakHardware(tier, ramBytes, logicalCores);
+        bool mid = IsMidHardware(tier, ramBytes, logicalCores, isX86);
+        if (mid) return Mid(tier, ramBytes, logicalCores, isX86);
         return weak
             ? new HardwareProfile
             {
@@ -171,7 +191,9 @@ public sealed record HardwareProfile
                 PageRenderMaxWidthPx = 4608,
                 PageRenderMaxPixels = 8_000_000,
                 PageRenderMaxDpi = 275,
-                PrefetchNeighbors = false,
+                PrefetchNeighbors = true,
+                PrefetchNextPreviewOnly = true,
+                ThumbnailByteBudget = 32L * 1024 * 1024,
                 ThumbnailTargetWidthPx = 160,
                 ThumbnailMaxPerLoad = 150,
                 ThumbnailBatchYieldEvery = 6,
@@ -229,6 +251,39 @@ public sealed record HardwareProfile
                 GcHeapHardLimitBytes = 0,
             };
     }
+
+    private static HardwareProfile Mid(int tier, long ramBytes,
+                                       int logicalCores, bool isX86) =>
+        new()
+        {
+            IsWeak = false, IsMid = true, IsX86 = isX86,
+            Tier = tier, RamBytes = ramBytes, LogicalCores = logicalCores,
+            InkSupersampleFactorCap = 2.0,
+            InkBitmapBudgetPixels = InkSupersample.MaxCanvasPixels / 2,
+            PageScalingAlwaysLinear = false,
+            ShadowsEnabled = true, AnimationsEnabled = true,
+            ToolbarCacheMaxScale = 1.5,
+            PageRenderOvershoot = 1.08,
+            PageRenderMaxWidthPx = 5600,
+            PageRenderMaxPixels = 12_000_000,
+            PageRenderMaxDpi = 360,
+            PrefetchNeighbors = true,
+            ThumbnailTargetWidthPx = 200,
+            ThumbnailMaxPerLoad = 300,
+            ThumbnailBatchYieldEvery = 12,
+            ThumbnailBatchYieldMs = 25,
+            ThumbnailByteBudget = 48L * 1024 * 1024,
+            SupersampleUpgradeDelayMs = PerfPolicy.SupersampleUpgradeDelayMs,
+            SupersampleUpgradeBatch = 2,
+            SupersampleUpgradeBatchDelayMs = PerfPolicy.SupersampleUpgradeBatchDelayMs,
+            AutosaveDelayMs = 250, AutosaveMaxDelayMs = 1500,
+            RenderDelayMs = 260,
+            GlassSampleThrottleMs = 250, ClockSampleThrottleMs = 200,
+            ShapePreviewImmediate = true, EraseBudgetScale = 0.9,
+            // x86 address space is the scarce resource even on a
+            // big-RAM machine: cap managed heap at ~1 GiB there.
+            GcHeapHardLimitBytes = isX86 ? GiB : 0,
+        };
 
     /// <summary>Effective supersample factor: the tier's factor
     /// capped by this profile (weak Tier 2 = 1, vector-only).</summary>
@@ -294,6 +349,7 @@ public sealed record HardwareProfile
             ? $"{LogicalCores} logical cores"
             : "cores unknown";
         return $"Tier {Tier}, {ram}, {cores} -> " +
-               (IsWeak ? "Weak-PC mode" : "Strong profile");
+               (IsWeak ? "Weak-PC mode" : IsMid ? "Mid profile" : "Strong profile")
+               + (IsX86 ? ", x86" : "");
     }
 }

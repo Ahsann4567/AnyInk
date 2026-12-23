@@ -23,13 +23,15 @@ public static class GraphicsInfo
 
     private static readonly Lazy<HardwareProfile> ProfileLazy = new(() =>
         HardwareProfile.For(Tier, TotalRamBytes(),
-                            Environment.ProcessorCount));
+                            Environment.ProcessorCount,
+                            isX86: !Environment.Is64BitProcess));
 
     /// <summary>Weak/strong profile for this machine (cached).</summary>
     public static HardwareProfile Profile => ProfileLazy.Value;
 
     public static string Label => RenderPolicy.Label(Tier) +
-        (Profile.IsWeak ? " · Weak-PC mode" : "");
+        (Profile.IsWeak ? " · Weak-PC mode"
+                    : Profile.IsMid ? " · Mid profile" : "");
 
     /// <summary>Full diagnostic line for the startup log.</summary>
     public static string Describe() => Profile.Describe();

@@ -13,12 +13,24 @@
   #define SourceExe "..\publish\AnyInk.exe"
 #endif
 #ifndef AppVersion
-  #define AppVersion "1.0.6"
+  #define AppVersion "1.0.7"
 #endif
 ; Arch=x86 builds the 32-bit installer (AnyInk-Setup-x86.exe);
 ; default keeps the existing 64-bit installer exactly as before.
+; Combined=1 builds ONE installer carrying both builds (like
+; Note 3): it detects the PC architecture and installs the
+; matching exe. Requires SourceExeX64 + SourceExeX86 defines.
 #ifndef Arch
   #define Arch "x64"
+#endif
+#ifndef Combined
+  #define Combined 0
+#endif
+#ifndef SourceExeX64
+  #define SourceExeX64 "..\publish\AnyInk.exe"
+#endif
+#ifndef SourceExeX86
+  #define SourceExeX86 "..\publish-x86\AnyInk.exe"
 #endif
 
 #define AppName "AnyInk"
@@ -60,14 +72,15 @@ WizardStyle=modern
 Compression=lzma2/ultra64
 SolidCompression=yes
 OutputDir=Output
-#if Arch == "x86"
-OutputBaseFilename=AnyInk-Setup-x86
-#else
+#if Combined
 OutputBaseFilename=AnyInk-Setup
-#endif
-#if Arch == "x86"
+ArchitecturesAllowed=x86compatible
+ArchitecturesInstallIn64BitMode=x64compatible
+#elif Arch == "x86"
+OutputBaseFilename=AnyInk-Setup-x86
 ArchitecturesAllowed=x86compatible
 #else
+OutputBaseFilename=AnyInk-Setup
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 #endif
@@ -88,7 +101,12 @@ Name: "desktopicon"; Description: "Create a &Desktop shortcut"; GroupDescription
 Name: "pdfopenwith"; Description: "Add AnyInk to the PDF and .ink project ""Open with"" menus (does not change your default PDF app)"; GroupDescription: "Integration:"; Flags: checkedonce
 
 [Files]
+#if Combined
+Source: "{#SourceExeX64}"; DestDir: "{app}"; DestName: "{#AppExeName}"; Flags: ignoreversion; Check: Is64BitInstallMode
+Source: "{#SourceExeX86}"; DestDir: "{app}"; DestName: "{#AppExeName}"; Flags: ignoreversion; Check: not Is64BitInstallMode
+#else
 Source: "{#SourceExe}"; DestDir: "{app}"; DestName: "{#AppExeName}"; Flags: ignoreversion
+#endif
 Source: "..\LICENSE"; DestDir: "{app}"; DestName: "LICENSE.txt"; Flags: ignoreversion
 Source: "..\Assets\pdf-v2.ico"; DestDir: "{app}"; DestName: "pdf-v2.ico"; Flags: ignoreversion
 Source: "..\Assets\project.ico"; DestDir: "{app}"; DestName: "project.ico"; Flags: ignoreversion

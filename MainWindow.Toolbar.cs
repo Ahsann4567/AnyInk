@@ -1,4 +1,5 @@
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
@@ -1617,7 +1618,7 @@ public partial class MainWindow
                 Canvas.ClearSelection();
         }
         SetToolButtonActive(PointerBtn, tool == ToolKind.Pointer);
-        SetToolButtonActive(PenBtn, tool == ToolKind.Pen);
+        SetToolButtonActive(PenBtn, tool is ToolKind.Pen or ToolKind.Stamp);
         SetToolButtonActive(HighlighterBtn, tool is ToolKind.Highlighter or ToolKind.Laser);
         SetToolButtonActive(EraserBtn, tool == ToolKind.Eraser);
         // One Select button for Lasso (priority) + Rectangle.
@@ -1634,6 +1635,11 @@ public partial class MainWindow
                     : "Select: Rectangle box (S) — click again for Lasso / Rectangle options";
         }
         SetToolButtonActive(ShapesBtn, tool == ToolKind.Shapes);
+        foreach (var b in new Button?[] { PointerBtn, PenBtn, HighlighterBtn,
+                     EraserBtn, ShapesBtn, SelectBtn, UndoBtn, RedoBtn,
+                     FullscreenBtn, LockBtn, ScreenToolbarBtn })
+            if (b?.ToolTip is string tip)
+                AutomationProperties.SetName(b, tip);
         if (!keepPopover) ClosePopovers();
         UpdateColorDots();      // selected slot is per tool
         UpdateThicknessButtons(); // circles show the active tool's size
@@ -1823,15 +1829,13 @@ public partial class MainWindow
         // Cancel at either step changes nothing. One undo unit:
         // Undo restores the whole annotation, Redo clears again.
         if (_strokes.Count == 0) return;
-        var first = MessageBox.Show(this,
+        var first = InAppDialog.ShowYesNoCancel(this,
             "You want to erase whole annotation from the document?",
-            "AnyInk", MessageBoxButton.YesNoCancel,
-            MessageBoxImage.Warning);
+            "AnyInk");
         if (first != MessageBoxResult.Yes) return;
-        var second = MessageBox.Show(this,
+        var second = InAppDialog.ShowYesNoCancel(this,
             "Are you Sure???",
-            "AnyInk", MessageBoxButton.YesNoCancel,
-            MessageBoxImage.Warning);
+            "AnyInk");
         if (!Models.PerfPolicy.ClearWholeConfirmed(
                 first == MessageBoxResult.Yes,
                 second == MessageBoxResult.Yes))
@@ -2219,7 +2223,8 @@ public partial class MainWindow
             AboutVersionText.Text = $"Version {UpdateService.CurrentVersion}";
         // Live tier read: verifies the GPU is actually in use.
         if (AboutGraphicsText != null)
-            AboutGraphicsText.Text = Services.GraphicsInfo.Label;
+            AboutGraphicsText.Text = Services.GraphicsInfo.Label +
+                "\n" + _frameTelemetry.Describe();
         if (AboutOverlay != null) AboutOverlay.Visibility = Visibility.Visible;
     }
 

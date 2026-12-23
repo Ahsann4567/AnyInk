@@ -93,10 +93,34 @@ public partial class MainWindow
     private bool _suppressSlider;
     private CancellationTokenSource? _batchCts;
     private DispatcherTimer? _sessionTimer;
+    // True while startup is rebuilding the previous session: journal
+    // writes are suppressed so a crash mid-restore leaves the
+    // original journal intact and recovery is offered again, instead
+    // of a half-restored journal silently dropping the rest.
+    private bool _restoringSession;
+    // True once the update restart has journaled RestoreAfterUpdate:
+    // every later journal write (above all OnClosing's clean-shutdown
+    // write during the update shutdown) must preserve that flag, or
+    // the relaunched app would see a clean close and reopen nothing.
+    // Cleared only when the update restart fails and the app stays.
+    private bool _updateRestoreJournaled;
+
+    internal void ClearUpdateRestoreJournal() =>
+        _updateRestoreJournaled = false;
 
     private LibraryEntry? _contextEntry;
     private MenuItem? _contextCloseItem;
     private int _thumbContextIndex = -1;
+
+    /// <summary>Second-instance file forward (single-instance
+    /// guard): open in this running copy instead of a rival
+    /// process racing autosave/session files.</summary>
+    public async Task OpenExternalFileAsync(string path)
+    {
+        if (File.Exists(path))
+            await AddPathsAsync(new[] { path },
+                                recursiveFolders: false, activate: true);
+    }
 
     private void InitLibrary(string? initialFile)
     {
@@ -243,45 +267,305 @@ public partial class MainWindow
     private async Task StartupCoreAsync(string? initialFile)
     {
         var previous = SessionStore.Load();
-        if (SessionStore.NeedsRecovery(previous))
+        bool restored = false;
+        if (SessionStore.ShouldRestoreAfterUpdate(previous))
         {
-            int count = (previous?.Entries ?? new List<SessionEntry>())
+            // Update restart: reopen the same tabs silently — the
+            // teacher asked for the update, not for a crash prompt.
+            restored = await RestoreSessionAsync(previous!);
+        }
+        else if (SessionStore.NeedsRecovery(previous))
+        {
+            int tabCount = SessionStore.RestorableTabs(previous).Count;
+            int fileCount = (previous?.Entries ?? new List<SessionEntry>())
                 .Count(e => e != null && File.Exists(e.Path));
+            string what = tabCount > 0
+                ? $"Restore the previous session ({tabCount} open tab(s), " +
+                  $"{fileCount} library file(s)) with annotations?"
+                : $"Restore the previous library ({fileCount} file(s)) " +
+                  "with annotations?";
             var answer = MessageBox.Show(this,
-                $"AnyInk did not close properly last time (crash or power cut).\n" +
-                $"Restore the previous library ({count} file(s)) with annotations?\n\n" +
+                "AnyInk did not close properly last time (crash or power cut).\n" +
+                what + "\n\n" +
                 "আগের library annotation-সহ ফিরিয়ে আনবেন?",
                 "Recover session", MessageBoxButton.YesNo, MessageBoxImage.Question);
             if (answer == MessageBoxResult.Yes)
-            {
-                foreach (var e in (previous?.Entries ?? new List<SessionEntry>())
-                             .Where(e => e != null && File.Exists(e.Path)))
-                    _library.Add(new LibraryEntry { Path = e.Path, Page = e.Page, Visited = true, SelectMode = _librarySelectMode });
-                UpdateLibraryTitle();
-                RefreshBadgesAsync();
-                var active = _library.FirstOrDefault(e =>
-                    string.Equals(e.Path, previous?.ActivePath, StringComparison.OrdinalIgnoreCase))
-                    ?? _library.FirstOrDefault();
-                if (active != null) await ActivateEntryAsync(active);
-            }
+                restored = await RestoreSessionAsync(previous!);
+            // No: the journal is replaced below; annotations stay in
+            // their autosaves and return when a file is reopened.
         }
 
         SaveSession(); // running now: CleanShutdown = false until normal close
 
         if (!string.IsNullOrEmpty(initialFile) && File.Exists(initialFile))
-            await AddPathsAsync(new[] { initialFile }, recursiveFolders: false, activate: true);
+        {
+            // Already reopened by the restore (update relaunch arg):
+            // keep the restored active tab instead of switching to
+            // this file or opening a duplicate tab.
+            string initialFull = Path.GetFullPath(initialFile);
+            bool alreadyOpen = restored && _tabs.Any(t =>
+                string.Equals(t.ProjectPath, initialFull,
+                    StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(t.Entry?.Path, initialFull,
+                    StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(t.Doc.SourcePath, initialFull,
+                    StringComparison.OrdinalIgnoreCase));
+            if (!alreadyOpen)
+                await AddPathsAsync(new[] { initialFile },
+                                    recursiveFolders: false, activate: true);
+        }
+    }
+
+    /// <summary>
+    /// Rebuilds the journaled session: library entries first, then
+    /// every open tab in order (library, project, blank), then the
+    /// previously active tab is activated. Tabs are built without
+    /// activating each one — no render/banner/dialog per tab, no
+    /// duplicates (journal is de-duplicated and already-open tabs
+    /// are reused), and one summary dialog covers anything that
+    /// could not be reopened. Journal writes are suppressed until
+    /// the restore finishes (see _restoringSession).
+    /// </summary>
+    private async Task<bool> RestoreSessionAsync(SessionData previous)
+    {
+        _restoringSession = true;
+        SetBusy(true, "Restoring session...");
+        var skipped = new List<string>();
+        var notes = new List<string>();
+        try
+        {
+            // Library first (existing entries win; journal tabs whose
+            // file is missing from Entries still get their entry).
+            foreach (var e in previous.Entries
+                         .Where(e => File.Exists(e.Path)))
+            {
+                if (_library.Any(x => string.Equals(x.Path, e.Path,
+                        StringComparison.OrdinalIgnoreCase))) continue;
+                _library.Add(new LibraryEntry
+                {
+                    Path = e.Path, Page = e.Page, Visited = true,
+                    SelectMode = _librarySelectMode,
+                });
+            }
+
+            var journalTabs = SessionStore.RestorableTabs(previous);
+            // Which restored tab becomes active: the journaled active
+            // tab when it survived, else the tab nearest its place.
+            string? activeKey = previous.ActiveTabIndex >= 0 &&
+                                previous.ActiveTabIndex < previous.Tabs.Count
+                ? SessionStore.TabKey(previous.Tabs[previous.ActiveTabIndex])
+                : null;
+            DocumentTab? activeTab = null;
+            var restoredTabs = new List<DocumentTab>();
+
+            foreach (var journal in journalTabs)
+            {
+                // De-duplication safety net (journal already deduped):
+                // never open the same document twice.
+                if (FindTabFor(journal.Path) is { } already)
+                {
+                    restoredTabs.Add(already);
+                    if (SessionStore.TabKey(journal) == activeKey)
+                        activeTab = already;
+                    continue;
+                }
+                try
+                {
+                    DocumentTab tab = journal.Kind switch
+                    {
+                        SessionTab.KindProject =>
+                            await RestoreProjectTabAsync(journal, notes),
+                        SessionTab.KindBlank =>
+                            await LoadBlankTabAsync(journal),
+                        _ => await LoadLibraryTabAsync(journal),
+                    };
+                    _tabs.Add(tab);
+                    restoredTabs.Add(tab);
+                    if (SessionStore.TabKey(journal) == activeKey)
+                        activeTab = tab;
+                }
+                catch (Exception ex)
+                {
+                    // One bad file must not lose the rest of the
+                    // session; its annotations remain in autosave.
+                    ErrorLog.Append(ex, "RestoreSession:" + journal.Path);
+                    skipped.Add(Path.GetFileName(journal.Path));
+                }
+            }
+
+            UpdateLibraryTitle();
+            RefreshBadgesAsync();
+            RefreshTabBar(revealOpen: true);
+
+            if (restoredTabs.Count > 0)
+            {
+                activeTab ??= restoredTabs[Math.Clamp(
+                    previous.ActiveTabIndex, 0, restoredTabs.Count - 1)];
+                _activeTab = null; // force full activation path
+                await ActivateTabAsync(activeTab);
+            }
+            else if (_library.Count > 0)
+            {
+                // Library restored but no tab was open: show it so
+                // the next file is one click away.
+                ShowStartScreen();
+                LibraryPanel.Visibility = Visibility.Visible;
+            }
+
+            if (skipped.Count > 0 || notes.Count > 0)
+            {
+                string message = "";
+                if (skipped.Count > 0)
+                    message += "These files could not be reopened " +
+                        "(missing or unreadable). Their annotations are " +
+                        "still autosaved and will return if the file is " +
+                        "opened again:\n" + string.Join("\n", skipped);
+                if (notes.Count > 0)
+                    message += (message.Length > 0 ? "\n\n" : "") +
+                        "Project notes:\n" + string.Join("\n", notes);
+                MessageBox.Show(this, message, "Recover session",
+                    MessageBoxButton.OK, MessageBoxImage.Warning);
+            }
+            return true;
+        }
+        catch (Exception ex)
+        {
+            ErrorLog.Append(ex, "RestoreSessionAsync");
+            return _tabs.Count > 0;
+        }
+        finally
+        {
+            _restoringSession = false;
+            SetBusy(false);
+        }
+    }
+
+    private async Task<DocumentTab> RestoreProjectTabAsync(
+        SessionTab journal, List<string> notes)
+    {
+        var (tab, warnings) = await LoadProjectTabAsync(
+            Path.GetFullPath(journal.Path));
+        // Journal page/view are newer than the project manifest.
+        ApplyJournalView(tab, journal);
+        foreach (string warning in warnings)
+            notes.Add(Path.GetFileName(journal.Path) + ": " + warning);
+        return tab;
+    }
+
+    /// <summary>Rebuilds a library tab from its journal entry,
+    /// reusing/creating its library entry. When the tab was saved
+    /// as a project, the project-keyed autosave (where live edits
+    /// went) wins over the source-keyed one.</summary>
+    private async Task<DocumentTab> LoadLibraryTabAsync(SessionTab journal)
+    {
+        var entry = _library.FirstOrDefault(x => string.Equals(
+            x.Path, journal.Path, StringComparison.OrdinalIgnoreCase));
+        if (entry == null)
+        {
+            entry = new LibraryEntry
+            {
+                Path = journal.Path, Page = journal.Page, Visited = true,
+                SelectMode = _librarySelectMode,
+            };
+            _library.Add(entry);
+        }
+        entry.Visited = true;
+        var (doc, loaded) = await LoadLibraryDocumentAsync(
+            entry, journal.ProjectPath);
+        var tab = new DocumentTab
+        {
+            Doc = doc,
+            Pages = loaded.Pages,
+            Strokes = loaded.Strokes,
+            Page = Math.Clamp(journal.Page, 0,
+                              Math.Max(0, loaded.Pages.Count - 1)),
+            Entry = entry,
+            ProjectPath = journal.ProjectPath,
+            SourceName = string.IsNullOrWhiteSpace(journal.SourceName)
+                ? entry.Name : journal.SourceName,
+        };
+        ApplyJournalView(tab, journal);
+        entry.Page = tab.Page;
+        entry.HasAnnotations = tab.Strokes.Count > 0 ||
+            Models.PageSequence.IsModified(tab.Pages, doc.PageCount);
+        return tab;
+    }
+
+    /// <summary>Opens a library document + its autosave off the UI
+    /// thread. With a project path, an existing project-keyed
+    /// autosave wins (live edits autosave there after Save Project);
+    /// otherwise the source-keyed autosave loads, as always.</summary>
+    private static async Task<(OpenDocument Doc, LoadedAnnotations Loaded)>
+        LoadLibraryDocumentAsync(LibraryEntry entry, string? projectPath)
+    {
+        return await Task.Run(() =>
+        {
+            string ext = Path.GetExtension(entry.Path).ToLowerInvariant();
+            var opened = ext == ".pdf"
+                ? DocumentService.OpenPdf(entry.Path,
+                      File.ReadAllBytes(entry.Path), entry.Name)
+                : ext == ".pptx"
+                    ? DocumentService.OpenPptx(entry.Path, entry.Name)
+                    : DocumentService.OpenImage(entry.Path);
+            if (!string.IsNullOrWhiteSpace(projectPath) &&
+                AnnotationStore.TryLoadDocument(
+                    projectPath, opened.OriginalSizes, out var projectInk))
+                return (opened, projectInk);
+            return (opened, AnnotationStore.LoadDocument(
+                entry.Path, opened.OriginalSizes));
+        });
     }
 
     // ----- Session journal -----
 
-    private void SaveSession(bool cleanShutdown = false)
+    /// <summary>
+    /// Journals the whole session: library, every open tab in order
+    /// (library/project/blank), and which tab is active. Called on
+    /// tab open/close/switch, page change (debounced), project save,
+    /// library change, normal close (cleanShutdown), emergency close
+    /// and update restart (restoreAfterUpdate) — so a crash, power
+    /// cut or update at any point reopens exactly these tabs.
+    /// Suppressed while a restore is rebuilding the session.
+    /// </summary>
+    private void SaveSession(bool cleanShutdown = false,
+                             bool restoreAfterUpdate = false)
     {
+        if (_restoringSession) return;
+        if (restoreAfterUpdate) _updateRestoreJournaled = true;
+        else if (_updateRestoreJournaled)
+        {
+            // Shutdown writes after the update journal (OnClosing
+            // clean-shutdown, emergency save, session timer) keep
+            // the restore flag and stay unclean.
+            restoreAfterUpdate = true;
+            cleanShutdown = false;
+        }
+        if (_activeTab != null && _doc != null)
+        {
+            if (_tabActivationInProgress)
+            {
+                // Canvas still shows the outgoing tab: journal the
+                // incoming tab's stored view, only page/mode are live.
+                _activeTab.Page = _page;
+                _activeTab.Mode = _mode;
+                _activeTab.Entry = _activeEntry;
+            }
+            else CaptureActiveTab();
+        }
         if (_activeEntry != null) _activeEntry.Page = _page;
+        // Background tabs: their library entry page follows the tab.
+        foreach (var tab in _tabs)
+            if (tab.Entry != null) tab.Entry.Page = tab.Page;
         SessionStore.Save(new SessionData
         {
             CleanShutdown = cleanShutdown,
+            RestoreAfterUpdate = restoreAfterUpdate,
             ActivePath = _activeEntry?.Path,
-            Entries = _library.Select(e => new SessionEntry { Path = e.Path, Page = e.Page }).ToList()
+            Entries = _library.Select(e => new SessionEntry
+                { Path = e.Path, Page = e.Page }).ToList(),
+            Tabs = _tabs.Select(SessionTabFor).ToList(),
+            ActiveTabIndex = _activeTab == null
+                ? -1 : _tabs.IndexOf(_activeTab),
         });
     }
 
@@ -325,6 +609,115 @@ public partial class MainWindow
     private Task? _autosaveTask;
     private long _autosaveSeq;
     private long _autosaveWrittenSeq;
+    // Data-safety honesty: true when the last autosave attempt
+    // (after retries) failed. Close prompts must not claim ink is
+    // autosaved while this is set.
+    private volatile bool _autosaveFailed;
+    private bool _autosaveFailureNotified;
+
+    private System.Windows.Threading.DispatcherTimer?
+        _autosaveWarnTimer;
+
+    private void NoteAutosaveResult(bool ok, string context)
+    {
+        if (ok)
+        {
+            _autosaveFailed = false;
+            _autosaveFailureNotified = false;
+            try
+            {
+                if (Dispatcher.CheckAccess()) _autosaveWarnTimer?.Stop();
+                else Dispatcher.BeginInvoke(() =>
+                    _autosaveWarnTimer?.Stop());
+            }
+            catch { }
+            return;
+        }
+        _autosaveFailed = true;
+        ErrorLog.AppendInfo("Autosave failed: " + context, "Autosave");
+        // Never interrupt annotation with a warning: resilient
+        // retries/fallbacks keep running in the background, and
+        // only if saving is STILL failing after a grace period —
+        // and the hand is not writing — is the teacher told, once.
+        // Close-time honesty (AutosaveAssurance) is unaffected.
+        if (_autosaveFailureNotified) return;
+        // NoteAutosaveResult runs on the drain thread too:
+        // DispatcherTimer belongs to the UI thread.
+        if (!Dispatcher.CheckAccess())
+        {
+            Dispatcher.BeginInvoke(() =>
+                NoteAutosaveResult(false, context));
+            return;
+        }
+        _autosaveWarnTimer ??= new System.Windows.Threading.DispatcherTimer();
+        _autosaveWarnTimer.Stop();
+        _autosaveWarnTimer.Interval = TimeSpan.FromSeconds(45);
+        _autosaveWarnTimer.Tick -= AutosaveWarnTick;
+        _autosaveWarnTimer.Tick += AutosaveWarnTick;
+        _autosaveWarnTimer.Start();
+    }
+
+    private void AutosaveWarnTick(object? sender, EventArgs e)
+    {
+        if (!_autosaveFailed || _autosaveFailureNotified)
+        {
+            _autosaveWarnTimer?.Stop();
+            return;
+        }
+        if (Canvas?.IsInkActive == true)
+        {
+            // Hand is writing: defer, do not pop up mid-stroke.
+            if (_autosaveWarnTimer != null)
+                _autosaveWarnTimer.Interval = TimeSpan.FromSeconds(15);
+            return;
+        }
+        _autosaveWarnTimer?.Stop();
+        _autosaveFailureNotified = true;
+        try
+        {
+            MessageBox.Show(this,
+                "AnyInk could not autosave your annotations " +
+                "(disk full or file locked?). Your ink is still " +
+                "on screen — please save an .ink file or export " +
+                "the annotated PDF before closing.\n\n" +
+                "Autosave হয়নি। বন্ধ করার আগে .ink save বা PDF export করুন।",
+                "AnyInk — autosave failed",
+                MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+        catch { /* notification must never break saving */ }
+    }
+
+    private string AutosaveAssurance() => _autosaveFailed
+        ? "WARNING: autosave FAILED — closing may lose these " +
+          "annotations. Choose Yes to save an .ink file."
+        : "Your annotations stay autosaved and will be " +
+          "restored when you reopen this file.";
+
+    private bool SaveTabAutosave(DocumentTab tab)
+    {
+        // A tab saved as a project has two autosave identities: live
+        // edits autosave under the project path, reopening the source
+        // file reads the source path. Write both on close paths so
+        // neither reopen route can resurrect stale ink.
+        bool ok = true;
+        var paths = new List<string> { tab.Doc.SourcePath };
+        if (!string.IsNullOrWhiteSpace(tab.ProjectPath) &&
+            !string.Equals(tab.ProjectPath, tab.Doc.SourcePath,
+                StringComparison.OrdinalIgnoreCase))
+            paths.Add(tab.ProjectPath);
+        foreach (string path in paths)
+        {
+            try
+            {
+                ok = AnnotationStore.Save(path, tab.Strokes,
+                                          tab.Pages, tab.Doc.PageCount) && ok;
+            }
+            catch (Exception ex)
+            { ErrorLog.Append(ex, "SaveTabAutosave"); ok = false; }
+        }
+        NoteAutosaveResult(ok, tab.Doc.DisplayName);
+        return ok;
+    }
     // Pending job holds REFERENCES only (phase 3): the heavy deep
     // clone of every stroke point used to run on the UI thread in
     // SaveCurrentBackground, felt as a click/tool hitch on dense
@@ -378,21 +771,49 @@ public partial class MainWindow
                 // close-save remains exact.
                 var strokes = job.Strokes.Select(s => s.Clone()).ToList();
                 var pages = job.Pages.Select(p => p.Clone()).ToList();
-                lock (_autosaveWriteGate)
                 {
-                    // A sync save (or a newer job) may have written while
-                    // this worker waited for the gate: never let an older
-                    // snapshot land after a newer one.
                     lock (_autosaveLock)
                         if (job.Seq <= _autosaveWrittenSeq) continue;
                     // Phase-1 split: background autosave runs in
                     // the worker process; any worker problem falls
                     // back to the exact in-process save below.
-                    if (!Services.BackendWorker.TryAutosave(
-                            job.Path, strokes, pages, job.Count))
-                        AnnotationStore.Save(job.Path, strokes, pages, job.Count);
-                    lock (_autosaveLock)
-                        if (job.Seq > _autosaveWrittenSeq) _autosaveWrittenSeq = job.Seq;
+                    // Practically-never-fail: keep retrying with
+                    // backoff (AnnotationStore itself retries +
+                    // falls back to other locations) until this
+                    // snapshot lands or a newer save supersedes it.
+                    // Sleep happens OUTSIDE the write gate so a
+                    // sync close-save is never blocked behind it.
+                    bool ok = false;
+                    for (int attempt = 0; !ok; attempt++)
+                    {
+                        if (attempt > 0)
+                        {
+                            NoteAutosaveResult(false, job.Path);
+                            Thread.Sleep(Math.Min(30000,
+                                2000 * (1 << Math.Min(4, attempt - 1))));
+                            lock (_autosaveLock)
+                            {
+                                if (job.Seq <= _autosaveWrittenSeq ||
+                                    _autosavePending != null)
+                                    break; // superseded by newer ink
+                            }
+                        }
+                        lock (_autosaveWriteGate)
+                        {
+                            lock (_autosaveLock)
+                                if (job.Seq <= _autosaveWrittenSeq)
+                                    break;
+                            ok = Services.BackendWorker.TryAutosave(
+                                     job.Path, strokes, pages, job.Count)
+                                 || AnnotationStore.Save(
+                                     job.Path, strokes, pages, job.Count);
+                            if (ok)
+                                lock (_autosaveLock)
+                                    if (job.Seq > _autosaveWrittenSeq)
+                                        _autosaveWrittenSeq = job.Seq;
+                        }
+                    }
+                    if (ok) NoteAutosaveResult(true, job.Path);
                 }
             }
             catch (Exception ex)
@@ -400,13 +821,12 @@ public partial class MainWindow
                 // Never let one failed write kill the drain loop (a dead
                 // task used to stop autosave for the rest of the session).
                 ErrorLog.Append(ex, "DrainAutosave");
-                lock (_autosaveLock)
-                    if (job.Seq > _autosaveWrittenSeq) _autosaveWrittenSeq = job.Seq;
+                NoteAutosaveResult(false, job.Path);
             }
         }
     }
 
-    private void SaveCurrentSync()
+    private bool SaveCurrentSync()
     {
         Canvas?.FlushEraseAndFinalize();
         // Flush: snapshot the current state, then write it under the
@@ -414,7 +834,7 @@ public partial class MainWindow
         // cleared and the sequence advanced first, so an unstarted
         // background job is skipped instead of racing (and an in-flight
         // one finishes before this newer write begins, never after).
-        if (_doc == null || string.IsNullOrEmpty(_doc.SourcePath)) return;
+        if (_doc == null || string.IsNullOrEmpty(_doc.SourcePath)) return true;
         // Untouched document (no ink, unmodified sequence, no
         // pending background job): nothing to write. The clone +
         // fsync on every file switch was pure open delay.
@@ -422,7 +842,7 @@ public partial class MainWindow
             !Models.PageSequence.IsModified(_pages, _doc.PageCount))
         {
             lock (_autosaveLock)
-                if (_autosavePending == null) return;
+                if (_autosavePending == null && !_autosaveFailed) return true;
         }
         var strokes = (_strokes ?? new List<Models.Stroke>()).Select(s => s.Clone()).ToList();
         var pages = _pages.Select(p => p.Clone()).ToList();
@@ -434,18 +854,23 @@ public partial class MainWindow
             _autosavePending = null;
             seq = ++_autosaveSeq;
         }
+        bool ok;
         lock (_autosaveWriteGate)
         {
-            AnnotationStore.Save(path, strokes, pages, count);
+            try { ok = AnnotationStore.Save(path, strokes, pages, count); }
+            catch (Exception ex)
+            { ErrorLog.Append(ex, "SaveCurrentSync"); ok = false; }
             lock (_autosaveLock)
-                if (seq > _autosaveWrittenSeq) _autosaveWrittenSeq = seq;
+                if (ok && seq > _autosaveWrittenSeq) _autosaveWrittenSeq = seq;
         }
+        NoteAutosaveResult(ok, path);
         if (_activeEntry != null)
         {
             _activeEntry.Page = _page;
             _activeEntry.HasAnnotations = strokes.Count > 0 ||
                 Models.PageSequence.IsModified(pages, count);
         }
+        return ok;
     }
 
     // ----- Import -----
@@ -583,17 +1008,7 @@ public partial class MainWindow
         SetBusy(true, "Opening " + entry.Name + "...");
         try
         {
-            var (doc, loaded) = await Task.Run(() =>
-            {
-                string ext = Path.GetExtension(entry.Path).ToLowerInvariant();
-                var opened = ext == ".pdf"
-                    ? DocumentService.OpenPdf(entry.Path, File.ReadAllBytes(entry.Path), entry.Name)
-                    : ext == ".pptx"
-                        ? DocumentService.OpenPptx(entry.Path, entry.Name)
-                        : DocumentService.OpenImage(entry.Path);
-                // Autosave parse also off the UI thread.
-                return (opened, AnnotationStore.LoadDocument(entry.Path, opened.OriginalSizes));
-            });
+            var (doc, loaded) = await LoadLibraryDocumentAsync(entry, null);
 
             bool firstVisit = !entry.Visited;
             entry.Visited = true;
@@ -643,7 +1058,13 @@ public partial class MainWindow
             // switches keep zoom/position exactly (no refit).
             _fitWidthOnNextSwap = firstVisit;
             Canvas.PageSwapPending = true;
-            await RenderCurrentPageAsync();
+            // Journal the new tab before its first render, like
+            // ActivateTabAsync: a crash while it opens still
+            // recovers it. Flag: canvas view is not this tab's yet.
+            _tabActivationInProgress = true;
+            SaveSession();
+            try { await RenderCurrentPageAsync(); }
+            finally { _tabActivationInProgress = false; }
             _ = Dispatcher.BeginInvoke(
                 System.Windows.Threading.DispatcherPriority.Background,
                 () => { if (ReferenceEquals(doc, _doc)) BuildThumbnails(); });
@@ -798,8 +1219,7 @@ public partial class MainWindow
                                  !ReferenceEquals(t, _activeTab))
                      .ToList())
         {
-            AnnotationStore.Save(tab.Doc.SourcePath, tab.Strokes,
-                                 tab.Pages, tab.Doc.PageCount);
+            SaveTabAutosave(tab);
             _tabs.Remove(tab);
         }
         if (activeRemoved && _activeTab != null &&
@@ -815,10 +1235,10 @@ public partial class MainWindow
         }
         UpdateLibraryTitle();
         UpdateLibraryHeader();
+        if (activeRemoved) _activeEntry = null; // journal: no active file
         SaveSession();
 
         if (!activeRemoved) { RefreshTabBar(); return; }
-        _activeEntry = null;
         _page = 0;
         _doc = null;
         _pages = new List<Models.PageEntry>();

@@ -275,4 +275,10 @@ public sealed class AnnotationDocument
     public List<PageEntry>? Pages { get; set; }
 
     public List<Stroke> Strokes { get; set; } = new();
+
+    /// <summary>UTC ticks when this autosave snapshot was written.
+    /// Lets load pick the newest copy across primary/fallback/journal
+    /// locations (an empty newest save must beat older ink, so deleted
+    /// strokes never resurrect). Zero in pre-resilience files.</summary>
+    public long SavedUtcTicks { get; set; }
 }

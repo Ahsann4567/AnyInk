@@ -18,9 +18,508 @@ public sealed class PptxConversion
     public required byte[] PdfBytes { get; init; }
     public required int SlideCount { get; init; }
     /// <summary>Preset animation effects found across all slides
-    /// (p:cTn nodes carrying @presetClass). See PptxService remarks:
-    /// they are counted, not played.</summary>
+    /// (outermost p:cTn nodes carrying @presetClass; a paragraph
+    /// build counts once, like PowerPoint's animation pane, and
+    /// trigger-sequence effects are included). They are not played
+    /// stepwise — see PptxService remarks for the final state that
+    /// is drawn instead.</summary>
     public required int AnimationCount { get; init; }
+}
+
+/// <summary>
+/// PPTX animation final-state resolution (pure XML in, state out —
+/// unit-testable headlessly via LogicTests, which compiles this file).
+///
+/// Semantics, deliberately a safe subset of PowerPoint playback:
+///  • Only the main sequence (p:seq whose cTn @nodeType="mainSeq")
+///    is applied, in document order — that is the state after the
+///    presenter has clicked through the slide. Interactive/trigger
+///    sequences are counted but never applied.
+///  • presetClass entr → visible at end, exit → hidden at end,
+///    emph/path/verb/mediaplay → visibility unchanged. A held
+///    p:set of style.visibility inside an entr/exit effect is more
+///    authoritative than the class and wins; sets inside emph/path
+///    effects (flash/blink style) are ignored so they cannot hide a
+///    shape PowerPoint leaves on screen.
+///  • Authored-hidden shapes (cNvPr @hidden) start hidden — whole
+///    shape and every paragraph — until an entrance shows them.
+///  • Paragraph targets (spTgt/txEl/pRg) show/hide only those
+///    paragraphs; the shape frame/fill is untouched, matching a
+///    text build. A shape-level entrance clears paragraph hiding.
+///  • Motion paths (p:animMotion) accumulate their end displacement
+///    (path end − path start, fractions of the slide size, @rAng
+///    applied). Sequential paths therefore add up.
+///  • Standalone held visibility sets / motion nodes in the main
+///    sequence (custom effects with no preset wrapper) also apply.
+///  • Count: outermost preset nodes only (a preset nested inside
+///    another preset is part of that effect), with a consecutive
+///    run of paragraph-build nodes for the same shape/preset
+///    counted once, like the animation pane.
+/// Not resolved: emphasis scale/rotation/colour end states, generic
+/// ppt_x/ppt_y anim position, character-range (charRg) targets
+/// (treated as paragraph-less, so they never hide a whole shape).
+/// </summary>
+internal static class PptxAnimationLogic
+{
+    private static readonly XNamespace P =
+        "http://schemas.openxmlformats.org/presentationml/2006/main";
+    private static readonly XNamespace A =
+        "http://schemas.openxmlformats.org/drawingml/2006/main";
+
+    internal sealed class ShapeFinalState
+    {
+        public bool Visible = true;
+        public double OffsetXPt;
+        public double OffsetYPt;
+        public HashSet<int> HiddenParagraphs = new();
+        public int ParagraphCount;
+    }
+
+    internal sealed record PresetEffectInfo(
+        int? PresetId, string PresetClass, int? PresetSubtype,
+        string? NodeType, int? Spid, (int Start, int End)? Paragraphs,
+        bool InMainSequence);
+
+    internal sealed class SlideAnimationResult
+    {
+        public int EffectCount;
+        public Dictionary<int, ShapeFinalState> Shapes = new();
+        public List<PresetEffectInfo> Effects = new();
+    }
+
+    private static bool Flag(XAttribute? attr) =>
+        attr != null && (attr.Value == "1" ||
+            string.Equals(attr.Value, "true",
+                          StringComparison.OrdinalIgnoreCase));
+
+    private static int? IntAttr(XElement? el, string name) =>
+        el != null && int.TryParse(el.Attribute(name)?.Value,
+            NumberStyles.Integer, CultureInfo.InvariantCulture,
+            out int v) ? v : null;
+
+    /// <summary>cNvPr of a shape element (nvSpPr/nvPicPr/nvGrpSpPr/
+    /// nvCxnSpPr/nvGraphicFramePr), or null for non-shapes such as
+    /// mc:AlternateContent.</summary>
+    internal static XElement? CNvPr(XElement shape) =>
+        shape.Elements()
+            .FirstOrDefault(e => e.Name.LocalName.StartsWith(
+                "nv", StringComparison.Ordinal))
+            ?.Element(P + "cNvPr");
+
+    internal static int? ShapeId(XElement shape) =>
+        IntAttr(CNvPr(shape), "id");
+
+    internal static bool AuthoredHidden(XElement shape) =>
+        Flag(CNvPr(shape)?.Attribute("hidden"));
+
+    public static SlideAnimationResult Resolve(
+        XElement? slideRoot, double slideWidthPt, double slideHeightPt)
+    {
+        var result = new SlideAnimationResult();
+        if (slideRoot == null) return result;
+        var states = result.Shapes;
+
+        // Seed every slide shape (group children included) with its
+        // authored visibility, so untouched hidden shapes stay hidden.
+        var spTree = slideRoot.Element(P + "cSld")?.Element(P + "spTree");
+        if (spTree != null)
+            foreach (var shape in spTree.Descendants().Where(e =>
+                         e.Name.LocalName is "sp" or "pic" or "grpSp"
+                             or "cxnSp" or "graphicFrame"))
+            {
+                if (ShapeId(shape) is not int id || states.ContainsKey(id))
+                    continue;
+                int paras = shape.Element(P + "txBody")
+                                ?.Elements(A + "p").Count() ?? 0;
+                bool hidden = AuthoredHidden(shape);
+                states[id] = new ShapeFinalState
+                {
+                    Visible = !hidden,
+                    ParagraphCount = paras,
+                    HiddenParagraphs = hidden
+                        ? new HashSet<int>(Enumerable.Range(0, paras))
+                        : new HashSet<int>()
+                };
+            }
+
+        var timing = slideRoot.Element(P + "timing");
+        if (timing == null) return result;
+
+        XElement? mainSeq = timing.Descendants(P + "seq")
+            .FirstOrDefault(seq =>
+                seq.Element(P + "cTn")?.Attribute("nodeType")?.Value
+                    == "mainSeq"
+                || seq.Attribute("nodeType")?.Value == "mainSeq");
+        bool InMain(XElement node) =>
+            mainSeq != null && node.Ancestors().Contains(mainSeq);
+        bool InPreset(XElement node) => node.Ancestors().Any(a =>
+            a.Name == P + "cTn" && a.Attribute("presetClass") != null);
+
+        var presets = timing.Descendants(P + "cTn")
+            .Where(c => c.Attribute("presetClass") != null && !InPreset(c))
+            .ToList();
+
+        // Count + describe every outermost preset effect, wherever it
+        // lives (main or trigger sequence); collapse a consecutive
+        // paragraph-build run into the one pane item it represents.
+        (int? Spid, int? Id, string Class, int? Grp)? prevBuild = null;
+        foreach (var ctn in presets)
+        {
+            var info = Describe(ctn, InMain(ctn));
+            result.Effects.Add(info);
+            bool isBuild = info.Paragraphs != null;
+            var key = (info.Spid, info.PresetId, info.PresetClass,
+                       IntAttr(ctn, "grpId"));
+            if (!(isBuild && prevBuild == key)) result.EffectCount++;
+            prevBuild = isBuild ? key : null;
+        }
+
+        ShapeFinalState StateFor(int spid)
+        {
+            if (!states.TryGetValue(spid, out var st))
+                states[spid] = st = new ShapeFinalState();
+            return st;
+        }
+
+        void ApplyVisibility(int spid, (int Start, int End)? paras,
+                             bool visible)
+        {
+            var st = StateFor(spid);
+            if (paras is { } range)
+            {
+                int start = Math.Max(0, range.Start);
+                int end = range.End;
+                if (st.ParagraphCount > 0)
+                    end = Math.Min(end, st.ParagraphCount - 1);
+                end = Math.Min(end, start + 999); // corrupt-range guard
+                if (visible)
+                {
+                    st.Visible = true;
+                    for (int i = start; i <= end; i++)
+                        st.HiddenParagraphs.Remove(i);
+                }
+                else
+                {
+                    // Frame/fill stays; only the paragraphs go.
+                    for (int i = start; i <= end; i++)
+                        st.HiddenParagraphs.Add(i);
+                }
+            }
+            else if (visible)
+            {
+                st.Visible = true;
+                st.HiddenParagraphs.Clear();
+            }
+            else st.Visible = false;
+        }
+
+        void ApplyMotion(int spid, XElement animMotion)
+        {
+            if (MotionOffsetPt(animMotion, slideWidthPt, slideHeightPt)
+                    is not { } off) return;
+            var st = StateFor(spid);
+            st.OffsetXPt += off.X;
+            st.OffsetYPt += off.Y;
+        }
+
+        // One document-order pass over the main sequence so preset
+        // effects and standalone set/motion nodes interleave exactly
+        // as authored.
+        foreach (var node in timing.Descendants())
+        {
+            if (!InMain(node)) continue;
+            if (node.Name == P + "cTn"
+                && node.Attribute("presetClass") != null
+                && !InPreset(node))
+            {
+                var info = Describe(node, inMain: true);
+                if (info.Spid is not int spid) continue;
+                bool? endVisible = null;
+                if (info.PresetClass is "entr" or "exit")
+                {
+                    // Last held visibility set for this target wins
+                    // over the class (Appear/Disappear carry one).
+                    // An unheld set reverts at effect end, so it
+                    // must not override the class.
+                    foreach (var set in node.Descendants(P + "set"))
+                        if (VisibilitySet(set) is { Held: true } vs
+                            && vs.Spid == spid)
+                            endVisible = vs.Visible;
+                    endVisible ??= info.PresetClass == "entr";
+                }
+                if (endVisible is bool vis)
+                    ApplyVisibility(spid, info.Paragraphs, vis);
+                foreach (var motion in node.Descendants(P + "animMotion"))
+                    if (TargetOf(motion).Spid == spid
+                        && MotionPersists(motion, node,
+                                          info.PresetClass == "path"))
+                        ApplyMotion(spid, motion);
+            }
+            else if (node.Name == P + "set" && !InPreset(node))
+            {
+                // Custom held set with no preset wrapper. Unheld sets
+                // revert when the effect ends, so they change nothing
+                // in the final state.
+                if (VisibilitySet(node) is { Held: true } vs)
+                    ApplyVisibility(vs.Spid, vs.Paragraphs, vs.Visible);
+            }
+            else if (node.Name == P + "animMotion" && !InPreset(node))
+            {
+                if (TargetOf(node).Spid is int spid
+                    && MotionPersists(node, null, isPathPreset: false))
+                    ApplyMotion(spid, node);
+            }
+        }
+        return result;
+    }
+
+    private static PresetEffectInfo Describe(XElement ctn, bool inMain)
+    {
+        var (spid, paras) = TargetOf(ctn);
+        return new PresetEffectInfo(
+            IntAttr(ctn, "presetID"),
+            ctn.Attribute("presetClass")?.Value ?? "",
+            IntAttr(ctn, "presetSubtype"),
+            ctn.Attribute("nodeType")?.Value,
+            spid, paras, inMain);
+    }
+
+    /// <summary>First spTgt target under a timing node: shape id and
+    /// paragraph range (null range = whole shape; charRg counts as
+    /// whole-shape here but callers only hide on entr/exit class, and
+    /// a char-range exit hiding the shape would be wrong, so charRg
+    /// is reported as an empty range that hides no paragraph and
+    /// leaves the frame — see the range handling in Resolve).</summary>
+    private static (int? Spid, (int Start, int End)? Paragraphs)
+        TargetOf(XElement node)
+    {
+        var spTgt = node.Descendants(P + "spTgt").FirstOrDefault();
+        if (spTgt == null) return (null, null);
+        int? spid = IntAttr(spTgt, "spid");
+        var txEl = spTgt.Element(P + "txEl");
+        var pRg = txEl?.Element(P + "pRg");
+        if (pRg != null)
+            return (spid, (IntAttr(pRg, "st") ?? 0,
+                           IntAttr(pRg, "end") ?? int.MaxValue));
+        if (txEl?.Element(P + "charRg") != null)
+            return (spid, (-1, -1)); // hides/shows no paragraph
+        return (spid, null);
+    }
+
+    /// <summary>A p:set of style.visibility, or null when the set
+    /// animates something else. Held = its cTn fill="hold".</summary>
+    private static (int Spid, (int Start, int End)? Paragraphs,
+                    bool Visible, bool Held)? VisibilitySet(XElement set)
+    {
+        var cBhvr = set.Element(P + "cBhvr");
+        bool isVisibility = cBhvr?.Element(P + "attrNameLst")
+            ?.Elements(P + "attrName")
+            .Any(a => a.Value.Trim() == "style.visibility") == true;
+        if (!isVisibility) return null;
+        string? val = set.Element(P + "to")?.Element(P + "strVal")
+            ?.Attribute("val")?.Value;
+        if (val is not ("visible" or "hidden")) return null;
+        var (spid, paras) = TargetOf(set);
+        if (spid is not int id) return null;
+        bool held = cBhvr?.Element(P + "cTn")?.Attribute("fill")?.Value
+                    == "hold";
+        return (id, paras, val == "visible", held);
+    }
+
+    /// <summary>Whether a motion node's displacement survives into
+    /// the final state: a motion-path preset ends displaced unless
+    /// explicitly fill="remove"; motion buried in another preset (or
+    /// standalone) only persists when held.</summary>
+    private static bool MotionPersists(
+        XElement animMotion, XElement? presetCtn, bool isPathPreset)
+    {
+        string? motionFill = animMotion.Element(P + "cBhvr")
+            ?.Element(P + "cTn")?.Attribute("fill")?.Value;
+        string? presetFill = presetCtn?.Attribute("fill")?.Value;
+        if (motionFill == "remove" || presetFill == "remove")
+            return false;
+        return isPathPreset || motionFill == "hold"
+               || presetFill == "hold";
+    }
+
+    /// <summary>End displacement of a p:animMotion in points, or
+    /// null when it carries no usable path/from-to/by.</summary>
+    internal static (double X, double Y)? MotionOffsetPt(
+        XElement animMotion, double slideWidthPt, double slideHeightPt)
+    {
+        double dxFrac, dyFrac;
+        string? path = animMotion.Attribute("path")?.Value;
+        if (!string.IsNullOrWhiteSpace(path)
+            && TryMotionPathOffset(path, out dxFrac, out dyFrac))
+        {
+            // path parsed below
+        }
+        else
+        {
+            (double X, double Y)? Pt(string name)
+            {
+                var el = animMotion.Element(P + name);
+                if (el == null) return null;
+                double x = ParseNum(el.Attribute("x")?.Value) ?? 0;
+                double y = ParseNum(el.Attribute("y")?.Value) ?? 0;
+                // TLPoint values are slide fractions in some writers
+                // and 100000ths in others; magnitude tells them apart.
+                if (Math.Abs(x) > 2 || Math.Abs(y) > 2)
+                { x /= 100000.0; y /= 100000.0; }
+                return (x, y);
+            }
+            if (Pt("by") is { } by) { dxFrac = by.X; dyFrac = by.Y; }
+            else if (Pt("to") is { } to)
+            {
+                var from = Pt("from") ?? (0, 0);
+                dxFrac = to.X - from.X; dyFrac = to.Y - from.Y;
+            }
+            else return null;
+        }
+        if (!double.IsFinite(dxFrac) || !double.IsFinite(dyFrac))
+            return null;
+        double dx = Math.Clamp(dxFrac, -3, 3) * slideWidthPt;
+        double dy = Math.Clamp(dyFrac, -3, 3) * slideHeightPt;
+        double rAng = (ParseNum(animMotion.Attribute("rAng")?.Value)
+                       ?? 0) / 60000.0; // 60000ths of a degree
+        if (Math.Abs(rAng % 360) > 0.001)
+        {
+            double rad = rAng * Math.PI / 180.0;
+            double cos = Math.Cos(rad), sin = Math.Sin(rad);
+            // Screen coordinates (y down): positive angle is clockwise.
+            (dx, dy) = (dx * cos - dy * sin, dx * sin + dy * cos);
+        }
+        return (dx, dy);
+    }
+
+    private static double? ParseNum(string? s) =>
+        s != null && double.TryParse(s, NumberStyles.Float,
+            CultureInfo.InvariantCulture, out double v) ? v : null;
+
+    /// <summary>
+    /// Displacement of a DrawingML motion path ("M 0 0 L 0.25 0.1 E",
+    /// curves "C …", relative lowercase forms, H/V, arcs) as slide
+    /// fractions: final point − first move point. Only the end point
+    /// matters for the final state, so curve control points are
+    /// consumed but not evaluated.
+    /// </summary>
+    internal static bool TryMotionPathOffset(
+        string path, out double dxFrac, out double dyFrac)
+    {
+        dxFrac = dyFrac = 0;
+        var tokens = new List<object>(); // char command or double
+        int i = 0;
+        while (i < path.Length)
+        {
+            char c = path[i];
+            if (char.IsWhiteSpace(c) || c == ',') { i++; continue; }
+            if (char.IsLetter(c)) { tokens.Add(c); i++; continue; }
+            int start = i;
+            if (c is '+' or '-') i++;
+            bool dot = false, digit = false;
+            while (i < path.Length)
+            {
+                char d = path[i];
+                if (char.IsDigit(d)) { digit = true; i++; }
+                else if (d == '.' && !dot) { dot = true; i++; }
+                else if (d is 'e' or 'E' && digit)
+                {
+                    i++;
+                    if (i < path.Length && path[i] is '+' or '-') i++;
+                }
+                else break;
+            }
+            if (!digit || ParseNum(path[start..i]) is not double num)
+                return false;
+            tokens.Add(num);
+        }
+
+        double cx = 0, cy = 0, startX = 0, startY = 0;
+        bool haveStart = false;
+        char cmd = '\0';
+        int t = 0;
+        double Next() => t < tokens.Count && tokens[t] is double d
+            ? (t++, d).Item2 : double.NaN;
+        bool HasNum() => t < tokens.Count && tokens[t] is double;
+
+        while (t < tokens.Count)
+        {
+            if (tokens[t] is char letter)
+            {
+                cmd = letter;
+                t++;
+                if (cmd is 'E' or 'e') break;
+                if (cmd is 'Z' or 'z') { cx = startX; cy = startY; continue; }
+            }
+            if (cmd == '\0' || !HasNum()) return haveStart;
+            bool rel = char.IsLower(cmd);
+            switch (char.ToUpperInvariant(cmd))
+            {
+                case 'M':
+                case 'L':
+                case 'T':
+                {
+                    double x = Next(), y = Next();
+                    if (!double.IsFinite(x) || !double.IsFinite(y))
+                        return false;
+                    if (rel) { x += cx; y += cy; }
+                    cx = x; cy = y;
+                    if (char.ToUpperInvariant(cmd) == 'M' && !haveStart)
+                    { startX = cx; startY = cy; haveStart = true; }
+                    if (char.ToUpperInvariant(cmd) == 'M')
+                        cmd = rel ? 'l' : 'L'; // implicit lineto
+                    break;
+                }
+                case 'H':
+                {
+                    double x = Next();
+                    if (!double.IsFinite(x)) return false;
+                    cx = rel ? cx + x : x;
+                    break;
+                }
+                case 'V':
+                {
+                    double y = Next();
+                    if (!double.IsFinite(y)) return false;
+                    cy = rel ? cy + y : y;
+                    break;
+                }
+                case 'C':
+                {
+                    double[] a = { Next(), Next(), Next(), Next(),
+                                   Next(), Next() };
+                    if (a.Any(v => !double.IsFinite(v))) return false;
+                    cx = rel ? cx + a[4] : a[4];
+                    cy = rel ? cy + a[5] : a[5];
+                    break;
+                }
+                case 'S':
+                case 'Q':
+                {
+                    double[] a = { Next(), Next(), Next(), Next() };
+                    if (a.Any(v => !double.IsFinite(v))) return false;
+                    cx = rel ? cx + a[2] : a[2];
+                    cy = rel ? cy + a[3] : a[3];
+                    break;
+                }
+                case 'A':
+                {
+                    double[] a = { Next(), Next(), Next(), Next(),
+                                   Next(), Next(), Next() };
+                    if (a.Any(v => !double.IsFinite(v))) return false;
+                    cx = rel ? cx + a[5] : a[5];
+                    cy = rel ? cy + a[6] : a[6];
+                    break;
+                }
+                default:
+                    return haveStart;
+            }
+        }
+        if (!haveStart) return false;
+        dxFrac = cx - startX;
+        dyFrac = cy - startY;
+        return double.IsFinite(dxFrac) && double.IsFinite(dyFrac);
+    }
 }
 
 /// <summary>
@@ -46,10 +545,20 @@ public sealed class PptxConversion
 ///  • shape rotation (@rot) around the shape centre.
 ///
 /// Honest limits — this is a faithful static rendering, not PowerPoint:
-///  • Animations/transitions are NOT played. Every shape is drawn in its
-///    final state (all visible, at its authored position), exactly like
-///    printing the deck. AnimationCount reports how many preset effects
-///    the deck contains so the UI can say so instead of pretending.
+///  • Animations/transitions are NOT played stepwise. Each slide is
+///    drawn in the final state of its main animation sequence
+///    (p:timing mainSeq, applied in document order): entrance effects
+///    end visible, exit effects end hidden, an authored-hidden shape
+///    (cNvPr @hidden) stays hidden unless an entrance shows it,
+///    paragraph builds hide/show only their paragraphs, a held
+///    style.visibility set wins over the preset class, and a motion
+///    path (presetClass="path") shifts the shape by the path's end
+///    displacement. Trigger-sequence effects are counted in
+///    AnimationCount but not applied (they only run when clicked),
+///    and emphasis scale/rotation/colour end states are not applied
+///    — those shapes stay at their authored size/angle/colour.
+///    AnimationCount reports the effect count so the UI can say
+///    "N animations (final state)" instead of pretending.
 ///  • Theme/master/layout inheritance IS resolved: scheme colours
 ///    (with tint/shade), slide→layout→master background (solid,
 ///    gradient first stop, picture, theme bg style), master/layout
@@ -673,6 +1182,12 @@ public static class PptxService
             _fonts = new();
         private readonly Dictionary<string, SlideContext> _contexts = new();
         private SlideContext _ctx = new();
+        // Animation final state for the slide tree being drawn.
+        // Master/layout trees never apply it: timing targets slide
+        // shape ids, and master shapes may reuse the same ids.
+        private Dictionary<int, PptxAnimationLogic.ShapeFinalState>
+            _animShapes = new();
+        private bool _applyAnim;
 
         public SlideRenderer(Dictionary<string, ZipArchiveEntry> parts, bool weakPc)
         {
@@ -724,8 +1239,9 @@ public static class PptxService
             if (root == null) return 0;
             _ctx = ContextFor(slidePath);
 
-            int animations = root.Descendants(P + "cTn")
-                .Count(c => c.Attribute("presetClass") != null);
+            var anim = PptxAnimationLogic.Resolve(
+                root, slideWidthPt, slideHeightPt);
+            _animShapes = anim.Shapes;
 
             DrawBackground(gfx, root, slideWidthPt, slideHeightPt);
 
@@ -738,17 +1254,22 @@ public static class PptxService
             if (showMaster && layoutShowMaster && _ctx.MasterDoc != null
                 && _ctx.MasterPath != null)
                 DrawShapeTree(gfx, _ctx.MasterDoc, _ctx.MasterPath,
-                              skipPlaceholders: true);
+                              skipPlaceholders: true,
+                              applyAnimationFinalState: false);
             if (showMaster && _ctx.LayoutDoc != null && _ctx.LayoutPath != null)
                 DrawShapeTree(gfx, _ctx.LayoutDoc, _ctx.LayoutPath,
-                              skipPlaceholders: true);
-            DrawShapeTree(gfx, doc!, slidePath, skipPlaceholders: false);
-            return animations;
+                              skipPlaceholders: true,
+                              applyAnimationFinalState: false);
+            DrawShapeTree(gfx, doc!, slidePath, skipPlaceholders: false,
+                          applyAnimationFinalState: true);
+            return anim.EffectCount;
         }
 
         private void DrawShapeTree(XGraphics gfx, XDocument doc, string partPath,
-                                   bool skipPlaceholders)
+                                   bool skipPlaceholders,
+                                   bool applyAnimationFinalState)
         {
+            _applyAnim = applyAnimationFinalState;
             var spTree = doc.Root?.Element(P + "cSld")?.Element(P + "spTree");
             if (spTree == null) return;
             var rels = Relationships(_parts, partPath);
@@ -862,6 +1383,28 @@ public static class PptxService
                                Dictionary<string, string> rels,
                                PptxLogic.PptxTransform transform)
         {
+            // Animation final state (slide tree only): exited or
+            // authored-hidden shapes are not drawn; a motion path
+            // shifts the shape — for a group the shift rides the
+            // transform into its children. Master/layout shapes only
+            // honour authored-hidden (cNvPr @hidden).
+            PptxAnimationLogic.ShapeFinalState? animState = null;
+            if (shape.Name.LocalName != "AlternateContent")
+            {
+                if (_applyAnim
+                    && PptxAnimationLogic.ShapeId(shape) is int shapeId
+                    && _animShapes.TryGetValue(shapeId, out animState))
+                {
+                    if (!animState.Visible) return;
+                    if (animState.OffsetXPt != 0 || animState.OffsetYPt != 0)
+                        transform = new PptxLogic.PptxTransform(
+                            transform.Sx, transform.Sy,
+                            transform.Tx + animState.OffsetXPt,
+                            transform.Ty + animState.OffsetYPt);
+                }
+                else if (PptxAnimationLogic.AuthoredHidden(shape))
+                    return;
+            }
             switch (shape.Name.LocalName)
             {
                 case "grpSp":
@@ -872,7 +1415,9 @@ public static class PptxService
                     break;
                 case "sp":
                 case "cxnSp":
-                    DrawAutoshape(gfx, shape, rels, transform);
+                    DrawAutoshape(gfx, shape, rels, transform,
+                        animState is { HiddenParagraphs.Count: > 0 }
+                            ? animState.HiddenParagraphs : null);
                     break;
                 case "graphicFrame":
                     DrawGraphicFrame(gfx, shape, rels, transform);
@@ -1040,7 +1585,8 @@ public static class PptxService
 
         private void DrawAutoshape(XGraphics gfx, XElement shape,
                                    Dictionary<string, string> rels,
-                                   PptxLogic.PptxTransform transform)
+                                   PptxLogic.PptxTransform transform,
+                                   IReadOnlySet<int>? hiddenParagraphs = null)
         {
             var spPr = shape.Element(P + "spPr");
             XElement? inherited = IsPlaceholder(shape)
@@ -1136,7 +1682,8 @@ public static class PptxService
                                fill, lineColor, lineWidth);
                 if (txBody != null)
                     DrawText(gfx, txBody, rect, Math.Abs(transform.Sy),
-                             new TextDefaults(shape, inherited, _ctx));
+                             new TextDefaults(shape, inherited, _ctx),
+                             hiddenParagraphs);
             });
         }
 
@@ -1296,7 +1843,8 @@ public static class PptxService
 
         private void DrawText(XGraphics gfx, XElement txBody,
                               PptxLogic.PptxRect rect, double scaleY,
-                              TextDefaults? defaults)
+                              TextDefaults? defaults,
+                              IReadOnlySet<int>? hiddenParagraphs = null)
         {
             // bodyPr inherits per attribute/element, not as a
             // whole: a shape bodyPr that only sets wrap must not
@@ -1336,11 +1884,20 @@ public static class PptxService
             List<TextLine> Layout(double scale)
             {
                 var result = new List<TextLine>();
+                int paraIndex = 0;
                 foreach (var para in txBody.Elements(A + "p"))
+                {
+                    // Paragraph-build final state: exited (or never
+                    // entered, on an authored-hidden shape) paragraphs
+                    // are skipped; the rest keep their own alignment,
+                    // font and spacing exactly as laid out before.
+                    if (hiddenParagraphs?.Contains(paraIndex++) == true)
+                        continue;
                     LayoutParagraph(gfx, para,
                                     wrap ? boxW : double.MaxValue,
                                     scaleY, result, defaults,
                                     scale, lnReduction);
+                }
                 return result;
             }
             var lines = Layout(fontScale);
