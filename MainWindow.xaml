@@ -1200,7 +1200,7 @@
                 </StackPanel>
             </Border>
 
-            <!-- Eraser options: three modes, each labelled with
+            <!-- Eraser options: four modes, each labelled with
                  what it does (teacher request). -->
             <Border x:Name="EraserPop" Visibility="Collapsed" HorizontalAlignment="Left"
                     VerticalAlignment="Bottom" Width="340" Margin="230,0,0,72"
@@ -1237,7 +1237,7 @@
                         </StackPanel>
                     </Button>
                     <Button x:Name="EraserClearBtn" Style="{StaticResource LabelButton}"
-                            MinHeight="58" HorizontalContentAlignment="Left"
+                            MinHeight="58" Margin="0,0,0,7" HorizontalContentAlignment="Left"
                             ToolTip="Clear all: one tap clears all ink on this page (Ctrl+Z brings it back)"
                             Click="EraserClear_Click">
                         <StackPanel Orientation="Horizontal">
@@ -1245,6 +1245,18 @@
                             <StackPanel Margin="12,0,0,0" VerticalAlignment="Center">
                                 <TextBlock Text="Clear all" FontWeight="Bold" FontSize="13.5"/>
                                 <TextBlock Text="One tap clears the whole page" FontSize="11.5" Opacity="0.75"/>
+                            </StackPanel>
+                        </StackPanel>
+                    </Button>
+                    <Button x:Name="EraserClearWholeBtn" Style="{StaticResource LabelButton}"
+                            MinHeight="58" HorizontalContentAlignment="Left"
+                            ToolTip="Clear whole annotation: removes annotation from every page of the document (asks twice, Ctrl+Z brings it back)"
+                            Click="EraserClearWhole_Click">
+                        <StackPanel Orientation="Horizontal">
+                            <Path Data="{StaticResource IconClearInk}" Width="26" Height="26" Stretch="Uniform" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="1.9" StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Fill="Transparent" VerticalAlignment="Center"/>
+                            <StackPanel Margin="12,0,0,0" VerticalAlignment="Center">
+                                <TextBlock Text="Clear whole annotation" FontWeight="Bold" FontSize="13.5"/>
+                                <TextBlock Text="Every page of the document" FontSize="11.5" Opacity="0.75"/>
                             </StackPanel>
                         </StackPanel>
                     </Button>

@@ -67,7 +67,7 @@ public partial class MainWindow
         var t = TransformFor(button);
         if (Math.Abs(t.Base - scale) < 0.001) return;
         t.Base = scale;
-        ApplyDockTransform(button, t, animate: false);
+        ApplyDockTransform(button, t, animate: true); // selected rise
     }
 
     private static bool DockAnimated =>
@@ -76,26 +76,19 @@ public partial class MainWindow
     private static void ApplyDockTransform(Button button, DockTransform t,
                                            bool animate)
     {
-        double target, rise;
-        if (!button.IsEnabled)
-        {
-            // Disabled: no magnification, no press shrink, no rise
-            // — rests at its capped base however close the mouse.
-            target = DockLogic.TotalScale(t.Base, 0, pressed: false,
-                                          t.Cap, enabled: false);
-            rise = 0.0;
-        }
-        else if (double.IsNaN(t.HoverX) || !DockAnimated)
-        {
-            target = Math.Min(t.Base * (t.Pressed ? 0.92 : 1.0), t.Cap);
-            rise = t.Pressed ? 1.0 : 0.0;
-        }
-        else
-        {
-            target = DockLogic.TotalScale(t.Base, t.HoverX, t.Pressed,
-                                          t.Cap);
-            rise = DockLogic.RiseDip(t.HoverX) + (t.Pressed ? 2.0 : 0.0);
-        }
+        // Teacher rule: every icon fixed in its position. Hover
+        // and press move nothing (no magnification, no shrink);
+        // only the selected icon rises a little and stays there
+        // until another icon is selected. Screen never rises
+        // (overlay alignment), disabled never rises.
+        bool selected = t.Base > 1.0 && button.IsEnabled
+            && button.Name != "ScreenToolbarBtn";
+        double target = PerfPolicy.DockIconScale(
+            selected, hovered: !double.IsNaN(t.HoverX), t.Pressed);
+        double rise = button.Name == "ScreenToolbarBtn"
+            ? 0.0
+            : PerfPolicy.DockIconRise(
+                selected, hovered: !double.IsNaN(t.HoverX), t.Pressed);
         if (animate && DockAnimated)
         {
             var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
@@ -436,7 +429,8 @@ public partial class MainWindow
 
     private void Dock_MouseMove(object sender, MouseEventArgs e)
     {
-        // Mouse only: finger-as-stylus and fresh touch never magnify.
+        // Icons are fixed: mouse move only tracks the glow/label
+        // anchor, it never magnifies or shifts any icon.
         if (e.StylusDevice != null || !DockAnimated
             || (DateTime.UtcNow - _dockTouchAt).TotalMilliseconds < 600)
             return;
@@ -445,42 +439,12 @@ public partial class MainWindow
             && Math.Abs(mouseX - _dockLastMouseX) < 2)
             return;
         _dockLastMouseX = mouseX;
-        UpdateDockCaps(mouseX, apply: false);
         DockItem? nearest = null;
         double nearestDist = double.MaxValue;
         foreach (var item in _dockItems)
         {
             double dist = Math.Abs(item.CenterX - mouseX);
             if (dist < nearestDist) { nearestDist = dist; nearest = item; }
-            if (item.Element is not Button button) continue;
-            // Screen never magnifies/rises: same place, same icon.
-            if (button.Name == "ScreenToolbarBtn") continue;
-            var t = TransformFor(button);
-            // Disabled never magnifies (mouse-move distance alone
-            // used to grow it; disabled buttons get no MouseEnter
-            // but the glass still tracks the mouse over them).
-            if (!button.IsEnabled)
-            {
-                if (!double.IsNaN(t.HoverX))
-                {
-                    t.HoverX = double.NaN;
-                    ApplyDockTransform(button, t, animate: true);
-                }
-                continue;
-            }
-            double hoverX = mouseX - item.CenterX;
-            // Far icons: settle once, no per-move animations.
-            if (dist > 140 && double.IsNaN(t.HoverX)) continue;
-            if (dist > 140)
-            {
-                t.HoverX = double.NaN;
-                ApplyDockTransform(button, t, animate: true);
-                continue;
-            }
-            if (!double.IsNaN(t.HoverX) &&
-                Math.Abs(t.HoverX - hoverX) < 3) continue;
-            t.HoverX = hoverX;
-            ApplyDockTransform(button, t, animate: true);
         }
         if (nearest != null && DockGlow != null && ToolbarContent != null
             && nearest.Element is not Button { IsEnabled: false })

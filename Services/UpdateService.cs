@@ -5,6 +5,7 @@ using System.Net.Security;
 using System.Security.Authentication;
 using System.Diagnostics;
 using System.Reflection;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -134,6 +135,16 @@ public static class UpdateService
     /// upload a copy of the exe as AhsAnnotate.exe or old installs
     /// will never see the update. This build accepts either.</summary>
     public const string LegacyAssetName = "AhsAnnotate.exe";
+    /// <summary>32-bit (win-x86) portable asset. A 32-bit install
+    /// must only ever update to the x86 build, and a 64-bit
+    /// install never to x86 (Note supported both; so does AnyInk).</summary>
+    public const string PortableX86AssetName = "AnyInk-Portable-x86.exe";
+    public static bool IsX86Process =>
+        RuntimeInformation.ProcessArchitecture == Architecture.X86;
+    /// <summary>Asset names this process may update to, best first.</summary>
+    public static string[] AssetNamesFor(bool x86) => x86
+        ? new[] { PortableX86AssetName }
+        : new[] { PortableAssetName, AssetName, LegacyAssetName };
 
     public static string AppDataDir => AnnotationStore.AppDataDir;
 
@@ -218,7 +229,7 @@ public static class UpdateService
     /// newer than <paramref name="current"/> count as an update; a newer
     /// release without a trusted AnyInk.exe asset reports NoAsset.
     /// </summary>
-    public static UpdateCheckResult ParseRelease(string? json, AppVersion? current)
+    public static UpdateCheckResult ParseRelease(string? json, AppVersion? current, bool? x86 = null)
     {
         if (string.IsNullOrWhiteSpace(json) || current == null)
             return new(UpdateCheckStatus.Failed, Failure: UpdateFailureKind.BadResponse);
@@ -242,23 +253,25 @@ public static class UpdateService
             if (root.TryGetProperty("assets", out var assets) &&
                 assets.ValueKind == JsonValueKind.Array)
             {
-                // Prefer the portable name, then AnyInk.exe, then the
-                // legacy copy.
+                // Architecture-matched assets only, best name first:
+                // x86 process -> x86 portable; x64 -> portable,
+                // AnyInk.exe, legacy copy. Never cross architectures.
+                var wanted = AssetNamesFor(x86 ?? IsX86Process);
                 var ordered = assets.EnumerateArray()
-                    .OrderByDescending(a =>
-                        a.TryGetProperty("name", out var n) &&
-                        string.Equals(n.GetString(), PortableAssetName,
-                                      StringComparison.OrdinalIgnoreCase))
-                    .ThenByDescending(a =>
-                        a.TryGetProperty("name", out var n) &&
-                        string.Equals(n.GetString(), AssetName,
-                                      StringComparison.OrdinalIgnoreCase));
+                    .OrderBy(a =>
+                    {
+                        string? n = a.TryGetProperty("name", out var nv)
+                            ? nv.GetString() : null;
+                        int i = Array.FindIndex(wanted, w =>
+                            string.Equals(n, w,
+                                StringComparison.OrdinalIgnoreCase));
+                        return i < 0 ? int.MaxValue : i;
+                    });
                 foreach (var asset in ordered)
                 {
                     string? name = asset.TryGetProperty("name", out var n) ? n.GetString() : null;
-                    if (!string.Equals(name, PortableAssetName, StringComparison.OrdinalIgnoreCase) &&
-                        !string.Equals(name, AssetName, StringComparison.OrdinalIgnoreCase) &&
-                        !string.Equals(name, LegacyAssetName, StringComparison.OrdinalIgnoreCase)) continue;
+                    if (!wanted.Any(w => string.Equals(name, w,
+                            StringComparison.OrdinalIgnoreCase))) continue;
                     string? url = asset.TryGetProperty("browser_download_url", out var u)
                         ? u.GetString() : null;
                     long size = asset.TryGetProperty("size", out var s) && s.TryGetInt64(out long sz)

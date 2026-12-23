@@ -1695,7 +1695,7 @@ public partial class MainWindow
             ? Brushes.White
             : (Brush)Application.Current.Resources["BorderBrush2"];
         button.BorderThickness = new Thickness(active ? 3 : 1);
-        SetDockBaseScale(button, active ? 1.05 : 1.0);
+        SetDockBaseScale(button, 1.0); // picker cells never move
         if (button.Content is StackPanel panel)
             foreach (var label in panel.Children.OfType<TextBlock>())
                 label.FontWeight = active ? FontWeights.Bold
@@ -1717,12 +1717,42 @@ public partial class MainWindow
         SetEraserMode(EraserMode.Stroke);
     private void EraserClear_Click(object sender, RoutedEventArgs e)
     {
-        // Clear all acts at once on this tap (undoable), then back
-        // to Partial so a stray tap never wipes the page twice.
+        // Clear all acts at once on this tap: only the CURRENT
+        // single page's annotation is removed (undoable), then
+        // back to Partial so a stray tap never wipes twice.
         SetEraserMode(EraserMode.ClearAll);
         Canvas?.ClearAllInk();
         SetEraserMode(EraserMode.Partial);
         ClosePopovers();
+    }
+    private void EraserClearWhole_Click(object sender, RoutedEventArgs e)
+    {
+        ClosePopovers();
+        // Clear WHOLE annotation from the document (every page),
+        // guarded by two confirmations, Yes/No/Cancel each. No or
+        // Cancel at either step changes nothing. One undo unit:
+        // Undo restores the whole annotation, Redo clears again.
+        if (_strokes.Count == 0) return;
+        var first = MessageBox.Show(this,
+            "You want to erase whole annotation from the document?",
+            "AnyInk", MessageBoxButton.YesNoCancel,
+            MessageBoxImage.Warning);
+        if (first != MessageBoxResult.Yes) return;
+        var second = MessageBox.Show(this,
+            "Are you Sure???",
+            "AnyInk", MessageBoxButton.YesNoCancel,
+            MessageBoxImage.Warning);
+        if (!Models.PerfPolicy.ClearWholeConfirmed(
+                first == MessageBoxResult.Yes,
+                second == MessageBoxResult.Yes))
+            return;
+        var removed = _strokes.ToList();
+        _strokes.Clear();
+        Canvas?.ClearSelection();
+        PushUndo(new UndoEntry(new(), removed));
+        RefreshCanvasStrokes();
+        ScheduleAutosave();
+        SetEraserMode(EraserMode.Partial);
     }
     private void UpdateEraserModeButtons()
     {

@@ -50,4 +50,31 @@ public static class PerfPolicy
     /// active tool (no popover intent) does no UI work at all.</summary>
     public static bool ToolSelectIsNoOp(
         bool sameTool, bool keepPopover) => sameTool && !keepPopover;
+
+    /// <summary>Raw WM_POINTER fast path (Note raw-touch method, own
+    /// code): a touch contact may start ink immediately, before WPF
+    /// promotes it, only for ink tools on a settled page with no
+    /// other contact/drag — every other case stays on the proven
+    /// WPF touch/palm pipeline, which then adopts the raw stroke.</summary>
+    public static bool RawPointerMayStartInk(
+        bool isTouch, bool inkTool, bool pageSwapPending,
+        bool dragActive, bool otherContactDown, bool eyedropperArmed,
+        bool geometryActive) =>
+        isTouch && inkTool && !pageSwapPending && !dragActive
+        && !otherContactDown && !eyedropperArmed && !geometryActive;
+
+    /// <summary>Dock icons never move on hover/press (teacher rule):
+    /// every icon fixed, only the selected one rises a little and
+    /// stays until another is selected.</summary>
+    public const double SelectedIconRiseDip = -4.0;
+    public static double DockIconScale(bool selected, bool hovered,
+                                       bool pressed) => 1.0;
+    public static double DockIconRise(bool selected, bool hovered,
+                                      bool pressed) =>
+        selected ? SelectedIconRiseDip : 0.0;
+
+    /// <summary>Clear-whole-annotation double confirmation: both
+    /// answers must be Yes; No or Cancel at either step aborts.</summary>
+    public static bool ClearWholeConfirmed(bool firstYes, bool secondYes) =>
+        firstYes && secondYes;
 }

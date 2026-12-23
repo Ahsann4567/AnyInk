@@ -113,11 +113,9 @@ public static class FingerLogic
                 => pageSwapPending ? FingerAction.TrackOnly
                                    : FingerAction.Ink,
             ToolKind.Pointer => FingerAction.Pan,
-            ToolKind.Select or ToolKind.Lasso
+            ToolKind.Select or ToolKind.Lasso or ToolKind.Shapes
                 => pageSwapPending ? FingerAction.Pan : FingerAction.Edit,
             ToolKind.Laser => FingerAction.Laser,
-            // Shapes keep finger pan (drag-box shapes need a
-            // precise start; the stylus/mouse draws them).
             _ => FingerAction.Pan
         };
     }

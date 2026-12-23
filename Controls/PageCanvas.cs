@@ -3202,33 +3202,7 @@ public sealed partial class PageCanvas : FrameworkElement
                     // pointer-tool detour, no delete-and-redraw.
                     // Empty area creates a new shape as before.
                     if (TryBeginShapeEdit(pos, shapesOnly: true)) break;
-                    var p = ScreenToPage(pos);
-                    // Intelligent identification, polyline and curve
-                    // collect a free path; the other shapes are the
-                    // classic two-point drag box / endpoints.
-                    bool freePath = IntelligentShapes ||
-                        CurrentShape is ShapeKind.Polyline or ShapeKind.Curve;
-                    _liveStroke = new Stroke
-                    {
-                        Kind = IntelligentShapes ? ShapeKind.Freehand : CurrentShape,
-                        Color = CurrentColor,
-                        Width = ShapeThickness,
-                        Opacity = 1,
-                        PressureSensitive = false,
-                        TableRows = TableRows, TableCols = TableCols,
-                        Points = { new InkPoint(p.X, p.Y) }
-                    };
-                    if (!freePath)
-                    {
-                        _liveStroke.Points.Add(new InkPoint(p.X, p.Y));
-                        if (_liveStroke.Kind == ShapeKind.Table)
-                        {
-                            _liveStroke.Points.Add(new InkPoint(p.X, p.Y));
-                            _liveStroke.Points.Add(new InkPoint(p.X, p.Y));
-                        }
-                    }
-                    _drag = DragMode.Shape;
-                    DrawLiveLayer();
+                    BeginShapeDrag(pos);
                     break;
                 }
                 case ToolKind.Stamp:
@@ -3320,6 +3294,66 @@ public sealed partial class PageCanvas : FrameworkElement
         return false;
     }
 
+    /// <summary>Start a shape drag (mouse, finger, raw pointer):
+    /// the shape is live from the first sample — DrawLiveLayer
+    /// paints it while dragging, never only after release.</summary>
+    private void BeginShapeDrag(Point pos)
+    {
+        var p = ScreenToPage(pos);
+        bool freePath = IntelligentShapes ||
+            CurrentShape is ShapeKind.Polyline or ShapeKind.Curve;
+        _liveStroke = new Stroke
+        {
+            Kind = IntelligentShapes ? ShapeKind.Freehand : CurrentShape,
+            Color = CurrentColor,
+            Width = ShapeThickness,
+            Opacity = 1,
+            PressureSensitive = false,
+            TableRows = TableRows, TableCols = TableCols,
+            Points = { new InkPoint(p.X, p.Y) }
+        };
+        if (!freePath)
+        {
+            _liveStroke.Points.Add(new InkPoint(p.X, p.Y));
+            if (_liveStroke.Kind == ShapeKind.Table)
+            {
+                _liveStroke.Points.Add(new InkPoint(p.X, p.Y));
+                _liveStroke.Points.Add(new InkPoint(p.X, p.Y));
+            }
+        }
+        _drag = DragMode.Shape;
+        DrawLiveLayer();
+        InvalidateVisual();
+    }
+
+    /// <summary>Live shape drag move, shared by mouse / finger /
+    /// raw pointer: updates the end point (or free path) and
+    /// repaints the preview in the same frame.</summary>
+    private void ShapeDragTo(Point pos, double pressure = 0.5)
+    {
+        if (_liveStroke == null) return;
+        var p = ScreenToPage(pos);
+        bool freePath = IntelligentShapes ||
+            _liveStroke.Kind is ShapeKind.Polyline or ShapeKind.Curve;
+        if (freePath)
+        {
+            var last = _liveStroke.Points[^1];
+            if (Math.Abs(p.X - last.X) + Math.Abs(p.Y - last.Y) > 0.04)
+                _liveStroke.Points.Add(new InkPoint(p.X, p.Y, pressure));
+        }
+        else
+        {
+            var end = new InkPoint(p.X, p.Y);
+            if (_liveStroke.Kind == ShapeKind.Square ||
+                (Keyboard.Modifiers & ModifierKeys.Shift) != 0)
+                end = ShapeGeometry.Constrain(_liveStroke.Kind,
+                                              _liveStroke.Points[0], end);
+            SetShapeEnd(end);
+        }
+        DrawLiveLayer();
+        InvalidateVisual();
+    }
+
     /// <summary>Click exactly on a table line (Pointer or Pen):
     /// only that line selects, drag slides it to space the
     /// rows/columns for annotation. Cell-interior clicks never
@@ -3377,6 +3411,9 @@ public sealed partial class PageCanvas : FrameworkElement
         var page = ScreenToPage(pos);
         switch (_drag)
         {
+            case DragMode.Shape:
+                ShapeDragTo(pos);
+                return;
             case DragMode.SelectRect:
                 _selectRectCurrent = page;
                 break;
@@ -3738,29 +3775,8 @@ public sealed partial class PageCanvas : FrameworkElement
                 return;
             }
             case DragMode.Shape:
-                if (_liveStroke != null) // drag active: promoted finger moves may report no button
-                {
-                    var p = ScreenToPage(pos);
-                    bool freePath = IntelligentShapes ||
-                        _liveStroke.Kind is ShapeKind.Polyline or ShapeKind.Curve;
-                    if (freePath)
-                    {
-                        var last = _liveStroke.Points[^1];
-                        if (Math.Abs(p.X - last.X) + Math.Abs(p.Y - last.Y) > 0.04)
-                            _liveStroke.Points.Add(new InkPoint(p.X, p.Y, PressureOf(e)));
-                    }
-                    else
-                    {
-                        var end = new InkPoint(p.X, p.Y);
-                        // Square is equal-sided by construction; Shift
-                        // constrains the rest (square box / 45°).
-                        if (_liveStroke.Kind == ShapeKind.Square ||
-                            (Keyboard.Modifiers & ModifierKeys.Shift) != 0)
-                            end = ShapeGeometry.Constrain(_liveStroke.Kind, _liveStroke.Points[0], end);
-                        SetShapeEnd(end);
-                    }
-                    DrawLiveLayer();
-                }
+                if (_liveStroke != null)
+                    ShapeDragTo(pos, PressureOf(e));
                 return;
             case DragMode.Draw:
                 if (_liveStroke != null) // drag active: promoted finger moves may report no button
@@ -4277,6 +4293,82 @@ public sealed partial class PageCanvas : FrameworkElement
         _snapSegment = null;
     }
 
+    // ----- Raw WM_POINTER fast path (Note raw-touch method, own
+    // code): Windows delivers WM_POINTER before WPF promotes the
+    // contact to touch/stylus/mouse. A sole touch contact with an
+    // ink tool starts ink at once; the WPF touch event that
+    // follows adopts the stroke (existing adoption logic), so
+    // palm/finger rules are unchanged. Raw updates feed the live
+    // drag (ink, eraser, shape, selection, pan/file movement)
+    // with every coalesced sample; the later WPF move for the
+    // same position is filtered as a duplicate by the existing
+    // distance/idempotence guards. Nothing is marked handled at
+    // the window level, so toolbar/popovers keep working. -----
+    private readonly HashSet<int> _rawPointersDown = new();
+    private int? _rawWriterId;
+
+    public void RawPointerDown(int pointerId, bool isTouch, Point pos,
+                               double contactSize)
+    {
+        bool otherDown = _rawPointersDown.Count > 0
+            || _contacts.Count > 0 || _touchWriting;
+        _rawPointersDown.Add(pointerId);
+        // Stamp excluded: a raw start + WPF touch would place two.
+        bool inkTool = Tool is ToolKind.Pen or ToolKind.Highlighter
+            or ToolKind.Eraser;
+        if (!PerfPolicy.RawPointerMayStartInk(
+                isTouch, inkTool, PageSwapPending,
+                _drag != DragMode.None, otherDown, EyedropperArmed,
+                ActiveGeoTool != GeoToolKind.None))
+            return;
+        RaisePageInteraction();
+        _rawWriterId = pointerId;
+        // Negative sentinel id: never collides with a WPF touch id;
+        // adoption swaps in the real id when the touch event lands.
+        BeginTouchInk(pos, contactSize, -1000 - pointerId);
+    }
+
+    public void RawPointerMove(int pointerId, Point pos,
+                               double contactSize)
+    {
+        if (!_rawPointersDown.Contains(pointerId)) return;
+        switch (_drag)
+        {
+            case DragMode.Draw:
+                if (_touchWriting) MoveTouchInk(pos, contactSize);
+                break;
+            case DragMode.Erase:
+                EraseAt(pos);
+                break;
+            case DragMode.Shape:
+            case DragMode.SelectRect:
+            case DragMode.SelectLasso:
+            case DragMode.SelectMove:
+            case DragMode.SelectScale:
+            case DragMode.SelectRotate:
+            case DragMode.TableLine:
+                SelectDragTo(pos);
+                break;
+            case DragMode.PointerPan:
+                if (!_swipeFired) SetPanFromDrag(pos, horizontal: false);
+                break;
+            case DragMode.MiddlePan:
+                SetPanFromDrag(pos);
+                break;
+            case DragMode.Laser:
+                AddLaserPoint(pos);
+                break;
+        }
+    }
+
+    public void RawPointerUp(int pointerId)
+    {
+        _rawPointersDown.Remove(pointerId);
+        if (_rawWriterId == pointerId) _rawWriterId = null;
+        // Lift/commit stays on the WPF touch path (one commit,
+        // palm bookkeeping intact); raw only starts/feeds.
+    }
+
     protected override void OnTouchDown(TouchEventArgs e)
     {
         RaisePageInteraction();
@@ -4360,6 +4452,7 @@ public sealed partial class PageCanvas : FrameworkElement
         bool adoptionCandidate =
             (_touchWriting && !writerTracked
                 && (_touchWritingId == PromotedFingerId ||
+                    _rawWriterId != null ||
                     TouchNearLiveStroke(pos)))
             || (!_touchWriting && _contacts.Count == 0 &&
                 _drag is DragMode.Draw or DragMode.Erase &&
@@ -4507,7 +4600,29 @@ public sealed partial class PageCanvas : FrameworkElement
                 && !PageSwapPending &&
                 TryBeginShapeEdit(pos, shapesOnly: Tool == ToolKind.Shapes))
         {
-            // Finger on a shape: select + move/resize/rotate it.
+            // Finger on a shape/table: select + move/resize/rotate.
+            _touchEditing = true;
+            _touchId = e.TouchDevice.Id;
+            return;
+        }
+        // Selection everywhere by finger too: Select drags a box
+        // (shapes, tables, ink alike), Shapes drags a new live
+        // shape/table. Previously both fell through to pan, so on
+        // the board selection/shape only appeared after release
+        // via promoted mouse events.
+        if (action == FingerAction.Edit && Tool == ToolKind.Select)
+        {
+            WritingStarted?.Invoke(this, EventArgs.Empty);
+            BeginSelect(pos);
+            _touchEditing = true;
+            _touchId = e.TouchDevice.Id;
+            return;
+        }
+        if (action == FingerAction.Edit && Tool == ToolKind.Shapes
+            && ActiveGeoTool == GeoToolKind.None)
+        {
+            WritingStarted?.Invoke(this, EventArgs.Empty);
+            BeginShapeDrag(pos);
             _touchEditing = true;
             _touchId = e.TouchDevice.Id;
             return;
@@ -4803,7 +4918,13 @@ public sealed partial class PageCanvas : FrameworkElement
             _touchEditing = false;
             TrackTouchRemove(e.TouchDevice.Id);
             e.TouchDevice.Capture(null);
-            EndSelectDrag();
+            if (_drag == DragMode.Shape)
+            {
+                ShapeDragTo(e.GetTouchPoint(this).Position);
+                FinishLiveStroke();
+                _drag = DragMode.None;
+            }
+            else EndSelectDrag();
             _touchId = null;
             e.Handled = true;
             return;

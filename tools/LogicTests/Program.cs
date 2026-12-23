@@ -532,6 +532,10 @@ Check(DockLogic.LabelLeft(890, 110, 900) == 790,
           FingerAction.Edit, "lasso + finger edits");
 Check(FingerLogic.Decide(ToolKind.Laser, 1, false, false) ==
           FingerAction.Laser, "laser + one finger lasers, never pans");
+    Check(FingerLogic.Decide(ToolKind.Shapes, 1, false, false) ==
+          FingerAction.Edit, "shapes + finger draws live shape, never pans");
+    Check(FingerLogic.Decide(ToolKind.Select, 1, false, false) ==
+          FingerAction.Edit, "select + finger selects everywhere");
 }
 
 // Palm erase (v0.7.12): second finger inert, third finger erases,
@@ -2617,6 +2621,18 @@ Check(PinchZoomLogic.Factor(200,400)==1.22, "pinch factor clamped");
     Check(rn.Status == UpdateCheckStatus.UpdateAvailable &&
           rn.Info!.Sha256Digest == null,
           "absent digest keeps size/MZ path");
+    string bothArch = $$"""
+        {"tag_name":"v9.9.9","html_url":"https://github.com/Ahsann4567/AnyInk/releases/tag/v9.9.9",
+         "assets":[{"name":"AnyInk-Portable.exe","size":222,
+          "browser_download_url":"https://github.com/Ahsann4567/AnyInk/releases/download/v9.9.9/AnyInk-Portable.exe"},
+         {"name":"AnyInk-Portable-x86.exe","size":111,
+          "browser_download_url":"https://github.com/Ahsann4567/AnyInk/releases/download/v9.9.9/AnyInk-Portable-x86.exe"}]}
+        """;
+    Check(UpdateService.ParseRelease(bothArch, new AppVersion(1,0,1), x86: true)
+              .Info!.AssetSize == 111
+          && UpdateService.ParseRelease(bothArch, new AppVersion(1,0,1), x86: false)
+              .Info!.AssetSize == 222,
+          "updater never crosses x86/x64 architecture");
     Check(UpdateService.TryNormalizeSha256Digest("sha256:" + hex) == hex &&
           UpdateService.TryNormalizeSha256Digest(hex) == hex &&
           UpdateService.TryNormalizeSha256Digest("md5:" + hex) == null &&
@@ -2789,6 +2805,20 @@ Check(PerfPolicy.SupersampleUpgradeDelayMs >= 250
       && PerfPolicy.SupersampleUpgradeBatch is >= 1 and <= 8
       && PerfPolicy.SupersampleUpgradeBatchDelayMs > 0,
       "perf: polish deferred and batched, never one long hitch");
+Check(PerfPolicy.RawPointerMayStartInk(true, true, false, false, false, false, false)
+      && !PerfPolicy.RawPointerMayStartInk(false, true, false, false, false, false, false)
+      && !PerfPolicy.RawPointerMayStartInk(true, true, false, false, true, false, false)
+      && !PerfPolicy.RawPointerMayStartInk(true, false, false, false, false, false, false),
+      "raw pointer starts ink only sole touch ink tool");
+Check(PerfPolicy.DockIconScale(true, true, true) == 1.0
+      && PerfPolicy.DockIconScale(false, true, false) == 1.0
+      && PerfPolicy.DockIconRise(true, false, false) < 0
+      && PerfPolicy.DockIconRise(false, true, true) == 0.0,
+      "dock icons fixed, only selected rises");
+Check(PerfPolicy.ClearWholeConfirmed(true, true)
+      && !PerfPolicy.ClearWholeConfirmed(true, false)
+      && !PerfPolicy.ClearWholeConfirmed(false, true),
+      "clear whole needs both Yes");
 Check(PerfPolicy.ToolSelectIsNoOp(true, false)
       && !PerfPolicy.ToolSelectIsNoOp(true, true)
       && !PerfPolicy.ToolSelectIsNoOp(false, false),

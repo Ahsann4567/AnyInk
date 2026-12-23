@@ -13,7 +13,12 @@
   #define SourceExe "..\publish\AnyInk.exe"
 #endif
 #ifndef AppVersion
-  #define AppVersion "1.0.3"
+  #define AppVersion "1.0.4"
+#endif
+; Arch=x86 builds the 32-bit installer (AnyInk-Setup-x86.exe);
+; default keeps the existing 64-bit installer exactly as before.
+#ifndef Arch
+  #define Arch "x64"
 #endif
 
 #define AppName "AnyInk"
@@ -55,9 +60,17 @@ WizardStyle=modern
 Compression=lzma2/ultra64
 SolidCompression=yes
 OutputDir=Output
+#if Arch == "x86"
+OutputBaseFilename=AnyInk-Setup-x86
+#else
 OutputBaseFilename=AnyInk-Setup
+#endif
+#if Arch == "x86"
+ArchitecturesAllowed=x86compatible
+#else
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
+#endif
 MinVersion=10.0
 
 ; Updating over a running copy: ask Windows Restart Manager to close the

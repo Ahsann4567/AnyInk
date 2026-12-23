@@ -228,6 +228,9 @@ public partial class MainWindow : Window
         InitializeComponent();
         EnsureNamedElements();
         InitFullscreenGuard(); // before touch-reset: logs contacts
+        // Raw WM_POINTER fast path (Note raw-touch method, own
+        // code): ink starts on the first sample, WPF touch adopts.
+        if (Canvas != null) _ = new Services.RawPointerInput(this, Canvas);
         // Window deactivated mid-contact (Alt-Tab, OS gesture):
         // clear touch/palm state so no phantom contact survives.
         Deactivated += (_, _) => Canvas?.ResetTouchInput();
@@ -268,7 +271,7 @@ public partial class MainWindow : Window
                 UpdateSegButtons();
             }
             ScheduleRender();
-            PositionSelectionActions();
+            if (Canvas.HasSelection) PositionSelectionActions();
         };
         Canvas.StrokeCompleted += stroke =>
         {
