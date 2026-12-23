@@ -700,6 +700,7 @@ public partial class MainWindow
         // file reads the source path. Write both on close paths so
         // neither reopen route can resurrect stale ink.
         bool ok = true;
+        var saveSw = System.Diagnostics.Stopwatch.StartNew();
         var paths = new List<string> { tab.Doc.SourcePath };
         if (!string.IsNullOrWhiteSpace(tab.ProjectPath) &&
             !string.Equals(tab.ProjectPath, tab.Doc.SourcePath,
@@ -715,6 +716,8 @@ public partial class MainWindow
             catch (Exception ex)
             { ErrorLog.Append(ex, "SaveTabAutosave"); ok = false; }
         }
+        DiagnosticsLog.Autosave(ok,
+            saveSw.Elapsed.TotalMilliseconds, tab.Strokes.Count, "tab");
         NoteAutosaveResult(ok, tab.Doc.DisplayName);
         return ok;
     }
@@ -803,10 +806,15 @@ public partial class MainWindow
                             lock (_autosaveLock)
                                 if (job.Seq <= _autosaveWrittenSeq)
                                     break;
+                            var saveSw = System.Diagnostics
+                                .Stopwatch.StartNew();
                             ok = Services.BackendWorker.TryAutosave(
                                      job.Path, strokes, pages, job.Count)
                                  || AnnotationStore.Save(
                                      job.Path, strokes, pages, job.Count);
+                            DiagnosticsLog.Autosave(ok,
+                                saveSw.Elapsed.TotalMilliseconds,
+                                strokes.Count, "background");
                             if (ok)
                                 lock (_autosaveLock)
                                     if (job.Seq > _autosaveWrittenSeq)
@@ -857,9 +865,13 @@ public partial class MainWindow
         bool ok;
         lock (_autosaveWriteGate)
         {
+            var saveSw = System.Diagnostics.Stopwatch.StartNew();
             try { ok = AnnotationStore.Save(path, strokes, pages, count); }
             catch (Exception ex)
             { ErrorLog.Append(ex, "SaveCurrentSync"); ok = false; }
+            DiagnosticsLog.Autosave(ok,
+                saveSw.Elapsed.TotalMilliseconds,
+                strokes.Count, "sync");
             lock (_autosaveLock)
                 if (ok && seq > _autosaveWrittenSeq) _autosaveWrittenSeq = seq;
         }

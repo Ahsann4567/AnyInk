@@ -19,6 +19,11 @@ public sealed class GestureJournalEntry
     public string Name { get; set; } = "";
     public bool Existed { get; set; }
     public int Value { get; set; }
+    /// <summary>True only after this run actually wrote the disabled
+    /// value. A policy-locked value (observed: HKCU Policies EdgeUI
+    /// denied on a school PC) was never changed, so restore must skip
+    /// it instead of throwing and leaving a stale journal forever.</summary>
+    public bool Changed { get; set; }
 }
 
 public static class TouchGestureLogic
@@ -55,6 +60,16 @@ public static class TouchGestureLogic
     public static bool ShouldDisable(int holders) => holders > 0;
     public static bool ShouldRestore(int holdersAfterRelease) =>
         holdersAfterRelease <= 0;
+
+    /// <summary>Entries still owed a restore after an attempt:
+    /// only values actually changed whose restore failed. Denied /
+    /// never-changed values drop out, so the journal can be deleted
+    /// instead of reappearing as "stale" on every start.</summary>
+    public static List<GestureJournalEntry> RemainingAfterRestore(
+        IEnumerable<GestureJournalEntry> entries,
+        IReadOnlySet<string> failedIds) =>
+        entries.Where(e => e.Changed &&
+            failedIds.Contains(e.KeyPath + "\\" + e.Name)).ToList();
 
     /// <summary>Journal is usable only if every entry names a known
     /// value exactly once; anything else is ignored (never restore

@@ -70,12 +70,25 @@ public static class ShellIntegration
     public static void RegisterPdfOpenWith()
     {
         string exe = ExePath;
+        // One policy-locked key must not abort the remaining
+        // registrations (same failure shape as the EdgeUI gesture
+        // key): attempt every key, then report the failures once.
+        var failures = new List<string>();
         void SetKey(string keyPath, string name, string value)
         {
-            using var key = Registry.CurrentUser.CreateSubKey(keyPath)
-                ?? throw new InvalidOperationException(
-                    "Registry key could not be created: " + keyPath);
-            key.SetValue(name, value);
+            try
+            {
+                using var key = Registry.CurrentUser.CreateSubKey(keyPath)
+                    ?? throw new InvalidOperationException(
+                        "Registry key could not be created: " + keyPath);
+                key.SetValue(name, value);
+            }
+            catch (Exception ex) when (
+                ex is UnauthorizedAccessException
+                    or System.Security.SecurityException)
+            {
+                failures.Add(keyPath + "\\" + name);
+            }
         }
         string pdfIcon = ExtractIcon(ShellLogic.PdfIconFileName);
         string projectIcon = ExtractIcon(ShellLogic.ProjectIconFileName);
@@ -131,6 +144,10 @@ public static class ShellIntegration
         // Tell Explorer the association list changed so "Open with"
         // picks it up without a sign-out.
         SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, IntPtr.Zero, IntPtr.Zero);
+        if (failures.Count > 0)
+            throw new UnauthorizedAccessException(
+                "Some registry keys are policy-locked and were " +
+                "skipped: " + string.Join(", ", failures));
     }
 
     /// <summary>Opens Windows Settings at AnyInk's default-apps page

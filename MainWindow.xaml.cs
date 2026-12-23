@@ -261,7 +261,12 @@ public partial class MainWindow : Window
         {
             var t = ((RenderingEventArgs)e).RenderingTime;
             if (_lastFrameTime != TimeSpan.Zero)
-                _frameTelemetry.Record((t - _lastFrameTime).TotalMilliseconds);
+            {
+                double frameMs = (t - _lastFrameTime).TotalMilliseconds;
+                _frameTelemetry.Record(frameMs);
+                Services.DiagnosticsLog.RecordFrame(
+                    frameMs, Canvas?.IsInkActive == true);
+            }
             _lastFrameTime = t;
         };
         BuildToolbar();

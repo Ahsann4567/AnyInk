@@ -43,6 +43,10 @@ public static class WindowsTouchGestures
     private static readonly object Gate = new();
     private static int _holders;
     private static List<GestureJournalEntry>? _journal;
+    // Values Windows policy-locked this session (e.g. HKCU Policies
+    // EdgeUI on a managed/school PC): skip silently after one info
+    // line instead of an exception stack on every fullscreen toggle.
+    private static readonly HashSet<string> DeniedValueIds = new();
 
     private static string JournalPath => Path.Combine(
         AnnotationStore.AppDataDir, "touch-gestures-journal.json");
@@ -316,17 +320,46 @@ public static class WindowsTouchGestures
         // keep it, never overwrite with our own disabled values.
         _journal = LoadJournal() ?? CaptureOriginals();
         SaveJournal(_journal); // on disk BEFORE touching registry
-        foreach (var v in TouchGestureLogic.Values)
+        var changed = new List<string>();
+        foreach (var e in _journal)
         {
-            using var key = Registry.CurrentUser.CreateSubKey(v.KeyPath);
-            key?.SetValue(v.Name, TouchGestureLogic.DisabledValue,
-                          RegistryValueKind.DWord);
+            string id = e.KeyPath + "\\" + e.Name;
+            if (DeniedValueIds.Contains(id)) { e.Changed = false; continue; }
+            try
+            {
+                using var key = Registry.CurrentUser.CreateSubKey(e.KeyPath)
+                    ?? throw new InvalidOperationException(
+                        "Registry key could not be created: " + e.KeyPath);
+                key.SetValue(e.Name, TouchGestureLogic.DisabledValue,
+                             RegistryValueKind.DWord);
+                e.Changed = true;
+                changed.Add(e.Name);
+            }
+            catch (Exception ex) when (IsAccessDenied(ex))
+            {
+                // One policy-locked value must not abort the rest,
+                // and it was never changed: restore skips it.
+                e.Changed = false;
+                if (DeniedValueIds.Add(id))
+                    ErrorLog.AppendInfo(
+                        $"touch gestures: {id} is policy-locked " +
+                        "(access denied); skipping it this session, " +
+                        "other switches still apply", "Input");
+            }
         }
-        BroadcastSettingChange();
+        // Persist Changed flags; if nothing could be changed there
+        // is nothing to restore after a crash, so no journal.
+        if (changed.Count == 0)
+        {
+            try { File.Delete(JournalPath); } catch { /* best effort */ }
+        }
+        else SaveJournal(_journal);
+        if (changed.Count > 0) BroadcastSettingChange();
         ErrorLog.AppendInfo(
             $"touch gestures disabled ({reason}): " +
-            string.Join(", ", TouchGestureLogic.Values.Select(
-                v => v.Name + "=0")) +
+            (changed.Count == 0
+                ? "no switch could be changed"
+                : string.Join(", ", changed.Select(n => n + "=0"))) +
             ". Note: some Windows builds apply this only after " +
             "sign-out; fullscreen snap-back covers this session.",
             "Input");
@@ -336,29 +369,83 @@ public static class WindowsTouchGestures
     {
         _journal ??= LoadJournal();
         if (_journal == null) return;
+        var failed = new HashSet<string>();
+        int restored = 0;
         foreach (var e in _journal)
         {
-            using var key = Registry.CurrentUser.CreateSubKey(e.KeyPath);
-            if (key == null) continue;
-            if (e.Existed)
-                key.SetValue(e.Name, e.Value, RegistryValueKind.DWord);
-            else
-                key.DeleteValue(e.Name, throwOnMissingValue: false);
+            // Never-changed (policy-locked) values need no restore.
+            // Legacy journals have Changed=false throughout; those
+            // entries are attempted once below via the fallback.
+            if (!e.Changed && _journal.Any(x => x.Changed)) continue;
+            string id = e.KeyPath + "\\" + e.Name;
+            if (DeniedValueIds.Contains(id)) continue;
+            try
+            {
+                using var key = Registry.CurrentUser.CreateSubKey(e.KeyPath);
+                if (key == null) continue;
+                if (e.Existed)
+                    key.SetValue(e.Name, e.Value, RegistryValueKind.DWord);
+                else
+                    key.DeleteValue(e.Name, throwOnMissingValue: false);
+                restored++;
+            }
+            catch (Exception ex) when (IsAccessDenied(ex))
+            {
+                if (DeniedValueIds.Add(id))
+                    ErrorLog.AppendInfo(
+                        $"touch gestures: cannot restore {id} " +
+                        "(policy-locked); leaving it and clearing " +
+                        "the journal instead of retrying forever",
+                        "Input");
+                // Not added to failed: we cannot restore it, and
+                // keeping the journal made every start report a
+                // stale journal and throw again (v1.0.8 log).
+            }
+            catch (Exception)
+            {
+                if (e.Changed) failed.Add(id);
+            }
         }
-        _journal = null;
-        try { File.Delete(JournalPath); } catch { /* best effort */ }
-        BroadcastSettingChange();
+        var remaining = TouchGestureLogic.RemainingAfterRestore(
+            _journal, failed);
+        if (remaining.Count == 0)
+        {
+            _journal = null;
+            try { File.Delete(JournalPath); } catch { /* best effort */ }
+        }
+        else
+        {
+            _journal = remaining;
+            SaveJournal(remaining);
+        }
+        if (restored > 0) BroadcastSettingChange();
         ErrorLog.AppendInfo(
             $"touch gestures restored to originals ({reason})", "Input");
     }
+
+    private static bool IsAccessDenied(Exception ex) =>
+        ex is UnauthorizedAccessException
+            or System.Security.SecurityException;
 
     private static List<GestureJournalEntry> CaptureOriginals()
     {
         var entries = new List<GestureJournalEntry>();
         foreach (var v in TouchGestureLogic.Values)
         {
-            using var key = Registry.CurrentUser.OpenSubKey(v.KeyPath);
-            object? raw = key?.GetValue(v.Name);
+            object? raw = null;
+            try
+            {
+                using var key = Registry.CurrentUser.OpenSubKey(v.KeyPath);
+                raw = key?.GetValue(v.Name);
+            }
+            catch (Exception ex) when (IsAccessDenied(ex))
+            {
+                if (DeniedValueIds.Add(v.Id))
+                    ErrorLog.AppendInfo(
+                        $"touch gestures: {v.Id} is policy-locked " +
+                        "(access denied); skipping it this session",
+                        "Input");
+            }
             entries.Add(new GestureJournalEntry
             {
                 KeyPath = v.KeyPath,

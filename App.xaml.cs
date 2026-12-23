@@ -37,6 +37,7 @@ public partial class App : Application
         try
         {
             RenderOptions.ProcessRenderMode = RenderMode.Default;
+            DiagnosticsLog.Start(GraphicsInfo.Describe());
             ErrorLog.AppendInfo(
                 $"{GraphicsInfo.Label}; {GraphicsInfo.Describe()}; " +
                 "ProcessRenderMode=Default",
@@ -160,6 +161,7 @@ public partial class App : Application
 
     protected override void OnExit(ExitEventArgs e)
     {
+        try { DiagnosticsLog.Shutdown(); } catch { }
         try { BackendWorker.Shutdown(); } catch { }
         try { _singleInstanceMutex?.Dispose(); } catch { }
         base.OnExit(e);

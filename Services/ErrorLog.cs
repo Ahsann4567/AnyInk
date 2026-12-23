@@ -60,6 +60,7 @@ public static class ErrorLog
     /// Serialised chain keeps order; bounded by drop-if-backlogged.</summary>
     public static void AppendInfo(string message, string? context = null)
     {
+        DiagnosticsLog.Info(context ?? "", message);
         string entry = FormatInfo(message, context, DateTimeOffset.Now,
                                   UpdateService.CurrentVersion.ToString());
         lock (Gate)
@@ -91,6 +92,9 @@ public static class ErrorLog
     {
         try
         {
+            DiagnosticsLog.Error(context ?? "",
+                ex == null ? "(no exception)"
+                           : ex.GetType().Name + ": " + ex.Message);
             string entry = Format(ex, context, DateTimeOffset.Now,
                                   UpdateService.CurrentVersion.ToString());
             WriteEntry(entry);

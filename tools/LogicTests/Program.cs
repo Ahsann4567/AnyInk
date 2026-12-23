@@ -2255,6 +2255,22 @@ Check(InkDynamics.FingerPressure(0) == 0.5 &&
           && !TouchGestureLogic.JournalValid(
               new List<GestureJournalEntry>()),
           "gestures: foreign/corrupt journal never restored");
+    // Policy-locked value (EdgeUI denied, v1.0.8 log): never
+    // changed -> drops out of the journal; changed+failed stays.
+    var mixed = TouchGestureLogic.Values.Select(v =>
+        new GestureJournalEntry { KeyPath = v.KeyPath, Name = v.Name,
+            Existed = true, Value = 1,
+            Changed = v.Name != "AllowEdgeSwipe" }).ToList();
+    var failedIds = mixed.Select(e => e.KeyPath + "\\" + e.Name)
+        .ToHashSet();
+    var remaining = TouchGestureLogic.RemainingAfterRestore(
+        mixed, failedIds);
+    Check(remaining.Count == 3
+          && remaining.All(e => e.Name != "AllowEdgeSwipe"),
+          "gestures: denied never-changed value leaves journal");
+    Check(TouchGestureLogic.RemainingAfterRestore(
+              mixed, new HashSet<string>()).Count == 0,
+          "gestures: successful restore clears journal");
     // 3+ erase rule unchanged by gesture work.
     Check(!PalmLogic.IsPalm(2, 40, false)
           && PalmLogic.IsPalm(3, 40, false),
@@ -3096,6 +3112,12 @@ Check(PerfPolicy.ToolSelectIsNoOp(true, false)
         Check(ShapePreviewKey.For(rect, 1, 0, 0) != rk0,
               "shape preview key changes on rectangle drag");
     }
+    Check(ShapePreviewLogic.ShouldRecognize(0, 0, 4, 0)
+          && !ShapePreviewLogic.ShouldRecognize(10, 0, 8, 4)
+          && ShapePreviewLogic.ShouldRecognize(10, 0, 16, 4)
+          && ShapePreviewLogic.ShouldRecognize(70, 0, 8, 4)
+          && !ShapePreviewLogic.ShouldRecognize(1000, 0, 3, 0),
+          "intelligent preview: recognition cadence, path unthrottled");
     Check(weak.Describe().Contains("Weak-PC")
           && strong.Describe().Contains("Strong"),
           "profile describe names the chosen mode");
@@ -3853,6 +3875,57 @@ Check(PerfPolicy.ToolSelectIsNoOp(true, false)
     {
         try { Directory.Delete(dir, recursive: true); } catch { }
     }
+}
+
+
+// ----- Diagnostics stats (sendable session summary data) -----
+{
+    var d = new DiagnosticsStats();
+    // Shape: 10 samples, 10 paints, none presented until a frame.
+    for (int i = 0; i < 10; i++) { d.ShapeSample(); d.ShapePainted(100 + i); }
+    Check(d.ShapeSamples == 10 && d.ShapePaints == 10
+          && d.ShapePresented == 0,
+          "diagnostics: shape samples/paints counted, presented waits for frame");
+    d.RecordFrame(16.7, inkActive: true, nowMs: 125);
+    Check(d.ShapePresented == 10 && d.ShapePaintToFrame.Count == 1,
+          "diagnostics: frame presents pending shape paints with latency");
+    // Painted-but-never-presented stays visible as a gap.
+    d.ShapeSample(); d.ShapePainted(200);
+    Check(d.ShapePaints == 11 && d.ShapePresented == 10,
+          "diagnostics: unpresented paint shows as paints > presented");
+    for (int i = 0; i < 90; i++) d.RecordFrame(16.7, false, 300 + i * 17);
+    for (int i = 0; i < 10; i++) d.RecordFrame(60, true, 2000 + i * 60);
+    Check(d.Frames.Count == 101 && d.Frames.Over(50) == 10
+          && d.FramesInkActive.Count == 11
+          && d.Frames.ApproxPercentile(50) <= 16.7
+          && d.Frames.ApproxPercentile(95) >= 50,
+          "diagnostics: frame histogram p50/p95 and over-50 count");
+    d.ToolPressDone(3, applied: true);
+    d.ToolPressDone(40, applied: true);
+    d.ToolPressDone(0, applied: false);
+    Check(d.ToolApplied == 2 && d.ToolDeduped == 1
+          && d.ToolPress.MaxMs == 40,
+          "diagnostics: tool applied/deduped + latency");
+    d.EraserSample(5); d.EraserSample(42);
+    d.EraserProcessed(8, 42); d.EraserProcessed(20, 3);
+    Check(d.EraserSamples == 2 && d.EraserQueueMax == 42
+          && d.EraserProcess.MaxMs == 20,
+          "diagnostics: eraser samples, queue max, process slice");
+    d.AutosaveDone(true, 120); d.AutosaveDone(false, 900);
+    d.Error(); d.Info();
+    string summary = d.SummaryText("profile: Tier 2, 3.9 GiB RAM -> Weak-PC mode");
+    Check(d.AutosaveOk == 1 && d.AutosaveFailed == 1 && d.Errors == 1
+          && summary.Contains("Weak-PC") && summary.Contains("[Shape preview]")
+          && summary.Contains("presented=11")
+          && summary.Contains("[Tool press]") && summary.Contains("[Eraser]")
+          && summary.Contains("[Autosave]") && summary.Contains("[Frames]"),
+          "diagnostics: summary text carries every section");
+    Check(d.SummaryLine().Contains("shape samples=11")
+          && d.SummaryLine().Contains("over50=10"),
+          "diagnostics: one-line summary for periodic log");
+    var h = new DiagnosticsStats.Histogram();
+    h.Record(double.NaN); h.Record(-1);
+    Check(h.Count == 0, "diagnostics: junk histogram values rejected");
 }
 
 Console.WriteLine(failures == 0 ? "ALL PASS" : $"{failures} FAILURES");

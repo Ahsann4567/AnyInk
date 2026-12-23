@@ -357,13 +357,26 @@ public partial class MainWindow
                 double ms = (now - _lastToolPressAt).TotalMilliseconds;
                 if (!PerfPolicy.ToolPressShouldApply(
                         source, _lastToolPressSource, same, ms))
+                {
+                    DiagnosticsLog.ToolPress(
+                        captured.Name, source.ToString(), 0,
+                        applied: false);
                     return; // promoted twin of the press that applied
+                }
                 _lastToolPressButton = captured;
                 _lastToolPressSource = source;
                 _lastToolPressAt = now;
                 _toolPressApplying = true;
+                var pressSw = System.Diagnostics.Stopwatch.StartNew();
                 try { apply(captured, new RoutedEventArgs()); }
-                finally { _toolPressApplying = false; }
+                finally
+                {
+                    _toolPressApplying = false;
+                    DiagnosticsLog.ToolPress(
+                        captured.Name, source.ToString(),
+                        pressSw.Elapsed.TotalMilliseconds,
+                        applied: true);
+                }
             }
             // Not marked handled: dock label/press feedback and
             // button focus keep working exactly as before; the
@@ -2224,7 +2237,8 @@ public partial class MainWindow
         // Live tier read: verifies the GPU is actually in use.
         if (AboutGraphicsText != null)
             AboutGraphicsText.Text = Services.GraphicsInfo.Label +
-                "\n" + _frameTelemetry.Describe();
+                "\n" + _frameTelemetry.Describe() +
+                "\nDiagnostics: %AppData%\\AnyInk\\diagnostics-summary.txt";
         if (AboutOverlay != null) AboutOverlay.Visibility = Visibility.Visible;
     }
 

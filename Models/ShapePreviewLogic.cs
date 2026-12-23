@@ -94,3 +94,17 @@ public sealed class FrameCoalescer
 
     public bool Queued => _queued;
 }
+
+/// <summary>Live intelligent-shape recognition cadence: the
+/// freehand path paints synchronously on EVERY sample (weak PCs
+/// included), but template recognition is O(points) and only
+/// needs to refresh a few times per second to show the snapped
+/// shape growing. Pure logic, covered by LogicTests.</summary>
+public static class ShapePreviewLogic
+{
+    public static bool ShouldRecognize(
+        double nowMs, double lastMs, int pointCount, int lastCount) =>
+        pointCount >= 4 &&
+        (lastCount == 0 || pointCount - lastCount >= 12 ||
+         nowMs - lastMs >= 60);
+}

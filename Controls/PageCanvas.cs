@@ -495,14 +495,32 @@ public sealed partial class PageCanvas : FrameworkElement
     // only the shape's own bounds. Key guard: unchanged shape/
     // view never re-records.
     private readonly DrawingVisual _liveShapeVisual = new();
+    // Dedicated TOPMOST screen-space preview overlay (weak-PC
+    // report v1.0.8: rectangle/intelligent preview invisible
+    // while dragging, final shape fine, high-end fine). The old
+    // preview lived under the overlay in page coordinates behind
+    // an 8 ms throttle + frame coalescer; on the weak PC the
+    // render queue presented only the first dot / a straight
+    // chord. This overlay is drawn synchronously on EVERY drag
+    // sample, in screen coordinates, above every other layer,
+    // independent of hardware profile / render tier.
+    private readonly DrawingVisual _shapePreviewVisual = new();
+    private ShapeRecognition.Recognized? _recognizedPreview;
+    private double _lastRecognizeMs;
+    private int _lastRecognizeCount;
+    private int? _shapeStylusId;
     private readonly TransformGroup _liveShapeTransform = new()
     {
         Children = { new ScaleTransform(1, 1), new TranslateTransform(0, 0) }
     };
-    private ShapePreviewKey _liveShapeKey;
     private bool _liveShapeShown;
     private readonly FrameCoalescer _shapePreviewFrames = new();
     private double _lastShapePaintMs;
+    // Diagnostics session counters (shape drag): samples in,
+    // paints out; presented is counted globally at frame time.
+    private int _diagShapeSamples;
+    private int _diagShapePaints;
+    private double _diagShapeStartMs;
     private readonly DrawingVisual _liveInkVisual = new();
     private readonly DrawingVisual _predictedVisual = new();
     private readonly DrawingVisual _liveVisual = new();
@@ -575,7 +593,7 @@ public sealed partial class PageCanvas : FrameworkElement
     // transform, so it cannot provide the hit surface itself).
     protected override HitTestResult HitTestCore(PointHitTestParameters p) =>
         new PointHitTestResult(this, p.HitPoint);
-    protected override int VisualChildrenCount => 6;
+    protected override int VisualChildrenCount => 7;
     protected override Visual GetVisualChild(int index) => index switch
     {
         0 => _baseVisual,
@@ -583,7 +601,8 @@ public sealed partial class PageCanvas : FrameworkElement
         2 => _liveInkVisual,
         3 => _predictedVisual,
         4 => _liveVisual,
-        _ => _overlayVisual
+        5 => _overlayVisual,
+        _ => _shapePreviewVisual
     };
 
     // Incremental live-ink state (see AppendLiveInk). Curve
@@ -1296,6 +1315,7 @@ public sealed partial class PageCanvas : FrameworkElement
         AddVisualChild(_predictedVisual);
         AddVisualChild(_liveVisual);
         AddVisualChild(_overlayVisual);
+        AddVisualChild(_shapePreviewVisual); // topmost: live shape
         _baseVisual.Transform = _baseTransform;
         _inkVisual.Transform = _baseTransform;
         // Persistent preview child (see field note): added once,
@@ -2047,14 +2067,17 @@ public sealed partial class PageCanvas : FrameworkElement
         }
     }
 
-    /// <summary>Live shape preview only. Freehand ink is NOT drawn
-    /// here: AppendLiveInk adds one slice per new sample, so a long
-    /// stroke costs the same per point as a short one. Paints into
-    /// the persistent preview visual in place: no new visual, no
-    /// visual-tree churn, no whole-canvas invalidation — WPF
-    /// dirties only the preview's old+new bounds. Called on drag
-    /// begin (immediate first dot), once per frame while dragging
-    /// (RequestShapePreview), and on finish/cancel to clear.</summary>
+    /// <summary>Live shape preview: DIRECT synchronous vector
+    /// overlay, painted on every drag sample on every profile
+    /// (weak included — no throttle, no frame coalescer, no
+    /// profile gate). Screen-space geometry on a topmost visual,
+    /// so neither the page transform, bitmap scaling, supersample
+    /// budget nor render tier can hide it. Intelligent shapes
+    /// show the live freehand path AND the currently recognised
+    /// snapped shape (dashed) as it grows; recognition refreshes
+    /// on a cadence (ShapePreviewLogic), the path never waits.
+    /// Called on drag begin, every ShapeDragTo sample, view
+    /// change, and finish/cancel to clear.</summary>
     private void DrawLiveLayer()
     {
         if (_liveStroke == null || PageSizePt.Width <= 0 ||
@@ -2062,32 +2085,134 @@ public sealed partial class PageCanvas : FrameworkElement
         {
             if (_liveShapeShown)
             {
+                using (_shapePreviewVisual.RenderOpen()) { }
                 using (_liveShapeVisual.RenderOpen()) { }
                 _liveShapeShown = false;
-                _liveShapeKey = default;
+                _recognizedPreview = null;
+                _lastRecognizeCount = 0;
+                _shapeStylusId = null;
+                InvalidateVisual();
             }
             return;
         }
         var stroke = _liveStroke;
-        // Full shape key (ShapePreviewLogic): the old last-point
-        // key froze a horizontally-dragged table at its start
-        // size, so the shape only appeared on lift.
-        var key = ShapePreviewKey.For(
-            stroke, ViewScale, ViewOffset.X, ViewOffset.Y);
-        if (_liveShapeShown && _liveShapeKey == key)
-            return; // already showing exactly this: no churn
-        // Vector preview while dragging: supersampling here
-        // allocated/rasterised a fresh bitmap per move. Weak PCs
-        // keep this exact vector preview (committed ink is vector
-        // there too); it is never deferred past the next frame.
-        ((ScaleTransform)_liveShapeTransform.Children[0]).ScaleX = ViewScale;
-        ((ScaleTransform)_liveShapeTransform.Children[0]).ScaleY = ViewScale;
-        ((TranslateTransform)_liveShapeTransform.Children[1]).X = ViewOffset.X;
-        ((TranslateTransform)_liveShapeTransform.Children[1]).Y = ViewOffset.Y;
-        using (var dc = _liveShapeVisual.RenderOpen())
-            ExportService.DrawStrokeWpf(dc, stroke, 1.0, live: true);
-        _liveShapeKey = key;
+        if (stroke.Points.Count == 0) return;
+        var brush = LiveBrush(1.0);
+        double penWidth = Math.Max(1.0, stroke.Width * ViewScale);
+        var pen = new Pen(brush, penWidth)
+        {
+            StartLineCap = PenLineCap.Round,
+            EndLineCap = PenLineCap.Round,
+            LineJoin = PenLineJoin.Round,
+        };
+        pen.Freeze();
+        Point Map(InkPoint pt) => PageToScreen(pt.X, pt.Y);
+        using (var dc = _shapePreviewVisual.RenderOpen())
+        {
+            bool freePath = IntelligentShapes ||
+                stroke.Kind is ShapeKind.Freehand
+                    or ShapeKind.Polyline or ShapeKind.Curve;
+            if (freePath)
+            {
+                if (stroke.Points.Count == 1)
+                {
+                    double r = Math.Max(1.5, penWidth / 2);
+                    dc.DrawEllipse(brush, null,
+                        Map(stroke.Points[0]), r, r);
+                }
+                else
+                {
+                    var geo = new StreamGeometry();
+                    using (var ctx = geo.Open())
+                    {
+                        ctx.BeginFigure(Map(stroke.Points[0]),
+                                        false, false);
+                        for (int i = 1; i < stroke.Points.Count; i++)
+                            ctx.LineTo(Map(stroke.Points[i]),
+                                       true, false);
+                    }
+                    geo.Freeze();
+                    dc.DrawGeometry(null, pen, geo);
+                }
+                if (IntelligentShapes)
+                {
+                    double now = NowMs;
+                    if (ShapePreviewLogic.ShouldRecognize(
+                            now, _lastRecognizeMs,
+                            stroke.Points.Count, _lastRecognizeCount))
+                    {
+                        _lastRecognizeMs = now;
+                        _lastRecognizeCount = stroke.Points.Count;
+                        _recognizedPreview =
+                            ShapeRecognition.Recognize(stroke.Points);
+                        DiagnosticsLog.ShapeRecognized();
+                    }
+                    if (_recognizedPreview is { } rec)
+                    {
+                        var ghost = new Stroke
+                        {
+                            Kind = rec.Kind,
+                            Color = stroke.Color,
+                            Width = stroke.Width,
+                            Points = { rec.A, rec.B },
+                        };
+                        var ghostPen = new Pen(brush, penWidth + 1.5)
+                        {
+                            StartLineCap = PenLineCap.Round,
+                            EndLineCap = PenLineCap.Round,
+                            LineJoin = PenLineJoin.Round,
+                            DashStyle = new DashStyle(
+                                new DoubleCollection { 4, 3 }, 0),
+                        };
+                        ghostPen.Freeze();
+                        DrawShapeScreen(dc, ghost, ghostPen);
+                    }
+                }
+            }
+            else DrawShapeScreen(dc, stroke, pen);
+        }
         _liveShapeShown = true;
+        _lastShapePaintMs = NowMs;
+        _diagShapePaints++;
+        DiagnosticsLog.ShapePainted();
+        // Force presentation of the new bounds this frame; the
+        // weak PC must not sit on a queued preview until lift.
+        InvalidateVisual();
+    }
+
+    /// <summary>One shape's outline in screen coordinates
+    /// (ellipse/circle as ellipse, everything else as its
+    /// defining segments: rectangle, triangle, table grid...).</summary>
+    private void DrawShapeScreen(
+        DrawingContext dc, Stroke stroke, Pen pen)
+    {
+        if (stroke.Kind is ShapeKind.Ellipse or ShapeKind.Circle)
+        {
+            var (cx, cy, rx, ry) = ShapeGeometry.EllipseParams(stroke);
+            if (rx > 0 && ry > 0)
+                dc.DrawEllipse(null, pen, PageToScreen(cx, cy),
+                               rx * ViewScale, ry * ViewScale);
+            else if (stroke.Points.Count > 0)
+            {
+                double r = Math.Max(1.5, pen.Thickness / 2);
+                dc.DrawEllipse(pen.Brush, null,
+                    PageToScreen(stroke.Points[0].X,
+                                 stroke.Points[0].Y), r, r);
+            }
+            return;
+        }
+        var segs = ShapeGeometry.Segments(stroke);
+        if (segs.Count == 0 && stroke.Points.Count > 0)
+        {
+            double r = Math.Max(1.5, pen.Thickness / 2);
+            dc.DrawEllipse(pen.Brush, null,
+                PageToScreen(stroke.Points[0].X,
+                             stroke.Points[0].Y), r, r);
+            return;
+        }
+        foreach (var seg in segs)
+            dc.DrawLine(pen, PageToScreen(seg.X1, seg.Y1),
+                        PageToScreen(seg.X2, seg.Y2));
     }
 
     /// <summary>Page-to-screen transform for live ink visuals.</summary>
@@ -3136,6 +3261,23 @@ public sealed partial class PageCanvas : FrameworkElement
             e.Handled = true;
             return;
         }
+        // Shape drag fed directly by stylus moves too: on the
+        // weak board the promoted mouse move can lag behind the
+        // finger, leaving the preview at its first dot. First
+        // stylus id adopts the drag; a second finger's id is
+        // ignored (duplicate promoted mouse move is idempotent:
+        // rectangle endpoint same, freehand distance-guarded).
+        if (_drag == DragMode.Shape && _liveStroke != null)
+        {
+            int id = e.StylusDevice?.Id ?? 0;
+            _shapeStylusId ??= id;
+            if (_shapeStylusId == id)
+            {
+                ShapeDragTo(e.GetPosition(this));
+                e.Handled = true;
+                return;
+            }
+        }
         base.OnStylusMove(e);
     }
 
@@ -3491,7 +3633,14 @@ public sealed partial class PageCanvas : FrameworkElement
             }
         }
         _drag = DragMode.Shape;
-        DrawLiveLayer(); // first dot this frame, not next sample
+        _diagShapeSamples = 1;
+        _diagShapePaints = 0;
+        _diagShapeStartMs = NowMs;
+        DiagnosticsLog.ShapeSample();
+        _recognizedPreview = null;
+        _lastRecognizeCount = 0;
+        _shapeStylusId = null;
+        DrawLiveLayer(); // first dot synchronously, not next sample
     }
 
     /// <summary>Live shape drag move, shared by mouse / finger /
@@ -3500,6 +3649,8 @@ public sealed partial class PageCanvas : FrameworkElement
     private void ShapeDragTo(Point pos, double pressure = 0.5)
     {
         if (_liveStroke == null) return;
+        _diagShapeSamples++;
+        DiagnosticsLog.ShapeSample();
         var p = ScreenToPage(pos);
         bool freePath = IntelligentShapes ||
             _liveStroke.Kind is ShapeKind.Polyline or ShapeKind.Curve;
@@ -3518,30 +3669,12 @@ public sealed partial class PageCanvas : FrameworkElement
                                               _liveStroke.Points[0], end);
             SetShapeEnd(end);
         }
-        // Preview in the NEXT display frame on every profile
-        // (weak included), coalesced: mouse, finger (touch
-        // editing) and raw-pointer history samples all land here,
-        // often dozens per frame — painting + whole-canvas
-        // invalidation per sample is what starved the weak PC's
-        // render queue so no preview frame showed until lift.
-        // Points above are already updated, so the frame paint
-        // shows the latest position; never a timer/deferred queue.
+        // DIRECT synchronous preview on EVERY sample, every
+        // profile: the weak PC showed no live rectangle and only
+        // a dot/chord for intelligent shapes when this was
+        // throttled/coalesced behind the render queue.
         NoteInteraction();
-        if (GraphicsInfo.Profile.ShapePreviewImmediate)
-        {
-            // Paint now if the last paint is a frame old: on a
-            // struggling weak PC CompositionTarget.Rendering can
-            // starve behind input, so a frame-only preview may
-            // never present until lift. Immediate paint is capped
-            // to ~one per frame; extra samples coalesce to frame.
-            double now = NowMs;
-            if (now - _lastShapePaintMs >= 8)
-            {
-                _lastShapePaintMs = now;
-                DrawLiveLayer();
-            }
-            else RequestShapePreview();
-        }
+        DrawLiveLayer();
     }
 
     /// <summary>Click exactly on a table line (Pointer or Pen):
@@ -4187,6 +4320,11 @@ public sealed partial class PageCanvas : FrameworkElement
             finalSamples.AddRange(InkSmoothing.LiveTipSamples(
                 tipStart, remaining, predicted: null));
         }
+        if (_drag == DragMode.Shape)
+            DiagnosticsLog.ShapeSession(
+                stroke.Kind.ToString(), IntelligentShapes,
+                _diagShapeSamples, _diagShapePaints,
+                stroke.Points.Count, NowMs - _diagShapeStartMs);
         _liveStroke = null;
         ClearLiveInk();
         DrawLiveLayer(); // preview off: committed stroke replaces it
@@ -5788,7 +5926,11 @@ public sealed partial class PageCanvas : FrameworkElement
         double allowance = _eraseGate.Allowance(
             NowMs, budget, _eraseFrameIntervalMs);
         if (allowance > 0.05)
-            _eraseGate.Record(ProcessEraseQueue(allowance));
+        {
+            double eraseMs = ProcessEraseQueue(allowance);
+            _eraseGate.Record(eraseMs);
+            DiagnosticsLog.EraserProcessed(eraseMs, _eraseQueue.Count);
+        }
         // Budget spent this frame: do NOT rebuild the page-size
         // opacity mask per input sample (dozens/frame on boards —
         // that rebuild was eraser motion lag). The frame handler
@@ -5847,7 +5989,9 @@ public sealed partial class PageCanvas : FrameworkElement
             _eraseQueue.Count, _eraseCommitPending,
             _eraseFrameIntervalMs,
             GraphicsInfo.Profile.EraseBudgetScale);
-        _eraseGate.Record(ProcessEraseQueue(budget));
+        double eraseMs = ProcessEraseQueue(budget);
+        _eraseGate.Record(eraseMs);
+        DiagnosticsLog.EraserProcessed(eraseMs, _eraseQueue.Count);
         if (!_eraseQueue.IsEmpty || _eraseCurrent != null) return;
         CompositionTarget.Rendering -= OnEraseFrame;
         _eraseFrameHooked = false;
@@ -6385,6 +6529,7 @@ public sealed partial class PageCanvas : FrameworkElement
     private void EraseAt(Point screenPos)
     {
         _eraserPos = screenPos;
+        DiagnosticsLog.EraserSample(_eraseQueue.Count);
         switch (EraserMode)
         {
             case EraserMode.ClearAll:
