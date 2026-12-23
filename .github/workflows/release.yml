@@ -36,6 +36,15 @@ jobs:
           -p:EnableCompressionInSingleFile=true
           -o publish
 
+      - name: Publish 32-bit win-x86
+        run: >
+          dotnet publish AnyInk.csproj -c Release -r win-x86
+          --self-contained true
+          -p:PublishSingleFile=true
+          -p:IncludeNativeLibrariesForSelfExtract=true
+          -p:EnableCompressionInSingleFile=true
+          -o publish-x86
+
       - name: Legacy asset copy for pre-rename updater
         shell: pwsh
         run: |
@@ -43,6 +52,7 @@ jobs:
           # AhsAnnotate.exe; without this copy they never see updates.
           Copy-Item publish/AnyInk.exe publish/AhsAnnotate.exe
           Copy-Item publish/AnyInk.exe publish/AnyInk-Portable.exe
+          Copy-Item publish-x86/AnyInk.exe publish/AnyInk-Portable-x86.exe
 
       - name: Build installer (Inno Setup)
         shell: pwsh
@@ -59,6 +69,8 @@ jobs:
           if (-not (Test-Path $iscc)) { throw "Inno Setup 6.4.3 install failed" }
           & $iscc "/DAppVersion=$version" "/DSourceExe=..\publish\AnyInk.exe" installer\AnyInk.iss
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $iscc "/DAppVersion=$version" "/DArch=x86" "/DSourceExe=..\publish-x86\AnyInk.exe" installer\AnyInk.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Create or update GitHub Release with assets
         env:
@@ -66,7 +78,8 @@ jobs:
         shell: pwsh
         run: |
           $assets = @('publish/AnyInk-Portable.exe', 'publish/AnyInk.exe', 'publish/AhsAnnotate.exe',
-                      'installer/Output/AnyInk-Setup.exe')
+                      'publish/AnyInk-Portable-x86.exe', 'installer/Output/AnyInk-Setup.exe',
+            'installer/Output/AnyInk-Setup-x86.exe')
           gh release view $env:GITHUB_REF_NAME *> $null
           if ($LASTEXITCODE -eq 0) {
             gh release upload $env:GITHUB_REF_NAME $assets --clobber
@@ -75,3 +88,4 @@ jobs:
               --title "AnyInk $env:GITHUB_REF_NAME" `
               --generate-notes
           }
+          
