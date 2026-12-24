@@ -45,6 +45,24 @@ jobs:
           -p:EnableCompressionInSingleFile=true
           -o publish-x86
 
+      # Installed layout (Note-like): multi-file publish, small
+      # AnyInk.exe launcher + AnyInk.dll + runtime/native DLLs
+      # separate + Resources folder. The single-file builds
+      # above remain the clearly-labelled portable/update asset.
+      - name: Publish installed multi-file layout (x64 + x86)
+        shell: pwsh
+        run: |
+          dotnet publish AnyInk.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=false -o publish-installed-x64
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          dotnet publish AnyInk.csproj -c Release -r win-x86 --self-contained true -p:PublishSingleFile=false -o publish-installed-x86
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          foreach ($dir in @('publish-installed-x64','publish-installed-x86')) {
+            New-Item -ItemType Directory -Force "$dir/Resources" | Out-Null
+            Copy-Item Assets/logo.png,Assets/icon.png,Assets/creator.jpg,Assets/AnyInk.ico,Assets/pdf-v2.ico,Assets/project.ico "$dir/Resources/"
+            Copy-Item LICENSE "$dir/LICENSE.txt"
+            Copy-Item THIRD-PARTY-NOTICES.md "$dir/"
+          }
+
       - name: Legacy asset copy for pre-rename updater
         shell: pwsh
         run: |
@@ -62,7 +80,7 @@ jobs:
           if (-not (Test-Path $iscc)) { choco install innosetup --version=6.4.3 -y --no-progress }
           # One combined installer: detects 32/64-bit and installs
           # the matching build (replaces separate Setup/Setup-x86).
-          & $iscc "/DAppVersion=$version" "/DCombined=1" "/DSourceExeX64=..\publish\AnyInk.exe" "/DSourceExeX86=..\publish-x86\AnyInk.exe" installer\AnyInk.iss
+          & $iscc "/DAppVersion=$version" "/DCombined=1" "/DMultiFile=1" "/DSourceDirX64=..\publish-installed-x64" "/DSourceDirX86=..\publish-installed-x86" installer\AnyInk.iss
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Create or update GitHub Release with assets
