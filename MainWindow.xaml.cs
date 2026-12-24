@@ -84,11 +84,14 @@ public partial class MainWindow : Window
 
     /// <summary>Undo unit: added/removed strokes, select-tool transforms,
     /// or a page insert/delete.</summary>
+    private sealed record PageColourOp(PageEntry Entry, string Before, string After);
+
     private sealed record UndoEntry(List<Stroke> Added, List<Stroke> Removed,
                                     List<TransformItem>? Transforms = null,
                                     PageOp? Page = null,
                                     List<PageOp>? Pages = null,
-                                    (int From, int To)? Move = null);
+                                    (int From, int To)? Move = null,
+                                    List<PageColourOp>? PageColours = null);
 
     private readonly string? _initialFile;
 
@@ -197,6 +200,12 @@ public partial class MainWindow : Window
         ThumbColourSwatch ??= FindName("ThumbColourSwatch") as Border;
         ThumbSelectedText ??= FindName("ThumbSelectedText") as TextBlock;
         ThumbDeleteText ??= FindName("ThumbDeleteText") as TextBlock;
+        ThumbColourText ??= FindName("ThumbColourText") as TextBlock;
+        ThumbDuplicateBtn ??= FindName("ThumbDuplicateBtn") as Button;
+        ThumbDuplicateText ??= FindName("ThumbDuplicateText") as TextBlock;
+        ThumbExportBtn ??= FindName("ThumbExportBtn") as Button;
+        ThumbExportText ??= FindName("ThumbExportText") as TextBlock;
+        ThumbAllBtn ??= FindName("ThumbAllBtn") as Button;
         LibrarySelectBtn ??= FindName("LibrarySelectBtn") as Button;
         LibraryRemoveBtn ??= FindName("LibraryRemoveBtn") as Button;
         LibraryRemoveText ??= FindName("LibraryRemoveText") as TextBlock;
@@ -208,6 +217,20 @@ public partial class MainWindow : Window
         PageColourPreview ??= FindName("PageColourPreview") as Border;
         PageColourHexBox ??= FindName("PageColourHexBox") as TextBox;
         SelectionBar ??= FindName("SelectionBar") as Border;
+        CopySelectionBtn ??= FindName("CopySelectionBtn") as Button;
+        ShapesPasteBtn ??= FindName("ShapesPasteBtn") as Button;
+        ShapesPasteText ??= FindName("ShapesPasteText") as TextBlock;
+        SelFlipLeftBtn ??= FindName("SelFlipLeftBtn") as Button;
+        SelFlipRightBtn ??= FindName("SelFlipRightBtn") as Button;
+        SelFlipUpBtn ??= FindName("SelFlipUpBtn") as Button;
+        SelFlipDownBtn ??= FindName("SelFlipDownBtn") as Button;
+        DeleteSelectionBtn ??= FindName("DeleteSelectionBtn") as Button;
+        TableColBar ??= FindName("TableColBar") as Border;
+        TableRowBar ??= FindName("TableRowBar") as Border;
+        TableColPlusBtn ??= FindName("TableColPlusBtn") as Button;
+        TableColMinusBtn ??= FindName("TableColMinusBtn") as Button;
+        TableRowPlusBtn ??= FindName("TableRowPlusBtn") as Button;
+        TableRowMinusBtn ??= FindName("TableRowMinusBtn") as Button;
         ToolbarPill ??= FindName("ToolbarPill") as Border;
         ClockText ??= FindName("ClockText") as OutlinedText;
         ClockBtn ??= FindName("ClockBtn") as Button;
@@ -234,6 +257,7 @@ public partial class MainWindow : Window
         InitializeComponent();
         EnsureNamedElements();
         InitFullscreenGuard(); // before touch-reset: logs contacts
+        InitFullscreenTransition();
         // Raw WM_POINTER fast path (Note raw-touch method, own
         // code): ink starts on the first sample, WPF touch adopts.
         if (Canvas != null) _ = new Services.RawPointerInput(this, Canvas);
@@ -438,6 +462,8 @@ public partial class MainWindow : Window
         page = Math.Clamp(page, 0, LivePageCount - 1);
         if (page == _page && ReferenceEquals(_displayedDoc, _doc) &&
             _displayedPageId == CurrentEntry?.Id) return;
+        int fromPage = _page;
+        var pageSw = System.Diagnostics.Stopwatch.StartNew();
         _page = page;
         _pendingEntryDirection = entryDirection;
         if (_activeEntry != null) _activeEntry.Page = page;
@@ -461,6 +487,7 @@ public partial class MainWindow : Window
         }
         UpdatePageUi();
         ScheduleSessionSave();
+        Services.DiagnosticsLog.Log("page", $"change {fromPage+1}->{page+1}/{LivePageCount} dir={entryDirection} ui={pageSw.ElapsedMilliseconds}ms");
         _ = RenderCurrentPageAsync();
     }
 
@@ -760,7 +787,7 @@ public partial class MainWindow : Window
     {
         _prefetchCts?.Cancel();
         var profile = Services.GraphicsInfo.Profile;
-        if (!profile.PrefetchNeighbors) return;
+        if (!_prefetchEnabled || !profile.PrefetchNeighbors) return;
         // Pixel/byte gate, not DPI: fit-width A4 is 250-275 DPI
         // (the old dpi>250 gate disabled prefetch in exactly the
         // common classroom motion). Deep-zoom neighbours whose
@@ -868,6 +895,7 @@ public partial class MainWindow : Window
                      .ToDictionary(g => g.Key, g => g.First().Thumbnail)
             : new Dictionary<string, BitmapSource?>();
         _thumbsDoc = _doc;
+        ThumbnailMultiSelectModule.PruneCheckedIds(_pages, _thumbCheckedIds);
         _thumbs.Clear();
         if (_doc == null)
         {
@@ -892,10 +920,15 @@ public partial class MainWindow : Window
                 ThumbBackground = entry.IsBlank
                     ? FrozenBrushFor(entry.FillColor)
                     : Brushes.White,
+                // Corner swatch = this page's own fill (blank) or
+                // plain white (PDF/image): never the sticky colour,
+                // so unselected pages never look recoloured.
                 SwatchBrush = FrozenBrushFor(
-                    entry.IsBlank ? entry.FillColor
-                                  : _stickyPageColor ?? "#FFFFFFFF"),
-                Thumbnail = keep.TryGetValue(entry.Id, out var bmp) ? bmp : null
+                    entry.IsBlank ? entry.FillColor : "#FFFFFFFF"),
+                // Blank pages show their exact fill brush; a cached
+                // solid bitmap could only ever be a stale colour.
+                Thumbnail = entry.IsBlank ? null
+                    : keep.TryGetValue(entry.Id, out var bmp) ? bmp : null
             });
         }
         if (ThumbsList != null) ThumbsList.ItemsSource = _thumbs;
@@ -978,6 +1011,7 @@ public partial class MainWindow : Window
                     return;
                 }
                 var entry = pages[page];
+                if (entry.IsBlank) continue; // exact fill brush shows
                 if (page < _thumbs.Count &&
                     _thumbs[page].PageId == entry.Id &&
                     _thumbs[page].Thumbnail != null)
@@ -1021,7 +1055,8 @@ public partial class MainWindow : Window
             }
             // Complete only if nothing was evicted for memory:
             // reopening then reloads the nearest missing thumbs.
-            _thumbsLoaded = _thumbs.All(t => t.Thumbnail != null);
+            _thumbsLoaded = _thumbs.All(
+                t => t.IsBlank || t.Thumbnail != null);
         }
         catch (OperationCanceledException) { }
         catch { /* thumbnails are decorative */ }
@@ -1074,13 +1109,18 @@ public partial class MainWindow : Window
 
     private void ThumbDelete_Click(object sender, RoutedEventArgs e)
     {
-        // Multi-select: one Delete removes every checked slide.
+        // Multi-select: one Delete removes exactly every checked
+        // slide of this document, resolved by stable id.
+        ThumbnailMultiSelectModule.PruneCheckedIds(_pages, _thumbCheckedIds);
         if (_thumbCheckedIds.Count > 0)
         {
-            var indices = _pages
-                .Select((entry, i) => (entry, i))
-                .Where(x => _thumbCheckedIds.Contains(x.entry.Id))
-                .Select(x => x.i).ToList();
+            var ids = ThumbnailMultiSelectModule.CheckedIds(
+                _pages, _thumbCheckedIds);
+            var indices = ThumbnailMultiSelectModule
+                .DeleteIndicesByIds(_pages, ids);
+            DiagnosticsLog.Artefact(ToolArtefact.MultiPageDeleted,
+                $"selectedIds=[{ThumbnailMultiSelectModule.DescribeIds(ids)}] " +
+                $"selected={ids.Count} deleting={indices.Count}");
             DeletePagesAt(indices);
             return;
         }
@@ -1175,40 +1215,53 @@ public partial class MainWindow : Window
         ScheduleAutosave();
     }
 
-    /// <summary>Undo/redo of a multi-page delete (or any page-op batch).</summary>
+    /// <summary>Undo/redo of a page-op batch: multi-delete
+    /// (WasInsert=false) or multi-duplicate (WasInsert=true).
+    /// Undo reverses the batch, redo reapplies it; ink travels
+    /// with its page either way.</summary>
     private void ApplyPageOps(List<PageOp> ops, bool undo)
     {
-        if (undo)
+        // Insert now = redoing inserts or undoing deletes.
+        var insertOps = ops.Where(o => o.WasInsert != undo)
+                           .OrderBy(o => o.Index).ToList();
+        var removeOps = ops.Where(o => o.WasInsert == undo).ToList();
+        int target = _page;
+        if (removeOps.Count > 0)
         {
-            // Reinsert in ascending original order so positions restore.
-            foreach (var op in ops.OrderBy(o => o.Index))
+            var removeIndices = removeOps
+                .Select(o => _pages.FindIndex(p => p.Id == o.Entry.Id))
+                .Where(i => i >= 0).OrderBy(i => i).ToList();
+            if (removeIndices.Count > 0)
+                target = PageSequence.TargetAfterMultiDelete(
+                    removeIndices, _page, _pages.Count);
+            foreach (var op in removeOps)
             {
-                int index = Math.Clamp(op.Index, 0, _pages.Count);
-                if (_pages.All(p => p.Id != op.Entry.Id))
-                    _pages.Insert(index, op.Entry);
-                foreach (var stroke in op.PageStrokes)
-                    if (!_strokes.Contains(stroke)) _strokes.Add(stroke);
-            }
-            int first = Math.Clamp(ops.Min(o => o.Index), 0,
-                Math.Max(0, _pages.Count - 1));
-            AfterSequenceChanged(first);
-        }
-        else
-        {
-            int target = PageSequence.TargetAfterMultiDelete(
-                ops.Select(o => _pages.FindIndex(p => p.Id == o.Entry.Id))
-                   .Where(i => i >= 0).OrderBy(i => i).ToList(),
-                _page, _pages.Count);
-            foreach (var op in ops)
-            {
-                foreach (var stroke in PageSequence.StrokesFor(_strokes, op.Entry))
-                    _strokes.Remove(stroke);
+                // Remember ink drawn after a duplicate insert so
+                // redo restores it too (same rule as single insert).
+                var pageStrokes = PageSequence.StrokesFor(_strokes, op.Entry);
+                if (op.WasInsert && pageStrokes.Count > 0)
+                {
+                    op.PageStrokes.Clear();
+                    op.PageStrokes.AddRange(pageStrokes);
+                }
+                foreach (var stroke in pageStrokes) _strokes.Remove(stroke);
                 _pages.RemoveAll(p => p.Id == op.Entry.Id);
                 _thumbCheckedIds.Remove(op.Entry.Id);
             }
-            AfterSequenceChanged(Math.Clamp(target, 0,
-                Math.Max(0, _pages.Count - 1)));
         }
+        foreach (var op in insertOps)
+        {
+            int index = Math.Clamp(op.Index, 0, _pages.Count);
+            if (_pages.All(p => p.Id != op.Entry.Id))
+                _pages.Insert(index, op.Entry);
+            foreach (var stroke in op.PageStrokes)
+                if (!_strokes.Contains(stroke)) _strokes.Add(stroke);
+        }
+        if (insertOps.Count > 0)
+            target = Math.Clamp(insertOps[0].Index, 0,
+                Math.Max(0, _pages.Count - 1));
+        AfterSequenceChanged(Math.Clamp(target, 0,
+            Math.Max(0, _pages.Count - 1)));
     }
 
     /// <summary>Applies/undoes a page insert/delete from the undo stack.</summary>
@@ -1507,7 +1560,7 @@ public partial class MainWindow : Window
     private void ToggleFullscreen()
     {
         _fullscreenGuardSuppress = true;
-        try { ToggleFullscreenCore(); }
+        try { RunFullscreenTransition(ToggleFullscreenCore); }
         finally { _fullscreenGuardSuppress = false; }
     }
 
@@ -1541,20 +1594,17 @@ public partial class MainWindow : Window
 
             var monitor = FullMonitorRectDip();
             _fullscreenBounds = monitor; // guard restores exactly this
+            _fullscreen = true;
             WindowStyle = WindowStyle.None;
             ResizeMode = ResizeMode.NoResize;
             if (WindowState != WindowState.Normal)
                 WindowState = WindowState.Normal; // un-maximize so bounds apply
-            Left = monitor.Left;
-            Top = monitor.Top;
-            Width = monitor.Width;
-            Height = monitor.Height;
             // Cover the taskbar even if Explorer reasserts it; restored on exit.
             Topmost = true;
-            _fullscreen = true;
-            Services.WindowsTouchGestures.Acquire("fullscreen");
-            Services.WindowsTouchGestures.Apply(System.Windows.PresentationSource.FromVisual(this) as System.Windows.Interop.HwndSource, "fullscreen");
-            ReclampAfterResize();
+            // ONE bounds+z-order commit, redraw suppressed by the
+            // transition wrapper: no black/split intermediate frame.
+            // Gesture registry work is deferred past presentation.
+            SetWindowBoundsAtomic(monitor, topmost: true);
 
             // Fullscreen default by page orientation: portrait
             // VerticalOnly, landscape Locked. Prior mode is saved
@@ -1569,38 +1619,24 @@ public partial class MainWindow : Window
         }
         else
         {
-            Topmost = _prevTopmost;
-            WindowStyle = _prevStyle;
-            ResizeMode = _prevResize;
-            if (_prevState == WindowState.Maximized)
-            {
-                // Restore normal bounds first, then maximize, so Windows
-                // remembers the right restore rectangle.
-                Left = _prevBounds.Left;
-                Top = _prevBounds.Top;
-                Width = _prevBounds.Width;
-                Height = _prevBounds.Height;
-                WindowState = WindowState.Maximized;
-            }
-            else
-            {
-                WindowState = WindowState.Normal;
-                Left = _prevBounds.Left;
-                Top = _prevBounds.Top;
-                Width = _prevBounds.Width;
-                Height = _prevBounds.Height;
-            }
-            TopBar.Visibility = Visibility.Visible;
             // _fullscreen must clear BEFORE RefreshTabBar: it hides the
             // bar while _fullscreen is true, so refreshing first left
             // the tab bar collapsed after exiting fullscreen.
             _fullscreen = false;
-            Services.WindowsTouchGestures.Restore(System.Windows.PresentationSource.FromVisual(this) as System.Windows.Interop.HwndSource, "exit-fullscreen");
-            Services.WindowsTouchGestures.Release("exit-fullscreen");
+            Topmost = _prevTopmost;
+            WindowStyle = _prevStyle;
+            ResizeMode = _prevResize;
+            WindowState = WindowState.Normal;
+            // ONE bounds+z-order commit under redraw suppression;
+            // maximize (if that was the prior state) also happens
+            // before the single presented frame.
+            SetWindowBoundsAtomic(_prevBounds, _prevTopmost);
+            if (_prevState == WindowState.Maximized)
+                WindowState = WindowState.Maximized;
+            TopBar.Visibility = Visibility.Visible;
             RefreshTabBar(); // tab bar back: switch tabs windowed
             Canvas.ShiftOffset(0, -_fullscreenShiftApplied);
             RestoreUpdateBanner();
-            ReclampAfterResize();
 
             // Restore the pre-fullscreen mode, unless the teacher
             // manually chose one during fullscreen (it sticks).
@@ -1621,13 +1657,6 @@ public partial class MainWindow : Window
         // ⏪/⏩ tab buttons live beside zoom in fullscreen only.
         UpdateFullscreenTabButtons();
     }
-
-    /// <summary>After the window resize settles, re-clamp the page offset
-    /// against the new viewport height so no blank space can show. Zoom
-    /// and position are otherwise untouched.</summary>
-    private void ReclampAfterResize() =>
-        Dispatcher.BeginInvoke(() => Canvas.ShiftOffset(0, 0),
-            System.Windows.Threading.DispatcherPriority.Loaded);
 
     /// <summary>Full bounds (taskbar included) of the monitor this window
     /// is on, in WPF device-independent units.</summary>
@@ -1682,21 +1711,35 @@ public partial class MainWindow : Window
         }
     }
 
-    private async Task ExportPdf_ClickAsync()
+    private async Task ExportPdf_ClickAsync(bool selectedOnly = false)
     {
         if (_doc == null) return;
         Canvas?.FlushEraseAndFinalize();
+        if (selectedOnly)
+            ThumbnailMultiSelectModule.PruneCheckedIds(
+                _pages, _thumbCheckedIds);
+        var targets = selectedOnly
+            ? ThumbnailMultiSelectModule.Targets(_pages, _thumbCheckedIds,
+                  (ThumbsList?.SelectedIndex ?? -1) >= 0
+                      ? ThumbsList!.SelectedIndex : _page)
+            : new List<int>();
+        if (selectedOnly && targets.Count == 0) return;
         var dialog = new SaveFileDialog
         {
-            Title = "Export annotated PDF",
+            Title = selectedOnly
+                ? $"Export {targets.Count} selected slide(s) as PDF"
+                : "Export annotated PDF",
             Filter = "PDF files|*.pdf",
-            FileName = Path.GetFileNameWithoutExtension(_doc.DisplayName) + "-annotated.pdf"
+            FileName = Path.GetFileNameWithoutExtension(_doc.DisplayName) +
+                (selectedOnly ? "-selected-annotated.pdf" : "-annotated.pdf")
         };
         if (dialog.ShowDialog(this) != true) return;
 
         SetBusy(true, "Exporting PDF...");
-        var exportPages = _pages.Select(p => p.Clone()).ToList();
-        var exportStrokes = _strokes.Select(s => s.Clone()).ToList();
+        var (exportPages, exportStrokes) = selectedOnly
+            ? ThumbnailMultiSelectModule.ExportSubset(_pages, _strokes, targets)
+            : (_pages.Select(p => p.Clone()).ToList(),
+               _strokes.Select(s => s.Clone()).ToList());
         try
         {
             var doc = _doc;
@@ -1707,6 +1750,10 @@ public partial class MainWindow : Window
                 if (!Services.BackendWorker.TryExportPdf(doc, pages, strokes, dialog.FileName))
                     ExportService.ExportPdf(doc, pages, strokes, dialog.FileName);
             });
+            if (selectedOnly)
+                Services.DiagnosticsLog.Artefact(
+                    ToolArtefact.SelectedPagesExported,
+                    $"pages={targets.Count}");
             MessageBox.Show(this, "Annotated PDF saved:\n" + dialog.FileName,
                 "AnyInk", MessageBoxButton.OK, MessageBoxImage.Information);
         }
@@ -1766,11 +1813,36 @@ public partial class MainWindow : Window
         // Coalesce continuous style gestures (colour wheel drag,
         // brightness/thickness slider ticks on a selection): one
         // undo step per gesture, not dozens evicting real history.
+        // Page-colour wheel/brightness ticks coalesce into one
+        // undo step per gesture (same pages, <1.5 s apart): the
+        // first Before wins, the latest After wins.
+        if (entry.PageColours is { Count: > 0 } colours &&
+            _undo.Count > 0 &&
+            _undo.Peek().PageColours is { Count: > 0 } prevColours &&
+            prevColours.Select(c => c.Entry.Id)
+                .SequenceEqual(colours.Select(c => c.Entry.Id)) &&
+            (DateTime.UtcNow - _lastStyleUndoUtc).TotalMilliseconds < 1500)
+        {
+            var topColour = _undo.Pop();
+            var mergedColours = topColour.PageColours!
+                .Zip(colours, (a, b) => a with { After = b.After }).ToList();
+            _undo.Push(topColour with { PageColours = mergedColours });
+            _lastStyleUndoUtc = DateTime.UtcNow;
+            _redo.Clear();
+            UpdateUndoButtons();
+            return;
+        }
+        if (entry.PageColours is { Count: > 0 })
+            _lastStyleUndoUtc = DateTime.UtcNow;
         static bool StyleOnly(UndoEntry e) =>
             e.Added.Count == 0 && e.Removed.Count == 0 &&
             e.Page == null && e.Pages == null && e.Move == null &&
+            e.PageColours == null &&
             e.Transforms is { Count: > 0 } ts &&
-            ts.All(t => t.Before.Count == t.After.Count &&
+            ts.All(t => !t.IsFlip &&
+                        t.TableRowCountBefore == t.TableRowCountAfter &&
+                        t.TableColCountBefore == t.TableColCountAfter &&
+                        t.Before.Count == t.After.Count &&
                         t.Before.Zip(t.After).All(p =>
                             p.First.X == p.Second.X &&
                             p.First.Y == p.Second.Y));
@@ -1788,7 +1860,9 @@ public partial class MainWindow : Window
                     WidthAfter = pair.Second.WidthAfter,
                     ColorAfter = pair.Second.ColorAfter,
                     TableRowsAfter = pair.Second.TableRowsAfter,
-                    TableColsAfter = pair.Second.TableColsAfter
+                    TableColsAfter = pair.Second.TableColsAfter,
+                    TableRowCountAfter = pair.Second.TableRowCountAfter,
+                    TableColCountAfter = pair.Second.TableColCountAfter
                 }).ToList();
             _undo.Push(top with { Transforms = merged });
             _lastStyleUndoUtc = DateTime.UtcNow;
@@ -1852,6 +1926,14 @@ public partial class MainWindow : Window
             ScheduleAutosave();
             return;
         }
+        if (entry.PageColours is { } colourOps)
+        {
+            ApplyPageColours(colourOps, undo: true);
+            _redo.Push(entry);
+            UpdateUndoButtons();
+            ScheduleAutosave();
+            return;
+        }
         foreach (var s in entry.Added) _strokes.Remove(s);
         foreach (var s in entry.Removed) _strokes.Add(s);
         if (entry.Transforms != null)
@@ -1866,6 +1948,10 @@ public partial class MainWindow : Window
                 if (t.TableColsBefore != null)
                     t.Stroke.TableColPositions =
                         new List<double>(t.TableColsBefore);
+                if (t.TableRowCountBefore != null)
+                    t.Stroke.TableRows = t.TableRowCountBefore.Value;
+                if (t.TableColCountBefore != null)
+                    t.Stroke.TableCols = t.TableColCountBefore.Value;
             }
         _redo.Push(entry);
         RefreshCanvasStrokes();
@@ -1902,6 +1988,14 @@ public partial class MainWindow : Window
             ScheduleAutosave();
             return;
         }
+        if (entry.PageColours is { } colourOps)
+        {
+            ApplyPageColours(colourOps, undo: false);
+            _undo.Push(entry);
+            UpdateUndoButtons();
+            ScheduleAutosave();
+            return;
+        }
         foreach (var s in entry.Removed) _strokes.Remove(s);
         foreach (var s in entry.Added) _strokes.Add(s);
         if (entry.Transforms != null)
@@ -1916,6 +2010,10 @@ public partial class MainWindow : Window
                 if (t.TableColsAfter != null)
                     t.Stroke.TableColPositions =
                         new List<double>(t.TableColsAfter);
+                if (t.TableRowCountAfter != null)
+                    t.Stroke.TableRows = t.TableRowCountAfter.Value;
+                if (t.TableColCountAfter != null)
+                    t.Stroke.TableCols = t.TableColCountAfter.Value;
             }
         _undo.Push(entry);
         RefreshCanvasStrokes();

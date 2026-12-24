@@ -7,19 +7,20 @@ public enum CompassReleaseAction
     /// the next press-drag sweeps the arc (precise two-step placement).</summary>
     ArmForSweep,
 
-    /// <summary>Draw the circle/arc ink and put the compass away
-    /// (one-shot: back to the previous tool, no menu revisit).</summary>
+    /// <summary>Draw the circle/arc ink. The compass itself stays
+    /// selected and re-arms for the next use.</summary>
     CompleteInk,
 
-    /// <summary>Nothing drawn; compass is put away.</summary>
-    Cancel
+    /// <summary>Nothing drawn, but the compass still stays selected
+    /// until explicitly unselected or another tool/shape is chosen.</summary>
+    NoInkStaySelected
 }
 
 /// <summary>
-/// Pure compass gesture maths (no WPF), so the one-shot flow AhsAn asked
-/// for is unit-testable: press the centre, drag around, release — the
-/// circle/arc is ink and the compass deselects itself. A plain click on
-/// the centre instead arms the classic two-step sweep.
+/// Pure compass gesture maths (no WPF), so the sticky flow AhsAn asked
+/// for is unit-testable: press/drag/release draws the circle/arc and
+/// the compass remains selected for repeated use. A plain click on
+/// the centre arms the classic two-step sweep.
 /// </summary>
 public static class CompassGesture
 {
@@ -46,7 +47,7 @@ public static class CompassGesture
         if (sweepPress)
             return radiusPt >= MinRadiusPt
                 ? CompassReleaseAction.CompleteInk
-                : CompassReleaseAction.Cancel;
+                : CompassReleaseAction.NoInkStaySelected;
         if (radiusPt < MinRadiusPt || dragScreenDip < ClickSlopDip)
             return CompassReleaseAction.ArmForSweep;
         return CompassReleaseAction.CompleteInk;

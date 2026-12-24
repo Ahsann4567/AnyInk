@@ -66,6 +66,7 @@
                     <ColumnDefinition Width="Auto"/>
                     <ColumnDefinition Width="Auto"/>
                     <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="Auto"/>
                 </Grid.ColumnDefinitions>
 
                 <!-- Corner File menu (touch-friendly items, shortcuts
@@ -123,6 +124,10 @@
                                   ToolTip="Create/repair Desktop shortcut + PDF Open with"
                                   Click="Shortcut_Click"/>
                         <Separator Style="{StaticResource FileMenuSeparator}"/>
+                        <MenuItem Header="Settings"
+                                  Style="{StaticResource FileMenuItem}"
+                                  ToolTip="Thumb/palm eraser, clock, prefetch and other on/off choices"
+                                  Click="Settings_Click"/>
                         <MenuItem Header="About"
                                   Style="{StaticResource FileMenuItem}"
                                   ToolTip="About AnyInk — version, updates, creator"
@@ -189,7 +194,12 @@
                         <TextBlock x:Name="ClockBtnText" Text="Clock: On" Margin="7,0,0,0"/>
                     </StackPanel>
                 </Button>
-                <Button Grid.Column="7" Style="{StaticResource ToolButton}" Margin="8,0,0,0"
+                <Button x:Name="SettingsBtn" Grid.Column="7" Style="{StaticResource LabelButton}"
+                        Margin="8,0,0,0" ToolTip="Settings — on/off choices for this PC"
+                        Click="Settings_Click">
+                    <TextBlock Text="Settings"/>
+                </Button>
+                <Button Grid.Column="8" Style="{StaticResource ToolButton}" Margin="8,0,0,0"
                         ToolTip="Fullscreen (F11)" Click="Fullscreen_Click">
                     <Path Data="{StaticResource IconFullscreen}" Width="20" Height="20" Stretch="Uniform"
                           Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
@@ -317,19 +327,19 @@
                             </Grid.ColumnDefinitions>
                             <Button x:Name="ThumbSelectBtn" Style="{StaticResource LabelButton}"
                                     Content="☑ Select" MinHeight="40" FontSize="13" Margin="0,0,4,0"
-                                    ToolTip="Select many slides, then delete them together"
+                                    ToolTip="Select many slides, then colour, duplicate, export or delete them together"
                                     Click="ThumbSelect_Click"/>
                             <Button x:Name="ThumbColourBtn" Grid.Column="1"
                                     Style="{StaticResource LabelButton}" MinHeight="40"
                                     FontSize="13" Margin="4,0,0,0"
-                                    ToolTip="Page colour: recolours an added blank page and sets the colour for new pages"
+                                    ToolTip="Page colour: recolours checked blank pages together (or the selected blank page) and sets the colour for new pages"
                                     Click="ThumbColour_Click">
                                 <StackPanel Orientation="Horizontal">
                                     <Border x:Name="ThumbColourSwatch" Width="22" Height="22"
                                             CornerRadius="11" Background="White"
                                             BorderBrush="White" BorderThickness="1.5"
                                             VerticalAlignment="Center"/>
-                                    <TextBlock Text="Colour" Margin="7,0,0,0" VerticalAlignment="Center"/>
+                                    <TextBlock x:Name="ThumbColourText" Text="Colour" Margin="7,0,0,0" VerticalAlignment="Center"/>
                                 </StackPanel>
                             </Button>
                         </Grid>
@@ -357,6 +367,31 @@
                                     <TextBlock x:Name="ThumbDeleteText" Text="Delete" Margin="6,0,0,0" VerticalAlignment="Center"/>
                                 </StackPanel>
                             </Button>
+                        </Grid>
+                        <Grid Margin="0,8,0,0">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="*"/>
+                            </Grid.ColumnDefinitions>
+                            <Button x:Name="ThumbDuplicateBtn" Style="{StaticResource LabelButton}"
+                                    MinHeight="40" FontSize="12.5" Margin="0,0,3,0"
+                                    ToolTip="Duplicate checked slide(s) with their ink (or the selected slide); Ctrl+Z undoes"
+                                    Click="ThumbDuplicate_Click">
+                                <TextBlock x:Name="ThumbDuplicateText" Text="Duplicate"/>
+                            </Button>
+                            <Button x:Name="ThumbExportBtn" Grid.Column="1"
+                                    Style="{StaticResource LabelButton}" MinHeight="40"
+                                    FontSize="12.5" Margin="3,0,3,0"
+                                    ToolTip="Export checked slide(s) only as an annotated PDF (or the selected slide)"
+                                    Click="ThumbExportSelected_Click">
+                                <TextBlock x:Name="ThumbExportText" Text="Export"/>
+                            </Button>
+                            <Button x:Name="ThumbAllBtn" Grid.Column="2"
+                                    Style="{StaticResource LabelButton}" Content="All"
+                                    MinHeight="40" FontSize="12.5" Margin="3,0,0,0"
+                                    ToolTip="Check every slide; tap again to clear the checks"
+                                    Click="ThumbAll_Click"/>
                         </Grid>
                     </StackPanel>
                     <StackPanel DockPanel.Dock="Bottom" Margin="0,8,0,0">
@@ -704,6 +739,24 @@
                                 HorizontalAlignment="Right" Content="✕" FontSize="14"
                                 ToolTip="Close" Click="ClosePopovers_Click"/>
                     </Grid>
+                    <!-- Paste copied shape/table/ink (ClipboardModule):
+                         copy on one page, open Shapes on another page,
+                         paste here. Shown only when clipboard holds ink. -->
+                    <Button x:Name="ShapesPasteBtn" Style="{StaticResource AccentButton}"
+                            Visibility="Collapsed" MinHeight="48" Margin="0,8,0,2"
+                            HorizontalContentAlignment="Center" VerticalContentAlignment="Center"
+                            ToolTip="Paste the copied shape/table here (Ctrl+V)"
+                            Click="ShapesPaste_Click">
+                        <StackPanel Orientation="Horizontal">
+                            <Path Data="{StaticResource IconPaste}" Width="20" Height="20" Stretch="Uniform"
+                                  Stroke="White" StrokeThickness="2" StrokeLineJoin="Round"
+                                  StrokeStartLineCap="Round" StrokeEndLineCap="Round"
+                                  Fill="Transparent" VerticalAlignment="Center"/>
+                            <TextBlock x:Name="ShapesPasteText" Text="Paste copied shape"
+                                       FontSize="14" FontWeight="Bold"
+                                       Margin="9,0,0,0" VerticalAlignment="Center"/>
+                        </StackPanel>
+                    </Button>
                     <Grid Margin="0,4,0,0">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="*"/>
@@ -738,54 +791,6 @@
                                     BorderThickness="1" CornerRadius="12" Padding="6"
                                     Margin="0,8,0,0">
                                 <UniformGrid x:Name="ShapePanel" Columns="5"/>
-                            </Border>
-                            <Border x:Name="TablePanel" Visibility="Collapsed"
-                                    Background="#0A101F" BorderBrush="{StaticResource BorderBrush2}"
-                                    BorderThickness="1" CornerRadius="12" Padding="10"
-                                    Margin="0,8,0,0">
-                                <StackPanel>
-                                    <TextBlock Text="Table" Foreground="{StaticResource TextBrush}"
-                                               FontSize="14" FontWeight="Bold"/>
-                                    <Grid Margin="0,8,0,0">
-                                        <Grid.ColumnDefinitions>
-                                            <ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/>
-                                            <ColumnDefinition Width="52"/><ColumnDefinition Width="Auto"/>
-                                        </Grid.ColumnDefinitions>
-                                        <TextBlock Text="Rows" Foreground="{StaticResource TextBrush}"
-                                                   FontSize="14" VerticalAlignment="Center"/>
-                                        <Button x:Name="TableRowsMinus" Grid.Column="1" Content="−"
-                                                Style="{StaticResource LabelButton}" Width="52" MinHeight="52" FontSize="20"/>
-                                        <TextBlock x:Name="TableRowsValue" Grid.Column="2" Text="3"
-                                                   Foreground="{StaticResource TextBrush}" FontSize="18"
-                                                   FontWeight="Bold" HorizontalAlignment="Center"
-                                                   VerticalAlignment="Center"/>
-                                        <Button x:Name="TableRowsPlus" Grid.Column="3" Content="+"
-                                                Style="{StaticResource LabelButton}" Width="52" MinHeight="52" FontSize="20"/>
-                                    </Grid>
-                                    <Grid Margin="0,6,0,0">
-                                        <Grid.ColumnDefinitions>
-                                            <ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/>
-                                            <ColumnDefinition Width="52"/><ColumnDefinition Width="Auto"/>
-                                        </Grid.ColumnDefinitions>
-                                        <TextBlock Text="Columns" Foreground="{StaticResource TextBrush}"
-                                                   FontSize="14" VerticalAlignment="Center"/>
-                                        <Button x:Name="TableColsMinus" Grid.Column="1" Content="−"
-                                                Style="{StaticResource LabelButton}" Width="52" MinHeight="52" FontSize="20"/>
-                                        <TextBlock x:Name="TableColsValue" Grid.Column="2" Text="3"
-                                                   Foreground="{StaticResource TextBrush}" FontSize="18"
-                                                   FontWeight="Bold" HorizontalAlignment="Center"
-                                                   VerticalAlignment="Center"/>
-                                        <Button x:Name="TableColsPlus" Grid.Column="3" Content="+"
-                                                Style="{StaticResource LabelButton}" Width="52" MinHeight="52" FontSize="20"/>
-                                    </Grid>
-                                    <Button x:Name="TableCreateBtn" Content="Create table"
-                                            Style="{StaticResource LabelButton}" MinHeight="52"
-                                            Margin="0,10,0,0" FontSize="15" FontWeight="Bold"
-                                            ToolTip="Create the table on the page, then drag inside it to move (Shapes stays selected)"/>
-                                    <TextBlock Text="Or drag on the page to size it. Drag inside the table to move it; handles resize it."
-                                               Foreground="{StaticResource MutedBrush}" FontSize="11.5"
-                                               Margin="2,7,0,0" TextWrapping="Wrap"/>
-                                </StackPanel>
                             </Border>
                             <Button x:Name="IntelligentToggleBtn" Style="{StaticResource LabelButton}"
                                     MinHeight="46" Margin="0,8,0,0" FontSize="13"
@@ -1222,7 +1227,7 @@
                             ToolTip="Partial erase: only the part you touch is erased, the rest of the stroke stays"
                             Click="EraserPartial_Click">
                         <StackPanel Orientation="Horizontal">
-                            <Path Data="{StaticResource IconEraser}" Width="26" Height="26" Stretch="Uniform" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="1.9" StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Fill="Transparent" VerticalAlignment="Center"/>
+                            <Path Data="{StaticResource IconEraserPartial}" Width="26" Height="26" Stretch="Uniform" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="1.9" StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Fill="Transparent" VerticalAlignment="Center"/>
                             <StackPanel Margin="12,0,0,0" VerticalAlignment="Center">
                                 <TextBlock Text="Partial" FontWeight="Bold" FontSize="13.5"/>
                                 <TextBlock Text="Only the touched part is erased" FontSize="11.5" Opacity="0.75"/>
@@ -1234,7 +1239,7 @@
                             ToolTip="Stroke erase: touching a stroke removes the whole stroke"
                             Click="EraserStroke_Click">
                         <StackPanel Orientation="Horizontal">
-                            <Path Data="{StaticResource IconEraser}" Width="26" Height="26" Stretch="Uniform" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="1.9" StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Fill="Transparent" VerticalAlignment="Center"/>
+                            <Path Data="{StaticResource IconEraserStroke}" Width="26" Height="26" Stretch="Uniform" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="1.9" StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Fill="Transparent" VerticalAlignment="Center"/>
                             <StackPanel Margin="12,0,0,0" VerticalAlignment="Center">
                                 <TextBlock Text="Whole stroke" FontWeight="Bold" FontSize="13.5"/>
                                 <TextBlock Text="Touch a stroke to remove it all" FontSize="11.5" Opacity="0.75"/>
@@ -1246,7 +1251,7 @@
                             ToolTip="Clear all: one tap clears all ink on this page (Ctrl+Z brings it back)"
                             Click="EraserClear_Click">
                         <StackPanel Orientation="Horizontal">
-                            <Path Data="{StaticResource IconClearInk}" Width="26" Height="26" Stretch="Uniform" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="1.9" StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Fill="Transparent" VerticalAlignment="Center"/>
+                            <Path Data="{StaticResource IconEraserClear}" Width="26" Height="26" Stretch="Uniform" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="1.9" StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Fill="Transparent" VerticalAlignment="Center"/>
                             <StackPanel Margin="12,0,0,0" VerticalAlignment="Center">
                                 <TextBlock Text="Clear all" FontWeight="Bold" FontSize="13.5"/>
                                 <TextBlock Text="One tap clears the whole page" FontSize="11.5" Opacity="0.75"/>
@@ -1258,20 +1263,11 @@
                             ToolTip="Clear whole annotation: removes annotation from every page of the document (asks twice, Ctrl+Z brings it back)"
                             Click="EraserClearWhole_Click">
                         <StackPanel Orientation="Horizontal">
-                            <Path Data="{StaticResource IconClearInk}" Width="26" Height="26" Stretch="Uniform" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="1.9" StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Fill="Transparent" VerticalAlignment="Center"/>
+                            <Path Data="{StaticResource IconEraserClearWhole}" Width="26" Height="26" Stretch="Uniform" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="1.9" StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Fill="Transparent" VerticalAlignment="Center"/>
                             <StackPanel Margin="12,0,0,0" VerticalAlignment="Center">
                                 <TextBlock Text="Clear whole annotation" FontWeight="Bold" FontSize="13.5"/>
                                 <TextBlock Text="Every page of the document" FontSize="11.5" Opacity="0.75"/>
                             </StackPanel>
-                        </StackPanel>
-                    </Button>
-                    <Button x:Name="ThumbEraserBtn" Style="{StaticResource LabelButton}"
-                            MinHeight="58" Margin="0,7,0,0" HorizontalContentAlignment="Left"
-                            ToolTip="Thumb eraser: rub with one thumb/finger pad to erase. Off by default; turn on only if you want it"
-                            Click="ThumbEraser_Click">
-                        <StackPanel Margin="12,0,0,0" VerticalAlignment="Center">
-                            <TextBlock x:Name="ThumbEraserText" Text="Thumb eraser: Off" FontWeight="Bold" FontSize="13.5"/>
-                            <TextBlock Text="Rub with one thumb to erase (optional)" FontSize="11.5" Opacity="0.75"/>
                         </StackPanel>
                     </Button>
                 </StackPanel>
@@ -1317,6 +1313,65 @@
             </Border>
 
             <!-- About -->
+            <!-- Settings: teacher/PC on-off choices, persisted -->
+            <Border x:Name="SettingsOverlay" Visibility="Collapsed" HorizontalAlignment="Center"
+                    VerticalAlignment="Center" Width="440"
+                    Background="{StaticResource PanelBrush}" BorderBrush="{StaticResource BorderBrush2}"
+                    BorderThickness="1" CornerRadius="18" Padding="26,22">
+                <Border.Effect>
+                    <DropShadowEffect BlurRadius="30" ShadowDepth="7" Opacity="0.55" Color="Black"/>
+                </Border.Effect>
+                <StackPanel>
+                    <TextBlock Text="Settings" Foreground="{StaticResource TextBrush}"
+                               FontSize="19" FontWeight="Bold"/>
+                    <TextBlock Text="Turn things on or off for your need and this PC. Choices are saved."
+                               Foreground="{StaticResource MutedBrush}" FontSize="12.5"
+                               TextWrapping="Wrap" Margin="0,5,0,6"/>
+                        <Button Style="{StaticResource LabelButton}" MinHeight="52" Margin="0,6,0,0"
+                                HorizontalContentAlignment="Left" Padding="16,8"
+                                ToolTip="One large thumb/finger rub erases. Off by default." Click="SettingThumb_Click">
+                            <TextBlock x:Name="SetThumbText" Text="Thumb eraser: Off" FontWeight="Bold" FontSize="14"/>
+                        </Button>
+                        <Button Style="{StaticResource LabelButton}" MinHeight="52" Margin="0,6,0,0"
+                                HorizontalContentAlignment="Left" Padding="16,8"
+                                ToolTip="Two-finger rub / palm duster while pen is selected." Click="SettingPalm_Click">
+                            <TextBlock x:Name="SetPalmText" Text="Palm erase (two fingers): On" FontWeight="Bold" FontSize="14"/>
+                        </Button>
+                        <Button Style="{StaticResource LabelButton}" MinHeight="52" Margin="0,6,0,0"
+                                HorizontalContentAlignment="Left" Padding="16,8"
+                                ToolTip="Time at top-right, also in fullscreen." Click="SettingClock_Click">
+                            <TextBlock x:Name="SetClockText" Text="Clock: On" FontWeight="Bold" FontSize="14"/>
+                        </Button>
+                        <Button Style="{StaticResource LabelButton}" MinHeight="52" Margin="0,6,0,0"
+                                HorizontalContentAlignment="Left" Padding="16,8"
+                                ToolTip="Rough freehand shapes snap to perfect shapes." Click="SettingIntelligent_Click">
+                            <TextBlock x:Name="SetIntelligentText" Text="Intelligent shapes: On" FontWeight="Bold" FontSize="14"/>
+                        </Button>
+                        <Button Style="{StaticResource LabelButton}" MinHeight="52" Margin="0,6,0,0"
+                                HorizontalContentAlignment="Left" Padding="16,8"
+                                ToolTip="Mirror the bottom toolbar left-right." Click="SettingFlip_Click">
+                            <TextBlock x:Name="SetFlipText" Text="Toolbar flipped: Off" FontWeight="Bold" FontSize="14"/>
+                        </Button>
+                        <Button Style="{StaticResource LabelButton}" MinHeight="52" Margin="0,6,0,0"
+                                HorizontalContentAlignment="Left" Padding="16,8"
+                                ToolTip="Prepare neighbouring pages ahead. Off saves RAM/CPU on weak PCs." Click="SettingPrefetch_Click">
+                            <TextBlock x:Name="SetPrefetchText" Text="Next-page prefetch: On" FontWeight="Bold" FontSize="14"/>
+                        </Button>
+                        <Button Style="{StaticResource LabelButton}" MinHeight="52" Margin="0,6,0,0"
+                                HorizontalContentAlignment="Left" Padding="16,8"
+                                ToolTip="Sharpen committed ink while idle. Off keeps plain vector ink." Click="SettingPolish_Click">
+                            <TextBlock x:Name="SetPolishText" Text="Ink polish (idle): On" FontWeight="Bold" FontSize="14"/>
+                        </Button>
+                        <Button Style="{StaticResource LabelButton}" MinHeight="52" Margin="0,6,0,0"
+                                HorizontalContentAlignment="Left" Padding="16,8"
+                                ToolTip="Save problem data to send for support." Click="SettingDiagnostics_Click">
+                            <TextBlock x:Name="SetDiagnosticsText" Text="Diagnostics log: On" FontWeight="Bold" FontSize="14"/>
+                        </Button>
+                    <Button Style="{StaticResource AccentButton}" Content="Close"
+                            MinHeight="52" Margin="0,14,0,0" Click="SettingsClose_Click"/>
+                </StackPanel>
+            </Border>
+
             <Border x:Name="AboutOverlay" Visibility="Collapsed" HorizontalAlignment="Center"
                     VerticalAlignment="Center" Width="430"
                     Background="{StaticResource PanelBrush}" BorderBrush="{StaticResource BorderBrush2}"
@@ -1446,41 +1501,75 @@
                 </StackPanel>
             </Border>
 
-            <!-- Selection actions: small icons stacked vertically at
-                 the right corner of the selected shape/art itself,
-                 following it (teacher: not a bottom bar). -->
+            <!-- Selection actions (SelectionBarModule): JUST the
+                 icons, no black shade plate / round bubble behind
+                 them. Filled glossy 3D glyphs (MakeGlossyToolIcon)
+                 stay clear on white and dark pages. Copy click
+                 replaces its own slot icon with Paste; Shapes
+                 Paste remains too.
+                 Flip creates adjacent mirrored shape touching. -->
             <Border x:Name="SelectionBar" Visibility="Collapsed"
                     HorizontalAlignment="Left" VerticalAlignment="Top"
-                    Background="{StaticResource PanelBrush}" BorderBrush="{StaticResource AccentBrush}"
-                    BorderThickness="1.5" CornerRadius="14" Padding="5">
-                <Border.Effect>
-                    <DropShadowEffect BlurRadius="20" ShadowDepth="4" Opacity="0.55" Color="Black"/>
-                </Border.Effect>
+                    Background="Transparent" BorderThickness="0" Padding="0">
                 <StackPanel Orientation="Vertical">
-                    <Button Style="{StaticResource ToolButton}" Width="44" Height="44"
-                            ToolTip="Duplicate beside the original (Ctrl+D)"
-                            Click="DuplicateSelection_Click">
-                        <Path Data="{StaticResource IconDuplicate}" Width="21" Height="21" Stretch="Uniform"
-                              Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
-                              StrokeThickness="1.9" StrokeLineJoin="Round" StrokeStartLineCap="Round"
-                              StrokeEndLineCap="Round" Fill="Transparent"/>
+                    <Button x:Name="CopySelectionBtn" Style="{StaticResource IconOnlyButton}" Width="34" Height="34"
+                            ToolTip="Copy to clipboard (Ctrl+C)"
+                            Click="CopySelection_Click">
+                        <Path Data="{StaticResource IconCopy}" Width="21" Height="21" Stretch="Uniform"
+                              Stroke="#2563EB" StrokeThickness="2.2" StrokeLineJoin="Round"
+                              StrokeStartLineCap="Round" StrokeEndLineCap="Round" Fill="Transparent">
+                            <Path.Effect><DropShadowEffect BlurRadius="3" ShadowDepth="1" Opacity="0.55" Color="White"/></Path.Effect>
+                        </Path>
                     </Button>
-                    <Button Style="{StaticResource ToolButton}" Width="44" Height="44"
-                            ToolTip="Delete selected ink (Delete key)"
-                            Click="DeleteSelection_Click">
+                    <Button x:Name="SelFlipLeftBtn" Style="{StaticResource IconOnlyButton}" Width="34" Height="34"
+                            ToolTip="Flip Left: mirrored shape on the left, touching"
+                            Click="FlipLeft_Click"/>
+                    <Button x:Name="SelFlipRightBtn" Style="{StaticResource IconOnlyButton}" Width="34" Height="34"
+                            ToolTip="Flip Right: mirrored shape on the right, touching"
+                            Click="FlipRight_Click"/>
+                    <Button x:Name="SelFlipUpBtn" Style="{StaticResource IconOnlyButton}" Width="34" Height="34"
+                            ToolTip="Flip Up: mirrored shape above, touching"
+                            Click="FlipUp_Click"/>
+                    <Button x:Name="SelFlipDownBtn" Style="{StaticResource IconOnlyButton}" Width="34" Height="34"
+                            ToolTip="Flip Down: mirrored shape below, touching"
+                            Click="FlipDown_Click"/>
+                    <Button x:Name="DeleteSelectionBtn" Style="{StaticResource IconOnlyButton}" Width="34" Height="34"
+                            ToolTip="Delete selected ink (Delete key)" Click="DeleteSelection_Click">
                         <Path Data="{StaticResource IconTrash}" Width="21" Height="21" Stretch="Uniform"
-                              Stroke="#FCA5A5"
-                              StrokeThickness="1.9" StrokeLineJoin="Round" StrokeStartLineCap="Round"
-                              StrokeEndLineCap="Round" Fill="Transparent"/>
+                              Stroke="#DC2626" StrokeThickness="2.2" StrokeLineJoin="Round"
+                              StrokeStartLineCap="Round" StrokeEndLineCap="Round" Fill="Transparent">
+                            <Path.Effect><DropShadowEffect BlurRadius="3" ShadowDepth="1" Opacity="0.55" Color="White"/></Path.Effect>
+                        </Path>
                     </Button>
-                    <Button Style="{StaticResource ToolButton}" Width="44" Height="44"
-                            ToolTip="Done: deselect (Shapes stays in Shapes)"
-                            Click="DoneSelection_Click">
-                        <Path Data="{StaticResource IconCheck}" Width="21" Height="21" Stretch="Uniform"
-                              Stroke="#86EFAC"
-                              StrokeThickness="2.2" StrokeLineJoin="Round" StrokeStartLineCap="Round"
-                              StrokeEndLineCap="Round" Fill="Transparent"/>
-                    </Button>
+                </StackPanel>
+            </Border>
+
+            <!-- Selected table only (TableCornerControlsModule):
+                 filled glossy 3D + / - icons (same family/shadow
+                 as selection bar), no plate, no count. Column pair
+                 above the top-left corner, row pair left of it. -->
+            <Border x:Name="TableColBar" Visibility="Collapsed"
+                    HorizontalAlignment="Left" VerticalAlignment="Top"
+                    Background="Transparent" BorderThickness="0" Padding="0">
+                <StackPanel Orientation="Horizontal">
+                    <Button x:Name="TableColMinusBtn" Style="{StaticResource IconOnlyButton}"
+                            Width="32" Height="32" ToolTip="Remove one column (cells re-align evenly)"
+                            Click="TableColMinus_Click"/>
+                    <Button x:Name="TableColPlusBtn" Style="{StaticResource IconOnlyButton}"
+                            Width="32" Height="32" ToolTip="Add one column (cells re-align evenly)"
+                            Click="TableColPlus_Click"/>
+                </StackPanel>
+            </Border>
+            <Border x:Name="TableRowBar" Visibility="Collapsed"
+                    HorizontalAlignment="Left" VerticalAlignment="Top"
+                    Background="Transparent" BorderThickness="0" Padding="0">
+                <StackPanel Orientation="Vertical">
+                    <Button x:Name="TableRowPlusBtn" Style="{StaticResource IconOnlyButton}"
+                            Width="32" Height="32" ToolTip="Add one row (cells re-align evenly)"
+                            Click="TableRowPlus_Click"/>
+                    <Button x:Name="TableRowMinusBtn" Style="{StaticResource IconOnlyButton}"
+                            Width="32" Height="32" ToolTip="Remove one row (cells re-align evenly)"
+                            Click="TableRowMinus_Click"/>
                 </StackPanel>
             </Border>
 
@@ -1530,24 +1619,19 @@
                 </Border>
                 <Grid><Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
                     <Button x:Name="FlipLeftBtn" Grid.Column="0" Style="{StaticResource ToolButton}" Width="40" Height="48" ToolTip="Flip toolbar" Click="FlipToolbar_Click">
-                        <Canvas Width="26" Height="34">
-                            <Path Data="M 6,4 L 6,30" Stroke="White" StrokeThickness="3.2" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Fill="Transparent"/>
-                            <Path Data="M 21,11 L 13,17 L 21,23" Stroke="White" StrokeThickness="3.2" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" Fill="Transparent"/>
+                        <Canvas Width="26" Height="24">
+                            <Path Data="M 6,6 L 6,18" Stroke="White" StrokeThickness="3.2" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Fill="Transparent"/>
+                            <Path Data="M 21,6 L 13,12 L 21,18" Stroke="White" StrokeThickness="3.2" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" Fill="Transparent"/>
                         </Canvas>
                     </Button>
                     <StackPanel x:Name="ToolbarContent" Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
-                    <Border x:Name="Grip" Cursor="Hand" Padding="10,9" Margin="2,0" CornerRadius="16" BorderBrush="#59FFFFFF" BorderThickness="1"
-                            ToolTip="Tap the dots to hide the toolbar into a bubble (Ctrl+H)"
+                    <Border x:Name="Grip" Cursor="Hand" Width="36" Height="36" Margin="1,0"
+                            Background="Transparent" VerticalAlignment="Center"
+                            ToolTip="Tap icon to collapse toolbar to the side (Ctrl+H)"
                             MouseLeftButtonDown="Grip_MouseLeftButtonDown">
-                        <Border.Background><LinearGradientBrush StartPoint="0,0" EndPoint="0,1"><GradientStop Color="#94A3B8" Offset="0"/><GradientStop Color="#334155" Offset="1"/></LinearGradientBrush></Border.Background>
-                        <UniformGrid Columns="2" Rows="3">
-                            <Ellipse Width="5" Height="5" Margin="2" Fill="White"/>
-                            <Ellipse Width="5" Height="5" Margin="2" Fill="White"/>
-                            <Ellipse Width="5" Height="5" Margin="2" Fill="White"/>
-                            <Ellipse Width="5" Height="5" Margin="2" Fill="White"/>
-                            <Ellipse Width="5" Height="5" Margin="2" Fill="White"/>
-                            <Ellipse Width="5" Height="5" Margin="2" Fill="White"/>
-                        </UniformGrid>
+                        <!-- Screen bubble icon itself, installed in code
+                             from MakeGlossyToolIcon("Bubble"): icon only,
+                             no plate, no bubble-on-shape, no dots. -->
                     </Border>
 
                     <Button x:Name="PointerBtn" Style="{StaticResource ToolButton}" Tag="Pointer"
@@ -1700,9 +1784,9 @@
                     </Button>
                 </StackPanel>
                     <Button x:Name="FlipRightBtn" Grid.Column="2" Style="{StaticResource ToolButton}" Width="40" Height="48" ToolTip="Flip toolbar" Click="FlipToolbar_Click">
-                        <Canvas Width="26" Height="34">
-                            <Path Data="M 5,11 L 13,17 L 5,23" Stroke="White" StrokeThickness="3.2" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" Fill="Transparent"/>
-                            <Path Data="M 20,4 L 20,30" Stroke="White" StrokeThickness="3.2" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Fill="Transparent"/>
+                        <Canvas Width="26" Height="24">
+                            <Path Data="M 5,6 L 13,12 L 5,18" Stroke="White" StrokeThickness="3.2" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" Fill="Transparent"/>
+                            <Path Data="M 20,6 L 20,18" Stroke="White" StrokeThickness="3.2" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Fill="Transparent"/>
                         </Canvas>
                     </Button>
                 </Grid>

@@ -78,11 +78,24 @@ public static class ChromeLogic
     /// bubble tucks into the left side by default).</summary>
     public static (double X, double Y) CornerPosition(
         double elementW, double elementH, double stageW, double stageH,
-        double margin = 16)
+        double margin = 16) =>
+        BubbleSidePosition(false, elementW, elementH, stageW, stageH, margin);
+
+    /// <summary>Collapsed bubble side follows the toolbar flip
+    /// (teacher 2026-12-24): tools flipped to the right -> bubble
+    /// tucks bottom-RIGHT; normal order -> bottom-LEFT. Symmetric:
+    /// expanding returns the toolbar in the same orientation, and
+    /// collapsing again lands on the same side. A remembered Y
+    /// (teacher dragged the bubble up) is kept; X always follows
+    /// the flip side so the bubble never strands opposite.</summary>
+    public static (double X, double Y) BubbleSidePosition(
+        bool flipped, double elementW, double elementH,
+        double stageW, double stageH, double margin = 16,
+        double? rememberedY = null)
     {
-        return ClampPosition(margin,
-                             stageH - elementH - margin,
-                             elementW, elementH, stageW, stageH);
+        double x = flipped ? stageW - elementW - margin : margin;
+        double y = rememberedY ?? stageH - elementH - margin;
+        return ClampPosition(x, y, elementW, elementH, stageW, stageH);
     }
 
     /// <summary>

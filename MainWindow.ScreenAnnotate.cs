@@ -31,6 +31,15 @@ public partial class MainWindow
     /// same icon, click again in the same spot to return. Null when
     /// entered without the toolbar button visible (radial/pill).</summary>
     private Point? _screenButtonCentreDip;
+    // Exact main-window place to return to (title/top bar fixed):
+    // bounds, state, style, topmost, top/tab bar visibility.
+    private Rect _screenReturnBounds;
+    private WindowState _screenReturnState;
+    private WindowStyle _screenReturnStyle;
+    private ResizeMode _screenReturnResize;
+    private bool _screenReturnTopmost;
+    private Visibility _screenReturnTopBarVis;
+    private Visibility _screenReturnTabBarVis;
 
     private void ScreenAnnotate_Click(object sender, RoutedEventArgs e) =>
         EnterScreenAnnotateMode();
@@ -81,6 +90,14 @@ public partial class MainWindow
             // bounds/topmost while hidden, so returning restores the
             // identical fullscreen view (page, zoom, toolbar).
             _screenReturnFullscreen = _fullscreen;
+            _screenReturnBounds = new Rect(Left, Top, Width, Height);
+            _screenReturnState = WindowState;
+            _screenReturnStyle = WindowStyle;
+            _screenReturnResize = ResizeMode;
+            _screenReturnTopmost = Topmost;
+            _screenReturnTopBarVis = TopBar.Visibility;
+            _screenReturnTabBarVis = TabBar?.Visibility
+                ?? Visibility.Collapsed;
             _screenButtonCentreDip = CaptureScreenButtonCentreDip();
             ClosePopovers();
             SaveCurrentSync();
@@ -219,10 +236,7 @@ public partial class MainWindow
         if (!_screenAnnotateMode || _overlay == null || _bubble == null) return;
         _prevForeground = GetForegroundWindow();
         var rect = BubbleMonitorRectDip();
-        _overlay.Left = rect.Left;
-        _overlay.Top = rect.Top;
-        _overlay.Width = rect.Width;
-        _overlay.Height = rect.Height;
+        _overlay.SetBoundsAtomic(rect); // one commit, no shift frames
         // Same place, same icon: align the overlay Screen button to
         // the centre the main Screen button was clicked at (kept
         // across bubble minimize/reopen), at the main UI scale.
@@ -305,10 +319,47 @@ public partial class MainWindow
         // for the fullscreen case (Explorer may have reclaimed it).
         if (_screenReturnFullscreen && _fullscreen)
             Topmost = true;
-        Show();
+        // Title/top bar fixed in its place: restore the exact
+        // bounds/state/chrome captured on entering Screen, under
+        // redraw suppression, so Show() cannot present a shifted
+        // intermediate frame. (Assumption: "title bar" = main
+        // window title/top bar; overlay has no title bar, and its
+        // toolbar lift was removed separately.)
+        IntPtr hwnd = new System.Windows.Interop
+            .WindowInteropHelper(this).Handle;
+        bool suppressed = SuppressRedraw(hwnd, true);
+        try
+        {
+            TopBar.Visibility = _screenReturnTopBarVis;
+            if (TabBar != null) TabBar.Visibility = _screenReturnTabBarVis;
+            WindowStyle = _screenReturnStyle;
+            ResizeMode = _screenReturnResize;
+            if (WindowState != WindowState.Normal)
+                WindowState = WindowState.Normal;
+            double dx = Math.Abs(Left - _screenReturnBounds.Left);
+            double dy = Math.Abs(Top - _screenReturnBounds.Top);
+            if (dx > 0.5 || dy > 0.5
+                || Math.Abs(Width - _screenReturnBounds.Width) > 0.5
+                || Math.Abs(Height - _screenReturnBounds.Height) > 0.5)
+                SetWindowBoundsAtomic(_screenReturnBounds,
+                    _screenReturnTopmost);
+            if (_screenReturnState == WindowState.Maximized)
+                WindowState = WindowState.Maximized;
+            Topmost = _screenReturnFullscreen && _fullscreen
+                ? true : _screenReturnTopmost;
+            AnchorToolbar(); // flush bottom-centre, as always
+            Show();
+            UpdateLayout();
+            Services.DiagnosticsLog.Artefact(
+                Models.ToolArtefact.ScreenTitleBarFixed,
+                $"delta={dx:0.0},{dy:0.0} bounds={Left:0},{Top:0} {Width:0}x{Height:0}");
+        }
+        finally
+        {
+            if (suppressed) SuppressRedraw(hwnd, false);
+        }
         Activate();
         Focus();
-        AnchorToolbar(); // flush bottom-centre, as always
     }
 
     private void ReleaseOverlayGestureHold()

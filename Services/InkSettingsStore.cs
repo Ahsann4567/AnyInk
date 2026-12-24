@@ -69,9 +69,16 @@ public sealed class InkSettings
     /// concrete shape or toggling it off is remembered.</summary>
     public bool IntelligentIdentification { get; set; } = true;
 
-    /// <summary>Shape/geometry stroke thickness (own slider).</summary>
+    /// <summary>Shape/geometry stroke thickness (own slider, same
+    /// settled 1/2/3 preset scale as pen).</summary>
     public double ShapeThickness { get; set; } =
         InkPalette.ShapeThicknessDefault;
+    /// <summary>One-time marker for restoring shape presets to the
+    /// settled 1/2/3 (default middle 2): a saved exact old default
+    /// 4.5 resets once to 2.0; any other saved value was a deliberate
+    /// slider/circle choice and stays, and a deliberate 4.5 chosen
+    /// after this migration is never reset again.</summary>
+    public bool ShapeThicknessPresets123 { get; set; }
 
     /// <summary>Eraser behaviour: Partial / Stroke / ClearAll.</summary>
     public EraserMode EraserMode { get; set; } = EraserMode.Partial;
@@ -92,6 +99,14 @@ public sealed class InkSettings
     /// <summary>Thumb eraser (single large-contact rub): off by
     /// default, teacher opts in from the eraser options.</summary>
     public bool ThumbEraserEnabled { get; set; }
+    /// <summary>Settings toggles (teacher/PC choice, persisted):
+    /// two-finger palm erase, diagnostics log, neighbour-page
+    /// prefetch (off saves RAM/CPU on weak PCs), idle ink polish
+    /// (supersample upgrade; off keeps plain vector ink).</summary>
+    public bool PalmEraseEnabled { get; set; } = true;
+    public bool DiagnosticsEnabled { get; set; } = true;
+    public bool PrefetchEnabled { get; set; } = true;
+    public bool InkPolishEnabled { get; set; } = true;
 
     /// <summary>Apply the one-time pen-default restore (see
     /// <see cref="PenThicknessDefaultRestored"/>). Only the exact
@@ -119,6 +134,12 @@ public sealed class InkSettings
             PenThickness = InkPalette.PenThicknessDefault; // 2.0
             PenThicknessByType.Clear();
             ThicknessPresets123 = true;
+        }
+        if (!ShapeThicknessPresets123)
+        {
+            if (Math.Abs(ShapeThickness - 4.5) < 0.01)
+                ShapeThickness = InkPalette.ShapeThicknessDefault;
+            ShapeThicknessPresets123 = true;
         }
         return this;
     }

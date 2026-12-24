@@ -13,7 +13,7 @@
   #define SourceExe "..\publish\AnyInk.exe"
 #endif
 #ifndef AppVersion
-  #define AppVersion "1.0.11"
+  #define AppVersion "1.0.12"
 #endif
 ; Arch=x86 builds the 32-bit installer (AnyInk-Setup-x86.exe);
 ; default keeps the existing 64-bit installer exactly as before.
@@ -31,6 +31,22 @@
 #endif
 #ifndef SourceExeX86
   #define SourceExeX86 "..\publish-x86\AnyInk.exe"
+#endif
+; MultiFile=1: installed layout like Note — one combined
+; installer, inside everything separate (small AnyInk.exe
+; launcher, AnyInk.dll, runtime/module/native DLLs,
+; Resources folder). Requires SourceDirX64 + SourceDirX86
+; (multi-file publish folders). Portable single-file stays a
+; separate optional asset; in-app update still swaps in that
+; single-file exe, which runs standalone over this layout.
+#ifndef MultiFile
+  #define MultiFile 0
+#endif
+#ifndef SourceDirX64
+  #define SourceDirX64 "..\publish-installed-x64"
+#endif
+#ifndef SourceDirX86
+  #define SourceDirX86 "..\publish-installed-x86"
 #endif
 
 #define AppName "AnyInk"
@@ -101,7 +117,10 @@ Name: "desktopicon"; Description: "Create a &Desktop shortcut"; GroupDescription
 Name: "pdfopenwith"; Description: "Add AnyInk to the PDF and .ink project ""Open with"" menus (does not change your default PDF app)"; GroupDescription: "Integration:"; Flags: checkedonce
 
 [Files]
-#if Combined
+#if MultiFile
+Source: "{#SourceDirX64}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs; Check: Is64BitInstallMode
+Source: "{#SourceDirX86}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs; Check: not Is64BitInstallMode
+#elif Combined
 Source: "{#SourceExeX64}"; DestDir: "{app}"; DestName: "{#AppExeName}"; Flags: ignoreversion; Check: Is64BitInstallMode
 Source: "{#SourceExeX86}"; DestDir: "{app}"; DestName: "{#AppExeName}"; Flags: ignoreversion; Check: not Is64BitInstallMode
 #else

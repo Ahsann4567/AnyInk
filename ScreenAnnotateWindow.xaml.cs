@@ -72,11 +72,11 @@ public partial class ScreenAnnotateWindow : Window
         OverlayToolbar.VerticalAlignment = VerticalAlignment.Top;
         if (screenButtonCentre is not { } centre)
         {
-            // Floating, not flush-fixed: lifted off the bottom edge
-            // with fully rounded corners; drag anywhere on the bar.
+            // Flush bottom-centre exactly like the main toolbar:
+            // no lift, so the bar never shifts on entering Screen.
             OverlayToolbar.HorizontalAlignment = HorizontalAlignment.Center;
             OverlayToolbar.VerticalAlignment = VerticalAlignment.Bottom;
-            OverlayToolbar.Margin = new Thickness(0, 0, 0, 18 * uiScale);
+            OverlayToolbar.Margin = new Thickness(0);
             return;
         }
         // Measure in DESIGN units (no LayoutTransform), then scale
@@ -105,9 +105,35 @@ public partial class ScreenAnnotateWindow : Window
             centre.X, centre.Y, btnCx, btnCy,
             designSize.Width * uiScale, designSize.Height * uiScale,
             stageW, stageH);
-        // Pop up floating: lift off the flush bottom position.
-        OverlayToolbar.Margin = new Thickness(x, Math.Max(8, y - 18 * uiScale), 0, 0);
+        // Exact alignment, no lift: Screen button centre stays
+        // precisely where it was clicked, bar does not shift.
+        OverlayToolbar.Margin = new Thickness(x, y, 0, 0);
+        DiagnosticsLog.Artefact(ToolArtefact.ScreenToolbarShown,
+            $"margin={x:0},{y:0} scale={uiScale:0.00}");
     }
+
+    /// <summary>One Win32 bounds commit for the overlay window
+    /// (sequential Left/Top/Width/Height presented shifted frames).</summary>
+    internal void SetBoundsAtomic(Rect dip)
+    {
+        IntPtr hwnd = new System.Windows.Interop.WindowInteropHelper(this).Handle;
+        if (hwnd != IntPtr.Zero && OperatingSystem.IsWindows())
+        {
+            var dpi = VisualTreeHelper.GetDpi(this);
+            var (x, y, w, h) = FullscreenTransitionModule.PhysicalBounds(
+                dip.Left, dip.Top, dip.Width, dip.Height,
+                dpi.DpiScaleX, dpi.DpiScaleY);
+            if (SetWindowPos(hwnd, new IntPtr(-1), x, y, w, h,
+                    0x0020 | 0x0010 | 0x0100))
+                return;
+        }
+        Left = dip.Left; Top = dip.Top;
+        Width = dip.Width; Height = dip.Height;
+    }
+
+    [DllImport("user32.dll")]
+    private static extern bool SetWindowPos(IntPtr hwnd, IntPtr after,
+        int x, int y, int width, int height, uint flags);
 
     protected override void OnClosing(System.ComponentModel.CancelEventArgs e)
     {
@@ -469,8 +495,28 @@ public partial class ScreenAnnotateWindow : Window
             if (OverlayToolbar != null) OverlayToolbar.Effect = null;
             if (StatusPill != null) StatusPill.Effect = null;
         }
-        // Same glossy Screen icon as the main toolbar, verbatim.
+        // Same glossy 3D icons as the main toolbar, verbatim from
+        // the shared factory (thin stroke icons read ancient).
+        OvPointerBtn.Content = MainWindow.MakeGlossyToolIcon("Pointer");
+        OvPenBtn.Content = MainWindow.MakeGlossyToolIcon("Fountain");
+        OvHighlighterBtn.Content = MainWindow.MakeGlossyToolIcon("Highlighter");
+        OvEraserBtn.Content = MainWindow.MakeGlossyToolIcon("EraserPartial");
+        OvLaserBtn.Content = MainWindow.MakeGlossyToolIcon("Laser");
+        OvUndoBtn.Content = MainWindow.MakeGlossyToolIcon("Undo");
+        OvShotBtn.Content = MainWindow.MakeGlossyToolIcon("Export");
+        OvBubbleBtn.Content = MainWindow.MakeGlossyToolIcon("Bubble");
+        // Overlay collapse grip: same Screen bubble icon, icon only.
+        var collapseIcon = MainWindow.MakeGlossyToolIcon("Bubble");
+        collapseIcon.HorizontalAlignment = HorizontalAlignment.Center;
+        collapseIcon.VerticalAlignment = VerticalAlignment.Center;
+        collapseIcon.IsHitTestVisible = false;
+        OverlayGrip.Child = collapseIcon;
+        OvCloseBtn.Content = MainWindow.MakeGlossyToolIcon("Close");
         OvScreenBtn.Content = MainWindow.MakeScreenIcon();
+        // Non-tool buttons get the same hue chip as main toolbar.
+        foreach (var b in new[] { OvUndoBtn, OvClearBtn, OvShotBtn,
+                                  OvSlideBtn, OvBubbleBtn, OvCloseBtn })
+            SetActive(b, false);
         BuildColorAndThickness();
         SelectTool(OvTool.Pen);
         Ink.EraseQueueDrained += () =>
@@ -575,7 +621,7 @@ public partial class ScreenAnnotateWindow : Window
         InitOverlayGuard(); // before touch-reset: logs contacts
         Deactivated += (_, _) => ResetTouchInput();
 
-        // Drag the WHOLE toolbar (not only the six dots): on the
+        // Drag the WHOLE toolbar (not only the bubble): on the
         // board the teacher grabs the bar itself; grip-only drag
         // read as "fixed, does not float". Buttons keep their
         // clicks; a tap on the dots still collapses to the bubble.
@@ -710,11 +756,16 @@ public partial class ScreenAnnotateWindow : Window
         _toolbarDragging = false;
         _dragKind = null;
         _dragFromGrip = false;
-        // Tap on the dots collapses to the round bubble; a tap
-        // elsewhere on the bar does nothing (it is a drag handle).
-        if (wasDragging && fromGrip && ChromeLogic.IsTap(
+        // Tap on the round bubble collapses to the side bubble;
+        // a tap elsewhere on the bar does nothing (drag handle).
+        if (wasDragging && fromGrip &&
+            BubbleControlModule.TapCollapses(
                 pos.X - _gripTouchStart.X, pos.Y - _gripTouchStart.Y))
+        {
+            DiagnosticsLog.Artefact(
+                ToolArtefact.BubbleControlTapped, "screen toolbar bubble");
             MinimizeToBubbleRequested?.Invoke();
+        }
     }
     private void GripDragTo(Point pos)
     {
@@ -875,7 +926,12 @@ public partial class ScreenAnnotateWindow : Window
             return;
         CloseToAppRequested?.Invoke(); // Screen toggle off: return as-was
     }
-    private void OvBubble_Click(object sender, RoutedEventArgs e) => MinimizeToBubbleRequested?.Invoke();
+    private void OvBubble_Click(object sender, RoutedEventArgs e)
+    {
+        DiagnosticsLog.Artefact(
+            ToolArtefact.BubbleControlTapped, "screen bubble button");
+        MinimizeToBubbleRequested?.Invoke();
+    }
     private void OvClose_Click(object sender, RoutedEventArgs e) => CloseToAppRequested?.Invoke();
 
     private void OvUndo_Click(object sender, RoutedEventArgs e) => Undo();

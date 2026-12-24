@@ -18,12 +18,15 @@ namespace AhsAnnotate;
 /// Delete/Remove action then applies to every checked item.
 ///
 /// Page colour: the swatch beside the trash icon (and the panel header
-/// Colour button) opens palette + wheel. Picking a colour recolours an
-/// added blank page immediately and becomes the sticky default for all
+/// Colour button) opens palette + wheel. Picking a colour recolours
+/// every checked added blank page at once (or the selected blank page
+/// when nothing is checked) and becomes the sticky default for all
 /// subsequent Add Page until changed again (this session only; a
 /// fresh app start defaults to the slide colour again).
-/// On an original PDF page it only sets that sticky default — original
-/// content is never recoloured.
+/// On an original PDF/image page it only sets that sticky default —
+/// original content is never recoloured. Duplicate and Export use
+/// the same checked-or-selected rule (ThumbnailMultiSelectModule),
+/// so every multi-select button agrees on its targets.
 /// </summary>
 public partial class MainWindow
 {
@@ -35,11 +38,25 @@ public partial class MainWindow
     private int _thumbTapIndex = -1;
     private Point _thumbTapPos;
     private int _thumbAnchorIndex = -1;
+    private int _thumbTouchId = -1;
+    private int _thumbTouchIndex = -1;
+    private Point _thumbTouchPos;
+    private string? _thumbTouchHandledId;
+    private DateTime _thumbTouchHandledUtc = DateTime.MinValue;
     private LibraryEntry? _libraryTapEntry;
     private Point _libraryTapPos;
     private LibraryEntry? _libraryAnchorEntry;
 
-    private int _pageColourTarget = -1;
+    private List<int> _pageColourTargets = new();
+    /// <summary>Exact pages chosen when the colour panel opened,
+    /// by stable id. Apply re-resolves ids against the current
+    /// sequence, so indices shifting can never recolour a
+    /// neighbour instead of a checked page.</summary>
+    private List<string> _pageColourTargetIds = new();
+    private int _pageColourSessionChanged;
+    private int _pageColourSessionSkippedPdf;
+    private int _pageColourSessionAlready;
+    private string? _pageColourSessionColour;
     /// <summary>Selection came from compass: tapping elsewhere then
     /// deselects AND returns to pen so writing resumes at once.</summary>
     private bool _compassSelectionActive;
@@ -95,6 +112,11 @@ public partial class MainWindow
             return;
         var item = FindAncestor<ListBoxItem>(e.OriginalSource as DependencyObject);
         if (item?.DataContext is not ThumbItem thumb) return;
+        // Promoted mouse twin of a touch tap already toggled:
+        // swallow it so one board tap checks exactly once.
+        if (thumb.PageId == _thumbTouchHandledId &&
+            (DateTime.UtcNow - _thumbTouchHandledUtc).TotalMilliseconds < 700)
+            return;
         _thumbTapIndex = thumb.Index;
         _thumbTapPos = e.GetPosition(ThumbsList);
     }
@@ -125,6 +147,45 @@ public partial class MainWindow
         e.Handled = true;
     }
 
+
+    // Board touch check-toggle: handled on the touch path itself,
+    // not left to mouse promotion (ScrollViewer panning could eat
+    // the promoted mouse-up on some taps, so a tap navigated
+    // without checking and colour then hit the fallback page).
+    private void ThumbsList_PreviewTouchDown(object? sender, TouchEventArgs e)
+    {
+        _thumbTouchId = -1; _thumbTouchIndex = -1;
+        if (!_thumbSelectMode) return;
+        if (FindAncestor<Button>(e.OriginalSource as DependencyObject) != null)
+            return;
+        var item = FindAncestor<ListBoxItem>(e.OriginalSource as DependencyObject);
+        if (item?.DataContext is not ThumbItem thumb) return;
+        _thumbTouchId = e.TouchDevice.Id;
+        _thumbTouchIndex = thumb.Index;
+        _thumbTouchPos = e.GetTouchPoint(ThumbsList).Position;
+    }
+
+    private void ThumbsList_PreviewTouchMove(object? sender, TouchEventArgs e)
+    {
+        if (e.TouchDevice.Id != _thumbTouchId) return;
+        if ((e.GetTouchPoint(ThumbsList).Position - _thumbTouchPos).Length > 14)
+            _thumbTouchId = -1; // scroll drag, not a check tap
+    }
+
+    private void ThumbsList_PreviewTouchUp(object? sender, TouchEventArgs e)
+    {
+        if (e.TouchDevice.Id != _thumbTouchId || _thumbTouchIndex < 0) return;
+        int index = _thumbTouchIndex;
+        _thumbTouchId = -1; _thumbTouchIndex = -1;
+        if (!_thumbSelectMode || index >= _pages.Count) return;
+        SetThumbChecked(index, !_thumbCheckedIds.Contains(_pages[index].Id));
+        _thumbAnchorIndex = index;
+        _thumbTouchHandledId = _pages[index].Id;
+        _thumbTouchHandledUtc = DateTime.UtcNow;
+        _thumbTapIndex = -1;
+        UpdateThumbHeader();
+        e.Handled = true;
+    }
 
     // ----- Thumbnail drag reorder (mouse + touch) -----
     // Press a slide, drag it to its new place, release: the page
@@ -268,16 +329,34 @@ public partial class MainWindow
         string id = _pages[index].Id;
         if (isChecked) _thumbCheckedIds.Add(id);
         else _thumbCheckedIds.Remove(id);
-        if (index < _thumbs.Count) _thumbs[index].IsChecked = isChecked;
+        // Sync the visual by identity, never by position: the
+        // checkmark the teacher sees is the page that will act.
+        foreach (var thumb in _thumbs)
+            if (thumb.PageId == id) thumb.IsChecked = isChecked;
     }
 
     private void UpdateThumbHeader()
     {
-        int count = _thumbCheckedIds.Count;
+        // Count only checks that are pages of THIS document;
+        // stale ids (other tab/delete) are pruned, never counted.
+        ThumbnailMultiSelectModule.PruneCheckedIds(_pages, _thumbCheckedIds);
+        int count = ThumbnailMultiSelectModule
+            .CheckedIndices(_pages, _thumbCheckedIds).Count;
         if (ThumbSelectedText != null)
             ThumbSelectedText.Text = count > 0 ? $"{count} selected" : "";
         if (ThumbDeleteText != null)
             ThumbDeleteText.Text = count > 0 ? $"Delete ({count})" : "Delete";
+        if (ThumbColourText != null)
+            ThumbColourText.Text = count > 0 ? $"Colour ({count})" : "Colour";
+        if (ThumbDuplicateText != null)
+            ThumbDuplicateText.Text =
+                count > 0 ? $"Duplicate ({count})" : "Duplicate";
+        if (ThumbExportText != null)
+            ThumbExportText.Text = count > 0 ? $"Export ({count})" : "Export";
+        if (ThumbAllBtn != null)
+            ThumbAllBtn.Content =
+                ThumbnailMultiSelectModule.AllChecked(_pages, _thumbCheckedIds)
+                    ? "Clear" : "All";
         if (ThumbSelectBtn != null)
         {
             ThumbSelectBtn.Content = _thumbSelectMode ? "☑ Selecting…" : "☑ Select";
@@ -383,20 +462,37 @@ public partial class MainWindow
         OpenPageColour(selected >= 0 ? selected : _page);
     }
 
+    /// <summary>Opens page colour for every checked page when any
+    /// are checked (multi-colour), else the tapped/selected page.
+    /// A corner swatch tap on a checked page therefore recolours
+    /// the whole checked set, matching multi-delete.</summary>
     private void OpenPageColour(int index)
     {
         if (_doc == null || index < 0 || index >= _pages.Count) return;
-        _pageColourTarget = index;
-        var entry = _pages[index];
+        ThumbnailMultiSelectModule.PruneCheckedIds(_pages, _thumbCheckedIds);
+        _pageColourTargetIds = ThumbnailMultiSelectModule.TargetIds(
+            _pages, _thumbCheckedIds, index);
+        _pageColourTargets = ThumbnailMultiSelectModule.ResolveIds(
+            _pages, _pageColourTargetIds);
+        if (_pageColourTargets.Count == 0) return;
+        _pageColourSessionChanged = 0;
+        _pageColourSessionSkippedPdf = 0;
+        _pageColourSessionAlready = 0;
+        _pageColourSessionColour = null;
+        int blankCount = _pageColourTargets.Count(i => _pages[i].IsBlank);
         if (PageColourHint != null)
-            PageColourHint.Text = entry.IsBlank
-                ? "This added page recolours at once. New pages will also " +
-                  "use this colour until you change it."
-                : "Original slide stays as it is. New pages will use this " +
-                  "colour until you change it.";
-        string current = entry.IsBlank
-            ? entry.FillColor ?? "#FFFFFFFF"
-            : _stickyPageColor ?? "#FFFFFFFF";
+            PageColourHint.Text = _pageColourTargets.Count > 1
+                ? $"{_pageColourTargets.Count} selected: {blankCount} blank " +
+                  "page(s) recolour at once; original/image slides stay " +
+                  "as they are. New pages will also use this colour."
+                : _pages[_pageColourTargets[0]].IsBlank
+                    ? "This added page recolours at once. New pages will also " +
+                      "use this colour until you change it."
+                    : "Original slide stays as it is. New pages will use this " +
+                      "colour until you change it.";
+        var firstBlank = _pageColourTargets
+            .Select(i => _pages[i]).FirstOrDefault(e => e.IsBlank);
+        string current = firstBlank?.FillColor ?? _stickyPageColor ?? "#FFFFFFFF";
         _syncingPageColour = true;
         try
         {
@@ -463,62 +559,225 @@ public partial class MainWindow
         // (not persisted: next app start returns to slide colour).
         _stickyPageColor = parsed;
 
-        if (_pageColourTarget >= 0 && _pageColourTarget < _pages.Count)
+        var plan = ThumbnailMultiSelectModule.PlanColourByIds(
+            _pages, _pageColourTargetIds, parsed);
+        _pageColourSessionSkippedPdf = plan.SkippedNonBlank;
+        _pageColourSessionAlready = plan.AlreadyThatColour;
+        if (plan.Changes.Count > 0)
         {
-            var entry = _pages[_pageColourTarget];
-            if (entry.IsBlank && entry.FillColor != parsed)
-            {
-                entry.FillColor = parsed;
-                if (_pageColourTarget < _thumbs.Count)
-                {
-                    var brush = new SolidColorBrush(ParseHexColor(parsed));
-                    _thumbs[_pageColourTarget].ThumbBackground = brush;
-                    _thumbs[_pageColourTarget].SwatchBrush = brush;
-                    _thumbs[_pageColourTarget].Thumbnail = null;
-                }
-                _thumbsLoaded = false;
-                if (ThumbsPanel.Visibility == Visibility.Visible)
-                    _ = LoadThumbnailsAsync();
-                // Neighbours are prefetched: drop the stale bitmap
-                // even when the recoloured page is not current.
-                _pageCache.Remove(_pageColourTarget);
-                if (_pageColourTarget == _page)
-                {
-                    ClearRenderCache();
-                    _ = RenderCurrentPageAsync();
-                }
-                ScheduleAutosave();
-            }
+            var changes = ThumbnailMultiSelectModule.ApplyColour(plan);
+            // One coalesced undo step for the whole gesture, however
+            // many pages/wheel ticks it took (PushUndo merges ticks).
+            PushUndo(new UndoEntry(new(), new(),
+                PageColours: changes
+                    .Select(c => new PageColourOp(c.Entry, c.Before, c.After))
+                    .ToList()));
+            RefreshPageColourEntries(changes.Select(c => c.Entry));
+            _pageColourSessionChanged =
+                Math.Max(_pageColourSessionChanged, changes.Count);
+            _pageColourSessionColour = parsed;
+            if (_pageColourTargets.Count > 1)
+                DiagnosticsLog.ArtefactCount(
+                    ToolArtefact.MultiPageColourApplied);
+            ScheduleAutosave();
         }
         SyncPageColourUi(parsed);
-        // Refresh every swatch so the sticky colour is visible at a glance.
-        var stickyBrush = new SolidColorBrush(ParseHexColor(parsed));
-        for (int i = 0; i < _thumbs.Count && i < _pages.Count; i++)
-            if (!_pages[i].IsBlank) _thumbs[i].SwatchBrush = stickyBrush;
+        // Only the header swatch shows the sticky new-page colour.
+        // Recolouring every PDF thumbnail's corner swatch made
+        // unselected pages look changed; their own colour and
+        // swatch stay exactly as they were.
         UpdateThumbHeader();
+    }
+
+    /// <summary>Refreshes thumbnails/cache/render after page fills
+    /// changed (apply, undo or redo). Only changed pages lose their
+    /// cached bitmap; the current page re-renders in place with no
+    /// refit or reposition.</summary>
+    private void RefreshPageColourEntries(IEnumerable<PageEntry> entries)
+    {
+        bool currentChanged = false;
+        foreach (var entry in entries)
+        {
+            int index = _pages.FindIndex(p => p.Id == entry.Id);
+            if (index < 0) continue;
+            if (index < _thumbs.Count && entry.IsBlank)
+            {
+                var brush = new SolidColorBrush(
+                    ParseHexColor(entry.FillColor ?? "#FFFFFFFF"));
+                _thumbs[index].ThumbBackground = brush;
+                _thumbs[index].SwatchBrush = brush;
+                _thumbs[index].Thumbnail = null;
+            }
+            _pageCache.Remove(index);
+            if (index == _page) currentChanged = true;
+        }
+        _thumbsLoaded = false;
+        if (ThumbsPanel.Visibility == Visibility.Visible)
+            _ = LoadThumbnailsAsync();
+        if (currentChanged)
+        {
+            ClearRenderCache();
+            _ = RenderCurrentPageAsync();
+        }
+    }
+
+    /// <summary>Undo/redo of a page-colour gesture (one or many
+    /// blank pages recoloured together).</summary>
+    private void ApplyPageColours(List<PageColourOp> ops, bool undo)
+    {
+        foreach (var op in ops)
+            op.Entry.FillColor = undo ? op.Before : op.After;
+        RefreshPageColourEntries(ops.Select(o => o.Entry));
     }
 
     private void PageColourDone_Click(object sender, RoutedEventArgs e)
     {
+        if (_pageColourTargetIds.Count > 0)
+            DiagnosticsLog.Artefact(ToolArtefact.MultiPageColourApplied,
+                $"selectedIds=[{ThumbnailMultiSelectModule.DescribeIds(_pageColourTargetIds)}] " +
+                $"selected={_pageColourTargetIds.Count} " +
+                $"recoloured={_pageColourSessionChanged} " +
+                $"skippedPdf={_pageColourSessionSkippedPdf} " +
+                $"already={_pageColourSessionAlready} " +
+                $"colour={_pageColourSessionColour}");
         if (PageColourPop != null) PageColourPop.Visibility = Visibility.Collapsed;
     }
 
-    // ----- Selected ink: copy / paste / duplicate -----
+    // ----- Multi-select completeness: duplicate / export / all -----
 
-    private readonly List<Stroke> _clipboard = new();
-    private int _pasteCount;
+    private int ThumbFallbackIndex()
+    {
+        int selected = ThumbsList?.SelectedIndex ?? -1;
+        return selected >= 0 ? selected : _page;
+    }
+
+    /// <summary>Duplicates every checked slide with its ink (or the
+    /// selected slide), each copy right after its source. One
+    /// Ctrl+Z removes every copy. Checks move to the copies so the
+    /// next colour/export/delete acts on them.</summary>
+    private void ThumbDuplicate_Click(object sender, RoutedEventArgs e)
+    {
+        if (_doc == null) return;
+        ThumbnailMultiSelectModule.PruneCheckedIds(_pages, _thumbCheckedIds);
+        var targets = ThumbnailMultiSelectModule.Targets(
+            _pages, _thumbCheckedIds, ThumbFallbackIndex());
+        var items = ThumbnailMultiSelectModule.BuildDuplicates(
+            _pages, _strokes, targets);
+        if (items.Count == 0) return;
+        bool wasMulti = _thumbCheckedIds.Count > 0;
+        var ops = new List<PageOp>();
+        foreach (var item in items)
+        {
+            _pages.Insert(Math.Clamp(item.InsertIndex, 0, _pages.Count),
+                          item.Entry);
+            _strokes.AddRange(item.Strokes);
+            ops.Add(new PageOp(item.Entry, item.InsertIndex, true,
+                               item.Strokes));
+        }
+        PushUndo(new UndoEntry(new(), new(), Pages: ops));
+        if (wasMulti)
+        {
+            _thumbCheckedIds.Clear();
+            foreach (var item in items) _thumbCheckedIds.Add(item.Entry.Id);
+        }
+        if (items.Count > 1)
+            DiagnosticsLog.Artefact(ToolArtefact.MultiPageDuplicated,
+                $"pages={items.Count}");
+        AfterSequenceChanged(items[0].InsertIndex);
+        ScheduleAutosave();
+    }
+
+    /// <summary>Exports checked slides only (or the selected slide)
+    /// as one annotated PDF; top-bar Export PDF still exports all.</summary>
+    private async void ThumbExportSelected_Click(object sender, RoutedEventArgs e)
+    {
+        try { await ExportPdf_ClickAsync(selectedOnly: true); }
+        catch (Exception ex)
+        {
+            ErrorLog.Append(ex, "ThumbExportSelected_Click");
+            try { SetBusy(false); } catch { /* overlay reset is best-effort */ }
+        }
+    }
+
+    /// <summary>All checks every slide (entering select mode);
+    /// Clear unchecks everything. Same toggle the header label shows.</summary>
+    private void ThumbAll_Click(object sender, RoutedEventArgs e)
+    {
+        if (_doc == null || _pages.Count == 0) return;
+        ThumbnailMultiSelectModule.PruneCheckedIds(_pages, _thumbCheckedIds);
+        if (ThumbnailMultiSelectModule.AllChecked(_pages, _thumbCheckedIds))
+        {
+            ClearThumbChecks();
+            DiagnosticsLog.ArtefactCount(ToolArtefact.MultiSelectCleared);
+        }
+        else
+        {
+            _thumbSelectMode = true;
+            for (int i = 0; i < _pages.Count; i++) SetThumbChecked(i, true);
+            foreach (var thumb in _thumbs) thumb.SelectMode = true;
+            DiagnosticsLog.ArtefactCount(ToolArtefact.MultiSelectAll);
+        }
+        UpdateThumbHeader();
+    }
+
+    // ----- Selected ink actions -----
+    // Each feature its own module, no jumble: SelectionBarModule
+    // decides buttons/size, ClipboardModule owns copy/paste state
+    // and placement, SelectionFlipModule mirrors points,
+    // TableCornerControlsModule places table +/-, TableEditModule
+    // resizes the table. This partial only wires them to undo,
+    // autosave and the canvas.
+
+    private readonly ClipboardModule _clipboardModule = new();
+    // Copy/Paste ONE slot (SelectionBarModule.CopyPasteSlot):
+    // Copy click -> Paste icon replaces it in the same place.
+    private SelectionBarModule.CopyPasteSlot _copyPasteSlot =
+        SelectionBarModule.CopyPasteSlot.Copy;
+    private List<Stroke> _copyPasteSelection = new();
+    private int _copyPasteArmCount;
+
+    private string ClipboardPageKey() =>
+        (_doc?.SourcePath ?? "") + "|" + (CurrentEntry?.Id ?? "");
 
     private void UpdateSelectionBar()
     {
         if (SelectionBar == null) return;
         int count = Canvas?.SelectedStrokes.Count ?? 0;
-        // Always sync visibility first: the compass auto-return-to-pen
-        // below must never leave a stale bar on screen (Done / Delete /
-        // tap-elsewhere after duplicating a compass shape).
-        SelectionBar.Visibility = count > 0 && _doc != null
+        bool eligible = Canvas != null &&
+            SelectionBarModule.IsEligible(Canvas.SelectedStrokes, _tool);
+        var actions = SelectionBarModule.For(
+            eligible, Canvas?.SelectionBarArmed ?? false);
+        SyncCopyPasteSlot();
+        SelectionBar.Visibility = actions.Count > 0 && _doc != null
             ? Visibility.Visible : Visibility.Collapsed;
+        UpdateShapesPasteButton();
+        if (CopySelectionBtn != null)
+        {
+            CopySelectionBtn.Visibility = actions.Copy
+                ? Visibility.Visible : Visibility.Collapsed;
+            CopySelectionBtn.Content = MakeGlossyToolIcon(
+                SelectionBarModule.IconKeyFor(_copyPasteSlot));
+            CopySelectionBtn.ToolTip =
+                SelectionBarModule.ToolTipFor(_copyPasteSlot);
+        }
+        if (SelFlipLeftBtn != null)
+            SelFlipLeftBtn.Visibility = actions.FlipLeft
+                ? Visibility.Visible : Visibility.Collapsed;
+        if (SelFlipRightBtn != null)
+            SelFlipRightBtn.Visibility = actions.FlipRight
+                ? Visibility.Visible : Visibility.Collapsed;
+        if (SelFlipUpBtn != null)
+            SelFlipUpBtn.Visibility = actions.FlipUp
+                ? Visibility.Visible : Visibility.Collapsed;
+        if (SelFlipDownBtn != null)
+            SelFlipDownBtn.Visibility = actions.FlipDown
+                ? Visibility.Visible : Visibility.Collapsed;
+        if (DeleteSelectionBtn != null)
+            DeleteSelectionBtn.Visibility = actions.Delete
+                ? Visibility.Visible : Visibility.Collapsed;
         if (SelectionBar.Visibility == Visibility.Visible)
             PositionSelectionActions();
+        UpdateTableControls();
         if (count == 0 && _compassSelectionActive && _tool == ToolKind.Select)
         {
             _compassSelectionActive = false;
@@ -528,66 +787,238 @@ public partial class MainWindow
         if (count == 0) _compassSelectionActive = false;
     }
 
+    /// <summary>Slot reset rule: selection identity change or a
+    /// fresh double-tap arm returns Paste slot to Copy. Repeat
+    /// paste updates the snapshot itself, so it stays Paste.</summary>
+    private void SyncCopyPasteSlot()
+    {
+        var current = Canvas?.SelectedStrokes.ToList() ?? new();
+        int arms = Canvas?.SelectionBarArmCount ?? 0;
+        bool sameSelection = current.Count == _copyPasteSelection.Count &&
+            current.Zip(_copyPasteSelection)
+                .All(pair => ReferenceEquals(pair.First, pair.Second));
+        if (_copyPasteSlot == SelectionBarModule.CopyPasteSlot.Paste &&
+            (!sameSelection || arms != _copyPasteArmCount))
+        {
+            _copyPasteSlot = SelectionBarModule.Reset;
+            DiagnosticsLog.Artefact(ToolArtefact.SelectionBarShown,
+                "reason=copy-paste-slot-reset-to-copy");
+        }
+        if (_copyPasteSlot == SelectionBarModule.CopyPasteSlot.Copy)
+        {
+            _copyPasteSelection = current;
+            _copyPasteArmCount = arms;
+        }
+    }
+
+    /// <summary>Shapes-panel Paste button sync (primary paste
+    /// route). Called on copy/clear and whenever Shapes opens,
+    /// so it is correct after page/tab switches.</summary>
+    internal void UpdateShapesPasteButton()
+    {
+        if (ShapesPasteBtn == null) return;
+        bool show = SelectionBarModule.ShapesPasteVisible(
+            _clipboardModule.HasInk) && _doc != null;
+        ShapesPasteBtn.Visibility = show
+            ? Visibility.Visible : Visibility.Collapsed;
+        if (show && ShapesPasteText != null)
+            ShapesPasteText.Text = _clipboardModule.Count == 1
+                ? "Paste copied shape"
+                : $"Paste copied shapes ({_clipboardModule.Count})";
+    }
+
+    private void ShapesPaste_Click(object sender, RoutedEventArgs e)
+    {
+        if (!_clipboardModule.HasInk) return;
+        PasteSelection();
+        ClosePopovers(); // pasted ink visible + selected at once
+        UpdateSelectionBar();
+    }
+
     /// <summary>Icons follow the selected shape's right corner
-    /// (flips left at the stage edge). Margin is in unscaled units,
-    /// so divide the stage-DIP target by the responsive scale.</summary>
+    /// (flips left at the stage edge). Margin is parent-space DIP;
+    /// bar size from SelectionBarModule, scaled by UiScale.</summary>
     internal void PositionSelectionActions()
     {
         if (SelectionBar == null || Canvas == null || Stage == null) return;
         if (Canvas.SelectionScreenBounds() is not { } b) return;
         double scale = _uiScale > 0 ? _uiScale : 1;
-        double w = 54 * scale, h = 142 * scale;
+        var actions = SelectionBarModule.For(true, true);
+        double w = SelectionBarModule.BarWidth * scale;
+        double h = actions.Height * scale;
         // Hug the shape: 2 DIP gap from its right edge, top-aligned
         // with its top corner (teacher: not far from the shape).
         var (x, y) = ChromeLogic.SelectionActionsPosition(
             b.Left, b.Top, b.Right, w, h,
             Stage.ActualWidth, Stage.ActualHeight, gap: 2);
-        SelectionBar.Margin = new Thickness(x, y, 0, 0); // margin is parent-space DIP
+        SelectionBar.Margin = new Thickness(x, y, 0, 0);
+        PositionTableControls(b);
     }
 
+    /// <summary>Table corner +/-: only for exactly one selected
+    /// table, compact signs only, no count. Placement is
+    /// TableCornerControlsModule's alone.</summary>
+    private void UpdateTableControls()
+    {
+        var table = Canvas?.SelectedTable;
+        bool show = table != null && _doc != null;
+        if (TableColBar != null)
+            TableColBar.Visibility = show
+                ? Visibility.Visible : Visibility.Collapsed;
+        if (TableRowBar != null)
+            TableRowBar.Visibility = show
+                ? Visibility.Visible : Visibility.Collapsed;
+        if (!show || table == null) return;
+        if (TableColPlusBtn != null)
+            TableColPlusBtn.IsEnabled =
+                TableEditModule.CanResize(table, rows: false, +1);
+        if (TableColMinusBtn != null)
+            TableColMinusBtn.IsEnabled =
+                TableEditModule.CanResize(table, rows: false, -1);
+        if (TableRowPlusBtn != null)
+            TableRowPlusBtn.IsEnabled =
+                TableEditModule.CanResize(table, rows: true, +1);
+        if (TableRowMinusBtn != null)
+            TableRowMinusBtn.IsEnabled =
+                TableEditModule.CanResize(table, rows: true, -1);
+        if (Canvas?.SelectionScreenBounds() is { } b)
+            PositionTableControls(b);
+    }
+
+    private void PositionTableControls(Rect b)
+    {
+        if (Stage == null || Canvas?.SelectedTable == null) return;
+        double scale = _uiScale > 0 ? _uiScale : 1;
+        var place = TableCornerControlsModule.Place(
+            b.Left, b.Top, b.Right, b.Bottom,
+            Stage.ActualWidth, Stage.ActualHeight, scale);
+        if (TableColBar != null)
+            TableColBar.Margin =
+                new Thickness(place.ColumnX, place.ColumnY, 0, 0);
+        if (TableRowBar != null)
+            TableRowBar.Margin =
+                new Thickness(place.RowX, place.RowY, 0, 0);
+    }
+
+    private void ResizeSelectedTable(bool rows, int delta)
+    {
+        if (Canvas?.ResizeSelectedTable(rows, delta) is { } items)
+        {
+            PushUndo(new UndoEntry(new(), new(), items));
+            ScheduleAutosave();
+        }
+        UpdateTableControls();
+    }
+
+    private void TableColPlus_Click(object sender, RoutedEventArgs e) =>
+        ResizeSelectedTable(rows: false, +1);
+    private void TableColMinus_Click(object sender, RoutedEventArgs e) =>
+        ResizeSelectedTable(rows: false, -1);
+    private void TableRowPlus_Click(object sender, RoutedEventArgs e) =>
+        ResizeSelectedTable(rows: true, +1);
+    private void TableRowMinus_Click(object sender, RoutedEventArgs e) =>
+        ResizeSelectedTable(rows: true, -1);
+
+    /// <summary>Copy button / Ctrl+C: clipboard only, never an
+    /// instant duplicate. The Copy icon is replaced in its own
+    /// slot by the Paste icon — no extra popup or space.</summary>
     private void CopySelection()
     {
         if (Canvas == null || !Canvas.HasSelection) return;
-        _clipboard.Clear();
-        _clipboard.AddRange(Canvas.SelectedStrokes.Select(s => s.Clone()));
-        _pasteCount = 0;
+        int stored = _clipboardModule.Copy(
+            Canvas.SelectedStrokes, ClipboardPageKey());
+        if (stored == 0) return;
+        DiagnosticsLog.Artefact(ToolArtefact.SelectionCopied,
+            $"strokes={stored} kinds=" + string.Join(",",
+                Canvas.SelectedStrokes.Select(s => s.Kind).Distinct()));
+        _copyPasteSlot = SelectionBarModule.AfterCopy;
+        _copyPasteSelection = Canvas.SelectedStrokes.ToList();
+        _copyPasteArmCount = Canvas.SelectionBarArmCount;
+        DiagnosticsLog.Artefact(ToolArtefact.SelectionBarShown,
+            "reason=copy-slot-replaced-by-paste");
+        UpdateSelectionBar();
     }
 
-    private void PasteSelection()
+    private void CopySelection_Click(object sender, RoutedEventArgs e)
     {
-        if (_clipboard.Count == 0 || CurrentEntry == null ||
-            Canvas.PageSwapPending) return;
-        _pasteCount++;
-        AddCopies(_clipboard, 18.0 * _pasteCount);
+        if (_copyPasteSlot == SelectionBarModule.CopyPasteSlot.Paste)
+        {
+            // Repeat paste: slot stays Paste, snapshot follows the
+            // pasted selection so the reset rule does not fire.
+            PasteSelection(showBar: true);
+            _copyPasteSlot = SelectionBarModule.AfterPaste(_copyPasteSlot);
+            _copyPasteSelection =
+                Canvas?.SelectedStrokes.ToList() ?? new();
+            _copyPasteArmCount = Canvas?.SelectionBarArmCount ?? 0;
+            UpdateSelectionBar();
+        }
+        else CopySelection();
     }
 
+    /// <summary>Shapes-panel Paste / Ctrl+V: same slide cascades beside
+    /// the original; another slide/tab centres on that page.
+    /// One undo unit, pasted ink selected.</summary>
+    private void PasteSelection(bool showBar = false)
+    {
+        if (!_clipboardModule.HasInk || CurrentEntry == null ||
+            Canvas.PageSwapPending) return;
+        var copies = _clipboardModule.Paste(
+            ClipboardPageKey(),
+            CurrentEntry.WidthPt, CurrentEntry.HeightPt);
+        if (copies.Count == 0) return;
+        DiagnosticsLog.Artefact(ToolArtefact.SelectionPasted,
+            $"strokes={copies.Count} page={_page + 1}");
+        AddPlacedCopies(copies, showBar: showBar);
+    }
+
+    /// <summary>Ctrl+D only: instant duplicate beside the
+    /// original. The bar's Copy button is clipboard copy.</summary>
     private void DuplicateSelection()
     {
         if (Canvas == null || !Canvas.HasSelection) return;
-        AddCopies(Canvas.SelectedStrokes.ToList(), 18.0);
+        AddPlacedCopies(Canvas.SelectedStrokes
+            .Select(s => s.Clone(18.0, 18.0)).ToList());
     }
 
-    /// <summary>Adds offset copies on the current page (undoable),
-    /// selects the copies so they can be moved/duplicated again.</summary>
-    private void AddCopies(IReadOnlyList<Stroke> sources, double offset)
+    /// <summary>Adds already-placed copies on the current page
+    /// (undoable), selects them for move/flip/copy again.</summary>
+    private void AddPlacedCopies(List<Stroke> copies,
+                                 bool showBar = false)
     {
-        if (CurrentEntry == null || sources.Count == 0) return;
-        var copies = sources.Select(s =>
+        if (CurrentEntry == null || copies.Count == 0) return;
+        foreach (var copy in copies)
         {
-            var copy = s.Clone(offset, offset);
             copy.Page = _page;
             copy.PageId = CurrentEntry.Id;
-            return copy;
-        }).ToList();
+        }
         _strokes.AddRange(copies);
         PushUndo(new UndoEntry(copies, new()));
         RefreshCanvasStrokes();
-        Canvas.SetSelection(copies);
+        Canvas.SetSelection(copies, showBar: showBar);
         ScheduleAutosave();
+        UpdateSelectionBar();
     }
 
-    private void DuplicateSelection_Click(object sender, RoutedEventArgs e) =>
-        DuplicateSelection();
+    /// <summary>Four flip directions: mirrored copy touching
+    /// the original on the chosen side. Original stays; one
+    /// undo removes the adjacent copies.</summary>
+    private void FlipLeft_Click(object sender, RoutedEventArgs e) =>
+        FlipSelection(FlipDirection.Left);
+    private void FlipRight_Click(object sender, RoutedEventArgs e) =>
+        FlipSelection(FlipDirection.Right);
+    private void FlipUp_Click(object sender, RoutedEventArgs e) =>
+        FlipSelection(FlipDirection.Up);
+    private void FlipDown_Click(object sender, RoutedEventArgs e) =>
+        FlipSelection(FlipDirection.Down);
+
+    private void FlipSelection(FlipDirection direction)
+    {
+        if (Canvas == null || !Canvas.HasSelection ||
+            CurrentEntry == null) return;
+        var copies = Canvas.CreateFlipAdjacent(direction);
+        if (copies.Count == 0) { UpdateSelectionBar(); return; }
+        AddPlacedCopies(copies, showBar: true);
+    }
 
     private void DeleteSelection_Click(object sender, RoutedEventArgs e)
     {
@@ -598,18 +1029,7 @@ public partial class MainWindow
         PushUndo(new UndoEntry(new(), removed));
         RefreshCanvasStrokes();
         ScheduleAutosave();
-    }
-
-    private void DoneSelection_Click(object sender, RoutedEventArgs e)
-    {
-        // Dismiss bar + handles at once. In Shapes, Done stays in
-        // Shapes (next shape/table right away); from Select/Lasso/
-        // Pointer/compass it returns to pen writing as before.
-        _compassSelectionActive = false;
-        if (SelectionBar != null) SelectionBar.Visibility = Visibility.Collapsed;
-        Canvas?.ClearSelection();
-        if (_tool != ToolKind.Shapes)
-            SelectTool(ToolKind.Pen); // back to writing
         UpdateSelectionBar();
     }
+
 }

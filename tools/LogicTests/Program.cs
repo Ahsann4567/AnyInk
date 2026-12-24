@@ -3024,6 +3024,81 @@ Check(PerfPolicy.ToolSelectIsNoOp(true, false)
       && !PerfPolicy.ToolSelectIsNoOp(false, false),
       "perf: re-selecting active tool is no-op unless popover intent");
 
+// ----- Geometry instrument vs explicit pen choice (v1.0.11 board
+// diagnostics: compass left out, Pen/Highlighter tapped repeatedly,
+// tool=Pen geo=Compass, no ink ever; Pointer cleared it, pen wrote).
+Check(GeometryToolPolicy.DismissOnExplicitToolSelect(GeoToolKind.Compass, ToolKind.Pen)
+      && GeometryToolPolicy.DismissOnExplicitToolSelect(GeoToolKind.Compass, ToolKind.Highlighter)
+      && GeometryToolPolicy.DismissOnExplicitToolSelect(GeoToolKind.Compass, ToolKind.Shapes)
+      && GeometryToolPolicy.DismissOnExplicitToolSelect(GeoToolKind.Divider, ToolKind.Pen)
+      && GeometryToolPolicy.DismissOnExplicitToolSelect(GeoToolKind.Divider, ToolKind.Pointer),
+      "geometry: modal compass/divider dismissed by any explicit tool select");
+Check(!GeometryToolPolicy.DismissOnExplicitToolSelect(GeoToolKind.SetSquare45, ToolKind.Pen)
+      && !GeometryToolPolicy.DismissOnExplicitToolSelect(GeoToolKind.SetSquare60, ToolKind.Highlighter)
+      && !GeometryToolPolicy.DismissOnExplicitToolSelect(GeoToolKind.Drafter, ToolKind.Shapes)
+      && GeometryToolPolicy.DismissOnExplicitToolSelect(GeoToolKind.SetSquare45, ToolKind.Pointer)
+      && GeometryToolPolicy.DismissOnExplicitToolSelect(GeoToolKind.Drafter, ToolKind.Eraser),
+      "geometry: edge instruments stay for ink/shape, go for pointer/eraser");
+Check(!GeometryToolPolicy.DismissOnExplicitToolSelect(GeoToolKind.None, ToolKind.Pen),
+      "geometry: no instrument, nothing to dismiss");
+// Compass resize while sweeping: radius follows the finger in/out
+// (board: compass could not be made smaller/bigger to take a shape).
+{
+    var (grown, _) = CompassGesture.RadiusAfterMove(50, 120, 1.0, false);
+    var (shrunk, _) = CompassGesture.RadiusAfterMove(120, 40, 1.0, false);
+    Check(grown > 50 && shrunk < 120,
+          "compass: sweep radius grows/shrinks with finger distance");
+}
+Check(GeometryToolPolicy.BlocksInkAt(GeoToolKind.Compass, onInstrument: false)
+      && GeometryToolPolicy.BlocksInkAt(GeoToolKind.Divider, onInstrument: false)
+      && GeometryToolPolicy.BlocksInkAt(GeoToolKind.SetSquare45, onInstrument: true)
+      && !GeometryToolPolicy.BlocksInkAt(GeoToolKind.SetSquare45, onInstrument: false)
+      && !GeometryToolPolicy.BlocksInkAt(GeoToolKind.Drafter, onInstrument: false)
+      && !GeometryToolPolicy.BlocksInkAt(GeoToolKind.None, onInstrument: true),
+      "geometry: modal blocks ink everywhere, edge only on its body/handle");
+// Shape live preview vs geometry tools (board: shape live view gone
+// after compass single-owner fix; each tool's logic separate).
+Check(GeometryToolPolicy.ShapePreviewMayFeed(true, GeoToolKind.None)
+      && GeometryToolPolicy.ShapePreviewMayFeed(true, GeoToolKind.SetSquare45)
+      && GeometryToolPolicy.ShapePreviewMayFeed(true, GeoToolKind.SetSquare60)
+      && GeometryToolPolicy.ShapePreviewMayFeed(true, GeoToolKind.Drafter),
+      "shape preview: feeds with no/edge instrument out");
+Check(!GeometryToolPolicy.ShapePreviewMayFeed(true, GeoToolKind.Compass)
+      && !GeometryToolPolicy.ShapePreviewMayFeed(true, GeoToolKind.Divider),
+      "shape preview: modal compass/divider press never feeds a shape");
+Check(!GeometryToolPolicy.ShapePreviewMayFeed(false, GeoToolKind.None)
+      && !GeometryToolPolicy.ShapePreviewMayFeed(false, GeoToolKind.Compass),
+      "shape preview: no live shape drag, nothing feeds");
+// Sticky compass/divider (board rule): repeated use never deselects
+// and never auto-hands over to Intelligent; only explicit unselect
+// or another tool/shape choice clears the instrument.
+Check(GeometryToolPolicy.IsSticky(GeoToolKind.Compass)
+      && GeometryToolPolicy.IsSticky(GeoToolKind.Divider)
+      && GeometryToolPolicy.StaysSelectedAfterUse(GeoToolKind.Compass)
+      && GeometryToolPolicy.StaysSelectedAfterUse(GeoToolKind.Divider),
+      "sticky geometry: compass/divider stay selected after use");
+Check(!GeometryToolPolicy.IsSticky(GeoToolKind.None)
+      && !GeometryToolPolicy.StaysSelectedAfterUse(GeoToolKind.SetSquare45)
+      && !GeometryToolPolicy.StaysSelectedAfterUse(GeoToolKind.SetSquare60)
+      && !GeometryToolPolicy.StaysSelectedAfterUse(GeoToolKind.Drafter),
+      "sticky geometry: edge instruments keep their separate logic");
+Check(Enum.GetValues<ToolKind>().All(tool =>
+          GeometryToolPolicy.DismissOnExplicitToolSelect(
+              GeoToolKind.Compass, tool)
+          && GeometryToolPolicy.DismissOnExplicitToolSelect(
+              GeoToolKind.Divider, tool)),
+      "sticky geometry: any explicit other tool/shape select deselects");
+Check(CompassGesture.DecideRelease(
+          sweepPress: true, radiusPt: 40, dragScreenDip: 80)
+          == CompassReleaseAction.CompleteInk
+      && CompassGesture.DecideRelease(
+          sweepPress: true, radiusPt: 1, dragScreenDip: 2)
+          == CompassReleaseAction.NoInkStaySelected
+      && CompassGesture.DecideRelease(
+          sweepPress: false, radiusPt: 1, dragScreenDip: 2)
+          == CompassReleaseAction.ArmForSweep,
+      "sticky compass: release completes/re-arms, never auto-deselects");
+
 
 // ----- Weak-PC hardware profile -----
 // The board case: i5-10210U, 4 GB RAM, UHD iGPU reporting Tier 2
@@ -4546,16 +4621,34 @@ Check(PerfPolicy.ToolSelectIsNoOp(true, false)
 
 // ----- Point 3: Shapes table + front thickness -----
 Check(InkPalette.ShapeThicknessPresets.SequenceEqual(
-        new[] { 2.0, 4.5, 8.0 }),
-      "shape front presets 2/4.5/8");
+        new[] { 1.0, 2.0, 3.0 }),
+      "shape front presets restored to settled 1/2/3");
+Check(InkPalette.ShapeThicknessPresets.SequenceEqual(
+        InkPalette.PenThicknessPresets),
+      "shape/compass preset scale identical to pen, no silent rescale");
 Check(InkPalette.ShapeThicknessPresets[1] ==
-        InkPalette.ShapeThicknessDefault,
-      "shape default is middle preset 4.5");
+        InkPalette.ShapeThicknessDefault
+      && InkPalette.ShapeThicknessDefault == 2.0,
+      "shape default is middle preset 2");
 Check(InkPalette.NearestPresetIndex(
-        InkPalette.ShapeThicknessPresets, 8.0) == 2 &&
+        InkPalette.ShapeThicknessPresets, 3.0) == 2 &&
       InkPalette.NearestPresetIndex(
-        InkPalette.ShapeThicknessPresets, 2.0) == 0,
+        InkPalette.ShapeThicknessPresets, 1.0) == 0,
       "shape preset circles light small/large");
+Check(InkPalette.ClampShapeThickness(8.0) == 8.0,
+      "shape slider still allows thicker than presets");
+// One-time migration: saved old shape default 4.5 resets once to
+// middle 2; deliberate values and post-migration 4.5 stay.
+Check(new InkSettings { ShapeThickness = 4.5 }
+        .ApplyPenDefaultRestore().ShapeThickness == 2.0,
+      "old shape default 4.5 resets once to 2");
+Check(new InkSettings { ShapeThickness = 8.0 }
+        .ApplyPenDefaultRestore().ShapeThickness == 8.0,
+      "deliberate thicker shape slider value kept");
+Check(new InkSettings { ShapeThickness = 4.5,
+        ShapeThicknessPresets123 = true }
+        .ApplyPenDefaultRestore().ShapeThickness == 4.5,
+      "deliberate 4.5 after migration kept");
 {
     var table = new Stroke { Kind = ShapeKind.Table,
         TableRows = 2, TableCols = 3,
@@ -4731,6 +4824,1034 @@ Check(!new InkSettings().Normalized().ToolbarFlipped,
 Check(new InkSettings { ToolbarFlipped = true }
         .Normalized().ToolbarFlipped,
       "flip: persisted setting survives normalize");
+
+Check(!new InkSettings().ThumbEraserEnabled
+      && new InkSettings().PalmEraseEnabled
+      && new InkSettings().DiagnosticsEnabled
+      && new InkSettings().PrefetchEnabled
+      && new InkSettings().InkPolishEnabled,
+      "settings: thumb off, palm/diagnostics/prefetch/polish on by default");
+Check(new InkSettings { ThumbEraserEnabled = true,
+        PalmEraseEnabled = false, DiagnosticsEnabled = false,
+        PrefetchEnabled = false, InkPolishEnabled = false }
+        .Normalized() is { ThumbEraserEnabled: true,
+        PalmEraseEnabled: false, DiagnosticsEnabled: false,
+        PrefetchEnabled: false, InkPolishEnabled: false },
+      "settings: toggles survive normalize (persisted)");
+
+
+// ===== Modular safe-coding separation (2026-12-24) =====
+// Per-tool modules + cross-tool conflict matrix. Each tool owns
+// its session; no tool may write another tool's state.
+{
+    // Session single-owner: duplicate flavour swallowed, its
+    // lift never ends/restarts owner, capture release required.
+    var pen = new PenToolModule();
+    Check(pen.Press(InputFlavour.Touch, 7) == ToolPressOutcome.Owned,
+          "module pen: first press owns");
+    Check(pen.Press(InputFlavour.Mouse, 0)
+              == ToolPressOutcome.DuplicateSwallowed,
+          "module pen: promoted twin swallowed");
+    Check(!pen.Release(InputFlavour.Mouse, 0) && pen.Session.Active
+              && pen.Session.CaptureReleaseRequired,
+          "module pen: twin lift keeps owner, capture release set");
+    Check(pen.Move(InputFlavour.Touch, 7)
+              && !pen.Move(InputFlavour.Mouse, 0),
+          "module pen: only owner moves");
+    Check(pen.Release(InputFlavour.Touch, 7) && !pen.Session.Active,
+          "module pen: owner release ends");
+
+    // Isolation: pen session never touches eraser/select state.
+    var eraser = new EraserToolModule();
+    var select = new SelectToolModule();
+    pen.Press(InputFlavour.Stylus, 1);
+    Check(!eraser.Session.Active && !select.Session.Active,
+          "module isolation: pen press leaves eraser/select idle");
+    pen.Cancel();
+    Check(!pen.Session.Active && pen.Session.CaptureReleaseRequired,
+          "module pen: cancel cleans own session only");
+
+    // Pen over table writes; Pointer only slides line; Shapes whole.
+    Check(!PenToolModule.GrabsTableLine(ToolKind.Pen)
+              && !ShapeToolModule.TableLineGrabbedBy(ToolKind.Pen)
+              && !ShapeToolModule.TableLineGrabbedBy(ToolKind.Shapes)
+              && ShapeToolModule.TableLineGrabbedBy(ToolKind.Pointer)
+              && PointerToolModule.SlidesTableLine(ToolKind.Pointer),
+          "conflict: table line Pointer-only, pen writes over");
+
+    // Eraser palm cap + thumb default + clear-whole confirm.
+    Check(EraserToolModule.PalmRadius(1000)
+              == EraserToolModule.PalmMaxRadiusDip
+              && EraserToolModule.PalmRadius(10)
+              == EraserToolModule.PalmPerFingerRadiusDip
+              && !new EraserToolModule().ThumbEnabled
+              && EraserToolModule.ClearWholeNeedsDoubleConfirm,
+          "module eraser: palm capped, thumb off, double confirm");
+
+    // Pointer fullscreen defaults + pinch real touches only.
+    Check(PointerToolModule.FullscreenDefault(true)
+              == MoveLock.VerticalOnly
+              && PointerToolModule.FullscreenDefault(false)
+              == MoveLock.Locked
+              && PointerToolModule.MayPan(MoveLock.VerticalOnly, false)
+              && !PointerToolModule.MayPan(MoveLock.VerticalOnly, true)
+              && !PointerToolModule.PinchQualifies(1)
+              && PointerToolModule.PinchQualifies(2),
+          "module pointer: fullscreen lock + pinch rules");
+
+    // Select keeps selection only for select/lasso/shapes.
+    Check(SelectToolModule.KeepsSelection(ToolKind.Lasso)
+              && SelectToolModule.KeepsSelection(ToolKind.Shapes)
+              && !SelectToolModule.KeepsSelection(ToolKind.Pen)
+              && SelectToolModule.RectangleSelectsIntersecting,
+          "module select: selection ownership");
+
+    // Shape live preview: any flavour, never under modal geo.
+    Check(ShapeToolModule.PreviewMayFeed(true, GeoToolKind.None)
+              && ShapeToolModule.PreviewMayFeed(true, GeoToolKind.SetSquare45)
+              && !ShapeToolModule.PreviewMayFeed(true, GeoToolKind.Compass)
+              && !ShapeToolModule.PreviewMayFeed(true, GeoToolKind.Divider)
+              && !ShapeToolModule.PreviewMayFeed(false, GeoToolKind.None),
+          "conflict: shape live feeds, modal geo blocks");
+
+    // Geometry sticky: use never deselects, toggle unselects,
+    // other tool dismisses, intelligent never alongside.
+    var geo = new GeometryToolModule();
+    geo.Set(GeoToolKind.Compass);
+    Check(geo.AfterUse() == GeoToolKind.Compass
+              && geo.AfterUse() == GeoToolKind.Compass,
+          "module geometry: compass sticky after repeated use");
+    Check(!InputArbitration.IntelligentMayWrite(
+              ToolKind.Shapes, true, GeoToolKind.Compass)
+              && InputArbitration.IntelligentMayWrite(
+              ToolKind.Shapes, true, GeoToolKind.None)
+              && !InputArbitration.IntelligentMayWrite(
+              ToolKind.Pen, true, GeoToolKind.None),
+          "conflict: compass never intelligent");
+    Check(InputArbitration.Route(GeoToolKind.Divider, false, ToolKind.Pen)
+              == InputArbitration.PressRoute.GeometryModal
+              && InputArbitration.Route(GeoToolKind.SetSquare60, true, ToolKind.Pen)
+              == InputArbitration.PressRoute.GeometryEdgeBody
+              && InputArbitration.Route(GeoToolKind.SetSquare60, false, ToolKind.Pen)
+              == InputArbitration.PressRoute.SelectedTool,
+          "arbitration: modal > edge body > selected tool");
+    Check(geo.Toggle(GeoToolKind.Compass) == GeoToolKind.None,
+          "module geometry: same instrument tap unselects");
+    geo.Set(GeoToolKind.Divider);
+    Check(geo.DismissOnToolSelect(ToolKind.Pen)
+              && geo.DismissOnToolSelect(ToolKind.Pointer)
+              && geo.AfterUse() == GeoToolKind.Divider,
+          "module geometry: divider sticky, explicit tool dismisses");
+
+    // Divider never traps: cancel/release always frees session.
+    geo.Press(InputFlavour.Touch, 3);
+    geo.Cancel();
+    Check(!geo.Session.Active && geo.Session.CaptureReleaseRequired,
+          "conflict: divider cancel frees capture, no Esc trap");
+
+    // Stamp one tap one stamp; far/late tap places again.
+    var stamp = new StampLaserToolModule();
+    Check(stamp.TryPlace(1000, 100, 100)
+              && !stamp.TryPlace(1050, 104, 102)
+              && stamp.TryPlace(1100, 400, 400)
+              && stamp.TryPlace(2000, 400, 400),
+          "module stamp: twin swallowed, real tap places");
+
+    // Screen annotate isolated from page tools.
+    var screen = new ScreenAnnotateToolModule();
+    Check(screen.Press(InputFlavour.Touch, 1)
+              == ToolPressOutcome.NotMine,
+          "module screen: closed overlay takes no press");
+    screen.Open();
+    Check(screen.Press(InputFlavour.Touch, 1) == ToolPressOutcome.Owned,
+          "module screen: open overlay owns own session");
+    screen.Close();
+    Check(!screen.Active && !screen.Session.Active,
+          "module screen: close cleans own session");
+
+    // Toolbar plan: retap popover vs compass trap escape.
+    var retap = ToolbarSelectionModule.Decide(ToolKind.Pen,
+        ToolKind.Pen, GeoToolKind.None, true, false);
+    Check(retap.OpenPopoverOnly && !retap.DismissGeometry,
+          "toolbar: pen retap opens popover when free");
+    var escape = ToolbarSelectionModule.Decide(ToolKind.Pen,
+        ToolKind.Pen, GeoToolKind.Compass, true, false);
+    Check(!escape.OpenPopoverOnly && escape.DismissGeometry
+              && !escape.IsNoOp,
+          "conflict: pen retap under compass dismisses compass");
+    var toPen = ToolbarSelectionModule.Decide(ToolKind.Shapes,
+        ToolKind.Pen, GeoToolKind.Divider, true, false);
+    Check(toPen.DismissGeometry && toPen.ClearSelection,
+          "toolbar: explicit pen dismisses divider + clears sel");
+    var toLasso = ToolbarSelectionModule.Decide(ToolKind.Select,
+        ToolKind.Lasso, GeoToolKind.None, true, false);
+    Check(!toLasso.ClearSelection,
+          "toolbar: select->lasso keeps selection");
+
+    // Page navigation gates.
+    var nav = new PageNavigationModule();
+    Check(nav.WheelMayChangePage(1000)
+              && !nav.WheelMayChangePage(1100)
+              && nav.WheelMayChangePage(2000)
+              && PageNavigationModule.SliderNavigatesOnRelease
+              && PageNavigationModule.SwipeSlidesPerGesture == 1,
+          "module pagenav: wheel gate, slider release, one swipe");
+
+    // Artefact counters: screen behaviour inferable from log.
+    var counters = new ToolArtefactCounters();
+    counters.Bump(ToolArtefact.CompassClickDot);
+    counters.Bump(ToolArtefact.CompassDragLine);
+    counters.Bump(ToolArtefact.CompassDragLine);
+    Check(counters.Of(ToolArtefact.CompassClickDot) == 1
+              && counters.Of(ToolArtefact.CompassDragLine) == 2
+              && counters.Of(
+                  ToolArtefact.IntelligentWritingAlongsideGeometry) == 0
+              && counters.Describe().Contains("CompassDragLine=2"),
+          "diagnostics: artefact counters describe screen");
+    var stats = new DiagnosticsStats();
+    stats.Artefacts.Bump(ToolArtefact.DividerClickDot);
+    Check(stats.SummaryText("h").Contains("DividerClickDot=1")
+              && stats.SummaryLine().Contains("artefacts"),
+          "diagnostics: summary carries artefacts");
+}
+
+
+// ----- Proactive completeness: thumbnail multi-select -----
+{
+    var pages = new List<PageEntry>
+    {
+        PageEntry.Original(0, 595, 842),
+        PageEntry.Blank(595, 842, "#FFFFFFFF"),
+        PageEntry.Blank(595, 842, "#FF112233"),
+        PageEntry.Image(960, 540, "shot.png"),
+        PageEntry.Original(1, 595, 842),
+    };
+    var ink0 = new Stroke { PageId = pages[0].Id, Page = 0,
+        Points = new() { new(1, 1), new(9, 9) } };
+    var ink1 = new Stroke { PageId = pages[1].Id, Page = 1,
+        Points = new() { new(2, 2), new(8, 8) } };
+    var ink4 = new Stroke { PageId = pages[4].Id, Page = 4,
+        Points = new() { new(3, 3), new(7, 7) } };
+    var strokes = new List<Stroke> { ink0, ink1, ink4 };
+    var checkedIds = new HashSet<string>
+        { pages[1].Id, pages[2].Id, pages[3].Id, pages[0].Id };
+
+    Check(ThumbnailMultiSelectModule.CheckedIndices(pages, checkedIds)
+              .SequenceEqual(new[] { 0, 1, 2, 3 }),
+          "multiselect: checked indices in sequence order");
+    Check(ThumbnailMultiSelectModule.Targets(pages, checkedIds, 4)
+              .SequenceEqual(new[] { 0, 1, 2, 3 }),
+          "multiselect: checked wins over fallback for every action");
+    Check(ThumbnailMultiSelectModule.Targets(
+              pages, new HashSet<string>(), 4).SequenceEqual(new[] { 4 })
+          && ThumbnailMultiSelectModule.Targets(
+              pages, new HashSet<string>(), 99).Count == 0,
+          "multiselect: no checks falls back to selected/current only");
+    Check(!ThumbnailMultiSelectModule.AllChecked(pages, checkedIds)
+          && ThumbnailMultiSelectModule.AllChecked(pages,
+              new HashSet<string>(pages.Select(p => p.Id))),
+          "multiselect: All/Clear toggle state");
+
+    // Multi-colour: blanks recolour together, original/image untouched.
+    var plan = ThumbnailMultiSelectModule.PlanColour(
+        pages, new[] { 0, 1, 2, 3 }, "#FF112233");
+    Check(plan.Changes.Count == 1 && plan.SkippedNonBlank == 2
+          && plan.AlreadyThatColour == 1
+          && plan.Changes[0].Entry.Id == pages[1].Id
+          && plan.Changes[0].Before == "#FFFFFFFF",
+          "multi-colour: only changed blanks planned, original/image skipped");
+    ThumbnailMultiSelectModule.ApplyColour(plan);
+    Check(pages[1].FillColor == "#FF112233"
+          && pages[0].FillColor == null && pages[3].FillColor == "#FFFFFFFF",
+          "multi-colour: blanks recoloured, original/image untouched");
+    var plan2 = ThumbnailMultiSelectModule.PlanColour(
+        pages, new[] { 1, 2 }, "#FF445566");
+    Check(plan2.Changes.Count == 2,
+          "multi-colour: every checked blank changes at once");
+
+    // Duplicate: copy after source, fresh id, ink deep-copied+rehomed.
+    var dups = ThumbnailMultiSelectModule.BuildDuplicates(
+        pages, strokes, new[] { 0, 1, 3 });
+    Check(dups.Count == 3
+          && dups.Select(d => d.InsertIndex).SequenceEqual(new[] { 1, 3, 6 }),
+          "multi-duplicate: each copy lands right after its source");
+    Check(dups[0].Entry.OriginalIndex == 0
+          && dups[0].Entry.Id.StartsWith("dup:")
+          && dups[0].Entry.Id != pages[0].Id
+          && dups[1].Entry.IsBlank && dups[1].Entry.Id != pages[1].Id
+          && dups[2].Entry.IsImagePage && dups[2].Entry.ImageFile == "shot.png",
+          "multi-duplicate: fresh identities, source kind preserved");
+    Check(dups[0].Strokes.Count == 1
+          && dups[0].Strokes[0].PageId == dups[0].Entry.Id
+          && !ReferenceEquals(dups[0].Strokes[0], ink0)
+          && dups[0].Strokes[0].Points[0].X == 1,
+          "multi-duplicate: ink deep-copied onto the copy");
+    dups[0].Strokes[0].Points[0].X = 99;
+    Check(ink0.Points[0].X == 1,
+          "multi-duplicate: editing copy ink never edits source ink");
+
+    // Duplicated original survives autosave sanitize (dup: identity).
+    var persisted = new List<PageEntry?>
+        { pages[0].Clone(), dups[0].Entry.Clone(), pages[4].Clone() };
+    var sanitized = PageSequence.Sanitize(persisted,
+        new List<(double, double)> { (595, 842), (595, 842) });
+    Check(sanitized.Count == 3 && sanitized[1].Id == dups[0].Entry.Id
+          && sanitized[1].OriginalIndex == 0,
+          "multi-duplicate: duplicated original survives reload sanitize");
+
+    // Export selected: subset only, sequence order, no leaked ink.
+    var (expPages, expStrokes) = ThumbnailMultiSelectModule.ExportSubset(
+        pages, strokes, new[] { 4, 1 });
+    Check(expPages.Select(p => p.Id)
+              .SequenceEqual(new[] { pages[1].Id, pages[4].Id })
+          && expStrokes.Count == 2
+          && expStrokes.All(st => st.PageId == pages[1].Id
+                               || st.PageId == pages[4].Id),
+          "export-selected: only checked pages and their ink, in order");
+
+    // Exact checked rule (board bug 2026-12-24): mixed PDF+blank,
+    // select 2 / 3 / all, only checked blanks recolour, PDF own
+    // colour never changes, unselected blanks untouched.
+    {
+        var mix = new List<PageEntry>
+        {
+            PageEntry.Original(0, 595, 842),
+            PageEntry.Blank(595, 842, "#FFFFFFFF"),
+            PageEntry.Blank(595, 842, "#FFFFFFFF"),
+            PageEntry.Original(1, 595, 842),
+            PageEntry.Blank(595, 842, "#FFFFFFFF"),
+            PageEntry.Blank(595, 842, "#FFFFFFFF"),
+        };
+        // Select 2 blanks: exactly those two change.
+        var two = ThumbnailMultiSelectModule.TargetIds(
+            mix, new HashSet<string> { mix[1].Id, mix[4].Id }, 0);
+        var planTwo = ThumbnailMultiSelectModule.PlanColourByIds(
+            mix, two, "#FF00AA00");
+        ThumbnailMultiSelectModule.ApplyColour(planTwo);
+        Check(mix[1].FillColor == "#FF00AA00"
+              && mix[4].FillColor == "#FF00AA00"
+              && mix[2].FillColor == "#FFFFFFFF"
+              && mix[5].FillColor == "#FFFFFFFF"
+              && mix[0].FillColor == null && mix[3].FillColor == null
+              && planTwo.SkippedNonBlank == 0,
+              "exact-colour: select 2 blanks, only those 2 recolour");
+        // Select 3 mixed (PDF + 2 blanks): blanks change, PDF skipped.
+        var three = ThumbnailMultiSelectModule.TargetIds(
+            mix, new HashSet<string> { mix[0].Id, mix[2].Id, mix[5].Id }, 1);
+        var planThree = ThumbnailMultiSelectModule.PlanColourByIds(
+            mix, three, "#FF0000AA");
+        ThumbnailMultiSelectModule.ApplyColour(planThree);
+        Check(mix[2].FillColor == "#FF0000AA"
+              && mix[5].FillColor == "#FF0000AA"
+              && mix[0].FillColor == null
+              && planThree.SkippedNonBlank == 1
+              && planThree.SkippedIds!.SequenceEqual(new[] { mix[0].Id })
+              && mix[1].FillColor == "#FF00AA00",
+              "exact-colour: select 3 mixed, PDF skipped, blanks exact");
+        // All select: every blank changes, every PDF untouched.
+        var all = ThumbnailMultiSelectModule.TargetIds(
+            mix, new HashSet<string>(mix.Select(p => p.Id)), 0);
+        var planAll = ThumbnailMultiSelectModule.PlanColourByIds(
+            mix, all, "#FFAA0000");
+        ThumbnailMultiSelectModule.ApplyColour(planAll);
+        Check(mix.Where(p => p.IsBlank)
+                 .All(p => p.FillColor == "#FFAA0000")
+              && mix.Where(p => !p.IsBlank).All(p => p.FillColor == null)
+              && planAll.SkippedNonBlank == 2,
+              "exact-colour: All recolours all blanks, no PDF page");
+        // Snapshot ids survive reorder: apply hits the same pages
+        // wherever they moved, never the pages now at old indices.
+        var snap = new List<string> { mix[1].Id, mix[2].Id };
+        (mix[1], mix[5]) = (mix[5], mix[1]);
+        var planSnap = ThumbnailMultiSelectModule.PlanColourByIds(
+            mix, snap, "#FF123456");
+        Check(planSnap.Changes.Select(c => c.Entry.Id)
+                  .OrderBy(x => x).SequenceEqual(snap.OrderBy(x => x)),
+              "exact-colour: snapshot ids follow pages across reorder");
+        // Stale ids from another document never resolve here:
+        // orig:9 does not exist, a foreign blank guid neither.
+        var stale = new HashSet<string>
+            { "orig:9", "blank:" + Guid.NewGuid().ToString("N") };
+        Check(ThumbnailMultiSelectModule.PruneCheckedIds(mix, stale) == 2
+              && stale.Count == 0
+              && ThumbnailMultiSelectModule.TargetIds(mix, stale, 3)
+                     .SequenceEqual(new[] { mix[3].Id }),
+              "exact-colour: stale foreign checks pruned, fallback only");
+        // Delete exact checked together + undo data (ops restore).
+        var delIds = new List<string> { mix[0].Id, mix[2].Id, mix[4].Id };
+        var delIdx = ThumbnailMultiSelectModule
+            .DeleteIndicesByIds(mix, delIds);
+        var validated = PageSequence.ValidateMultiDelete(delIdx, mix.Count);
+        Check(validated != null && validated.Count == 3
+              && validated.Select(i => mix[i].Id)
+                     .OrderBy(x => x).SequenceEqual(delIds.OrderBy(x => x)),
+              "exact-delete: checked 3 delete exactly those 3");
+        var remaining = mix.Where((_, i) => !delIdx.Contains(i)).ToList();
+        Check(remaining.Count == 3
+              && remaining.All(p => !delIds.Contains(p.Id)),
+              "exact-delete: survivors are exactly the unchecked pages");
+        Check(PageSequence.ValidateMultiDelete(
+                  Enumerable.Range(0, mix.Count), mix.Count) == null,
+              "exact-delete: all-pages delete still keeps one page");
+    }
+
+    // Artefact diagnostics for the new multi actions.
+    var multiCounters = new ToolArtefactCounters();
+    multiCounters.Bump(ToolArtefact.MultiPageColourApplied);
+    multiCounters.Bump(ToolArtefact.MultiPageDuplicated);
+    multiCounters.Bump(ToolArtefact.SelectedPagesExported);
+    Check(multiCounters.Describe().Contains("MultiPageColourApplied=1")
+          && multiCounters.Describe().Contains("SelectedPagesExported=1"),
+          "diagnostics: multi-colour/duplicate/export artefacts logged");
+}
+
+// ----- Pen smoothness + eraser fastness regression guards -----
+{
+    // Sparse fast samples still become a dense smooth live curve
+    // with exact endpoints and no step a board could show as facets.
+    var raw = Enumerable.Range(0, 12)
+        .Select(i => new InkPoint(i * 28.0, Math.Sin(i * 0.7) * 22, 0.55))
+        .ToList();
+    var live = InkSmoothing.SmoothLive(raw);
+    double maxStep = 0;
+    for (int i = 1; i < live.Count; i++)
+        maxStep = Math.Max(maxStep, Math.Sqrt(
+            Math.Pow(live[i].X - live[i - 1].X, 2) +
+            Math.Pow(live[i].Y - live[i - 1].Y, 2)));
+    Check(live.Count > raw.Count * 4 && maxStep <= 2.0
+          && live[0].X == raw[0].X
+          && Math.Abs(live[^1].X - raw[^1].X) < 0.01,
+          "pen smoothness: sparse fast stroke densified, endpoints exact");
+    var committed = InkSmoothing.Smooth(raw);
+    Check(committed.Count >= raw.Count
+          && committed.All(pt => double.IsFinite(pt.X)
+                              && double.IsFinite(pt.Y)),
+          "pen smoothness: committed stroke finite, never thinned away");
+    Check(EraseWorkQueue.FrameBudgetMs <= 5
+          && EraseBudgetPolicy.BudgetMs(500, true, 16.7) <= 5
+          && EraseBudgetPolicy.BudgetMs(500, true, 33) <= 5,
+          "eraser fastness: UI slice budget capped at 5ms even in backlog");
+    var palm = new EraserToolModule();
+    Check(EraserToolModule.PalmRadius(1000)
+              == EraserToolModule.PalmMaxRadiusDip
+          && EraserToolModule.PalmMaxRadiusDip <= 96
+          && !palm.ThumbEnabled && palm.PalmEnabled,
+          "eraser: palm cap kept, thumb off by default");
+    var pen = new PenToolModule();
+    Check(!PenToolModule.GrabsTableLine(ToolKind.Pen)
+          && !PenToolModule.GrabsShapeEdit(ToolKind.Pen)
+          && PenToolModule.IsInkTool(ToolKind.Highlighter),
+          "pen: writes over table/shape, never grabs");
+}
+
+
+// ----- Fullscreen atomic transition (black/split frame fix) -----
+{
+    var enter = FullscreenTransitionModule.Plan(FullscreenDirection.Enter);
+    var exit = FullscreenTransitionModule.Plan(FullscreenDirection.Exit);
+    Check(enter[0] == "suppress-redraw" && exit[0] == "suppress-redraw"
+          && enter.Count(x => x == "bounds-commit-once") == 1
+          && exit.Count(x => x == "bounds-commit-once") == 1,
+          "fullscreen: redraw suppressed first, one bounds commit");
+    Check(enter.ToList().IndexOf("final-layout-once")
+              < enter.ToList().IndexOf("present-once")
+          && enter[^1] == "defer-gestures"
+          && exit[^1] == "defer-gestures",
+          "fullscreen: final layout before present, gestures deferred");
+    Check(FullscreenTransitionModule.SuppressIntermediateLayout(true)
+          && !FullscreenTransitionModule.SuppressIntermediateLayout(false),
+          "fullscreen: intermediate responsive relayout suppressed");
+    // 150% DPI monitor rect maps edge-exact, no black seam.
+    var phys = FullscreenTransitionModule.PhysicalBounds(
+        0, 0, 1280, 720, 1.5, 1.5);
+    Check(phys == (0, 0, 1920, 1080),
+          "fullscreen: physical bounds edge-exact at 150% DPI");
+    var offset = FullscreenTransitionModule.PhysicalBounds(
+        -1280, 0, 1280, 720, 1.5, 1.5);
+    Check(offset.X == -1920 && offset.Width == 1920,
+          "fullscreen: secondary monitor bounds exact");
+    var tracker = new FullscreenTransitionTracker();
+    tracker.NoteBoundsCommit(); tracker.NoteSize(); tracker.NoteLocation();
+    Check(tracker.IntermediateEvents == 0
+          && tracker.Describe(12.3).Contains("boundsCommits=1"),
+          "fullscreen diagnostics: clean transition, no intermediate");
+    var dirty = new FullscreenTransitionTracker();
+    dirty.NoteSize(); dirty.NoteSize(); dirty.NoteLocation();
+    dirty.NoteBoundsCommit(); dirty.NoteSize();
+    Check(dirty.IntermediateEvents == 2,
+          "fullscreen diagnostics: intermediate events counted");
+    var fsCounters = new ToolArtefactCounters();
+    fsCounters.Bump(ToolArtefact.FullscreenEntered);
+    fsCounters.Bump(ToolArtefact.FullscreenExited);
+    Check(fsCounters.Describe().Contains("FullscreenEntered=1"),
+          "diagnostics: fullscreen enter/exit artefacts logged");
+    // Lock defaults untouched by the transition work.
+    Check(MoveLockLogic.EnterFullscreen(MoveLock.Free, 595, 842).Mode
+              == MoveLock.VerticalOnly
+          && MoveLockLogic.EnterFullscreen(MoveLock.Free, 842, 595).Mode
+              == MoveLock.Locked,
+          "fullscreen: portrait vertical / landscape lock defaults kept");
+}
+
+
+// ----- Flip / bubble side + grip -----
+{
+    var left = ChromeLogic.BubbleSidePosition(false, 56, 56, 1920, 1080);
+    var right = ChromeLogic.BubbleSidePosition(true, 56, 56, 1920, 1080);
+    Check(left.X == 16 && right.X == 1920 - 56 - 16
+          && left.Y == right.Y,
+          "bubble side: normal left, flipped right, same height");
+    var keptY = ChromeLogic.BubbleSidePosition(
+        true, 56, 56, 1920, 1080, rememberedY: 300);
+    Check(keptY.X == 1920 - 56 - 16 && keptY.Y == 300,
+          "bubble side: flip side wins, dragged height kept");
+    Check(ChromeLogic.CornerPosition(56, 56, 1920, 1080) == left,
+          "bubble side: default corner still bottom-left");
+    var flipCounters = new ToolArtefactCounters();
+    flipCounters.Bump(ToolArtefact.ToolbarFlipped);
+    flipCounters.Bump(ToolArtefact.ToolbarBubbleCollapsed);
+    flipCounters.Bump(ToolArtefact.ToolbarBubbleExpanded);
+    Check(flipCounters.Describe().Contains("ToolbarBubbleCollapsed=1"),
+          "diagnostics: flip/bubble artefacts logged");
+}
+
+
+// ----- Screen toolbar style/title fixed -----
+{
+    var screenCounters = new ToolArtefactCounters();
+    screenCounters.Bump(ToolArtefact.ScreenToolbarShown);
+    screenCounters.Bump(ToolArtefact.ScreenTitleBarFixed);
+    Check(screenCounters.Describe().Contains("ScreenTitleBarFixed=1"),
+          "diagnostics: screen toolbar/title artefacts logged");
+    // No lift: margin Y is exactly centre minus button centre.
+    var (sx, sy) = ChromeLogic.ToolbarMarginForButtonCentre(
+        960, 1040, 300, 28, 900, 56, 1920, 1080);
+    Check(sx + 300 == 960 && sy + 28 == 1040,
+          "screen toolbar: exact centre, no vertical lift/shift");
+}
+
+
+// ----- Shape/pen/highlighter thickness live preview -----
+{
+    var shape = new Stroke { Kind = ShapeKind.Line, Width = 2,
+        Color = "#FF000000" };
+    var table = new Stroke { Kind = ShapeKind.Table, Width = 2,
+        Color = "#FF000000" };
+    var gesture = new ShapeToolModule().ThicknessGesture;
+    gesture.Begin(new[] { shape, table });
+    var c1 = gesture.Preview(4.5);
+    Check(c1.Count == 2 && shape.Width == 4.5 && table.Width == 4.5,
+          "shape thickness: first slider move previews live");
+    gesture.Preview(7.25);
+    Check(shape.Width == 7.25,
+          "shape thickness: every move exact, not release-only");
+    gesture.Preview(8);
+    var changes = gesture.Commit();
+    Check(changes.Count == 2 && changes[0].WidthBefore == 2
+          && changes[0].WidthAfter == 8 && !gesture.Active,
+          "shape thickness: one undo gesture, before start after exact final");
+    // Drag back to start commits nothing.
+    var g2 = new ThicknessPreviewGesture();
+    g2.Begin(new[] { shape });
+    g2.Preview(3); g2.Preview(8);
+    Check(g2.Commit().Count == 0,
+          "thickness: drag back to start = no undo entry");
+    // Colour rides the same gesture, live + one commit.
+    var g3 = new PenToolModule().ColourGesture;
+    g3.Begin(new[] { shape });
+    g3.Preview(null, "#FF00FF00");
+    Check(shape.Color == "#FF00FF00",
+          "colour: brightness move previews live");
+    var colourChanges = g3.Commit();
+    Check(colourChanges.Count == 1
+          && colourChanges[0].ColorBefore == "#FF000000"
+          && colourChanges[0].ColorAfter == "#FF00FF00",
+          "colour: one undo gesture with exact final colour");
+    // Pen/highlighter gestures are separate instances.
+    var penModule = new PenToolModule();
+    Check(!ReferenceEquals(penModule.PenThicknessGesture,
+              penModule.HighlighterThicknessGesture)
+          && !ReferenceEquals(penModule.PenThicknessGesture,
+              new ShapeToolModule().ThicknessGesture),
+          "thickness: pen/highlighter/shape gestures isolated");
+    var thickCounters = new ToolArtefactCounters();
+    thickCounters.Bump(ToolArtefact.ThicknessPreviewSample);
+    thickCounters.Bump(ToolArtefact.ThicknessPreviewSample);
+    thickCounters.Bump(ToolArtefact.ThicknessPreviewCommit);
+    Check(thickCounters.Describe().Contains("ThicknessPreviewSample=2")
+          && thickCounters.Describe().Contains("ThicknessPreviewCommit=1"),
+          "diagnostics: thickness preview samples/commits logged");
+    // Sticky geometry + shape live rules untouched.
+    Check(ShapeToolModule.PreviewMayFeed(true, GeoToolKind.None)
+          && !ShapeToolModule.PreviewMayFeed(true, GeoToolKind.Compass),
+          "thickness round: shape live / sticky geometry rules kept");
+}
+
+
+// ----- Selected table row/column +/- -----
+{
+    var table = new Stroke { Kind = ShapeKind.Table,
+        TableRows = 3, TableCols = 3,
+        Points = { new InkPoint(0,0), new InkPoint(300,0),
+                   new InkPoint(300,300), new InkPoint(0,300) } };
+    table.TableColPositions = new() { 0, 0.2, 0.7, 1 };
+    table.TableRowPositions = new() { 0, 0.5, 0.75, 1 };
+    Check(TableEditModule.ResizeAxis(table, rows: false, +1)
+          && table.TableCols == 4
+          && table.TableColPositions.Zip(
+              new[] { 0.0, 0.25, 0.5, 0.75, 1.0 })
+              .All(p => Math.Abs(p.First - p.Second) < 1e-9)
+          && table.TableRowPositions.SequenceEqual(
+              new[] { 0.0, 0.5, 0.75, 1.0 }),
+          "table col +: cells re-align evenly, other axis custom kept");
+    Check(TableEditModule.ResizeAxis(table, rows: false, -1)
+          && table.TableCols == 3
+          && table.TableColPositions.Zip(
+              new[] { 0.0, 1.0 / 3, 2.0 / 3, 1.0 })
+              .All(p => Math.Abs(p.First - p.Second) < 1e-9),
+          "table col -: cells re-align evenly, no squeezed cell");
+    Check(TableEditModule.ResizeAxis(table, rows: true, +1)
+          && table.TableRows == 4
+          && table.TableRowPositions.Zip(
+              new[] { 0.0, 0.25, 0.5, 0.75, 1.0 })
+              .All(p => Math.Abs(p.First - p.Second) < 1e-9)
+          && table.Points[0].X == 0 && table.Points[2].X == 300,
+          "table row +: rows equal across same box, box kept");
+    // Repeated plus: every step stays perfectly even.
+    var even = new Stroke { Kind = ShapeKind.Table,
+        TableRows = 5, TableCols = 10,
+        Points = { new InkPoint(0,0), new InkPoint(900,0),
+                   new InkPoint(900,500), new InkPoint(0,500) } };
+    ShapeGeometry.EnsureTableLinePositions(even);
+    TableEditModule.ResizeAxis(even, rows: false, +1);
+    TableEditModule.ResizeAxis(even, rows: true, +1);
+    Check(even.TableCols == 11 && even.TableRows == 6
+          && even.TableColPositions.Zip(
+              Enumerable.Range(0, 12).Select(i => i / 11.0))
+              .All(p => Math.Abs(p.First - p.Second) < 1e-9)
+          && even.TableRowPositions.Zip(
+              Enumerable.Range(0, 7).Select(i => i / 6.0))
+              .All(p => Math.Abs(p.First - p.Second) < 1e-9),
+          "table +/+: repeated adds stay evenly aligned");
+    var one = new Stroke { Kind = ShapeKind.Table,
+        TableRows = 1, TableCols = 50 };
+    Check(!TableEditModule.ResizeAxis(one, rows: true, -1)
+          && one.TableRows == 1
+          && !TableEditModule.ResizeAxis(one, rows: false, +1)
+          && one.TableCols == 50,
+          "table +/-: limits 1..50 enforced");
+    var notTable = new Stroke { Kind = ShapeKind.Line };
+    Check(!TableEditModule.ResizeAxis(notTable, rows: true, +1),
+          "table +/-: non-table never resized");
+    var tableCounters = new ToolArtefactCounters();
+    tableCounters.Bump(ToolArtefact.TableRowAdded);
+    tableCounters.Bump(ToolArtefact.TableColumnRemoved);
+    Check(tableCounters.Describe().Contains("TableRowAdded=1")
+          && tableCounters.Describe().Contains("TableColumnRemoved=1"),
+          "diagnostics: table row/col add/remove artefacts");
+    Check(!ShapeToolModule.TableLineGrabbedBy(ToolKind.Pen)
+          && ShapeToolModule.TableLineGrabbedBy(ToolKind.Pointer),
+          "table +/- round: pen writes over, Pointer slides line");
+}
+
+
+// ----- Table creation, area-first -----
+{
+    var area = TableCreateModule.Normalize(300, 250, 100, 80);
+    Check(area.X == 100 && area.Y == 80
+          && area.Width == 200 && area.Height == 170,
+          "table area: drag any direction, exact position/size");
+    Check(TableCreateModule.IsUsable(area)
+          && !TableCreateModule.IsUsable(
+              TableCreateModule.Normalize(10, 10, 12, 90))
+          && !TableCreateModule.IsUsable(
+              TableCreateModule.Normalize(10, 10, 10, 10)),
+          "table area: tap/hairline creates nothing");
+    var pending = new Stroke { Kind = ShapeKind.Table,
+        TableRows = 3, TableCols = 3,
+        TableRowPositions = new() { 0, 0.9, 1 },
+        Points = { new InkPoint(300,250), new InkPoint(100,250),
+                   new InkPoint(100,80), new InkPoint(300,80) } };
+    var placed = TableCreateModule.ApplyCounts(pending, 4, 5);
+    Check(placed == area && pending.TableRows == 4
+          && pending.TableCols == 5
+          && pending.Points[0].X == 100 && pending.Points[0].Y == 80
+          && pending.Points[2].X == 300 && pending.Points[2].Y == 250
+          && pending.TableRowPositions.Count == 0
+          && pending.TableColPositions.Count == 0,
+          "table release: exact dragged area, last rows/cols, equal spacing");
+    Check(TableCreateModule.CreatesImmediatelyOnRelease
+          && !TableCreateModule.HasRowsColumnsPopup,
+          "table release: immediate create, no rows/columns popup");
+    var createCounters = new ToolArtefactCounters();
+    createCounters.Bump(ToolArtefact.TableAreaChosen);
+    createCounters.Bump(ToolArtefact.TableCreateConfirmed);
+    createCounters.Bump(ToolArtefact.TableCreateCancelled);
+    Check(createCounters.Describe().Contains("TableAreaChosen=1")
+          && createCounters.Describe().Contains("TableCreateConfirmed=1")
+          && createCounters.Describe().Contains("TableCreateCancelled=1"),
+          "diagnostics: table area/immediate/too-small artefacts");
+    // Existing table rules untouched by creation flow.
+    Check(TableEditModule.ResizeAxis(pending, rows: true, +1)
+          && pending.TableRows == 5
+          && !ShapeToolModule.TableLineGrabbedBy(ToolKind.Pen)
+          && ShapeToolModule.TableLineGrabbedBy(ToolKind.Pointer),
+          "table area round: +/- kept, pen writes, Pointer slides");
+}
+
+
+// ----- Shapes panel / table corner / selection bar / flip /
+// clipboard: each feature its own module, tested separately,
+// then the cross-tool matrix that must not regress. -----
+{
+    // ShapesPanelModule alone.
+    var tablePick = ShapesPanelModule.Pick(ShapeKind.Table);
+    Check(tablePick.ClosePanel && !tablePick.KeepPopover,
+          "shapes panel: Table click closes panel at once");
+    var rectPick = ShapesPanelModule.Pick(ShapeKind.Rectangle);
+    Check(!rectPick.ClosePanel && rectPick.KeepPopover,
+          "shapes panel: other shapes keep panel for colour/thickness");
+    Check(!ShapesPanelModule.ShowInlineTableOption(ShapeKind.Table),
+          "shapes panel: no redundant inline table option");
+
+    // TableCornerControlsModule alone: compact, no count, corner.
+    Check(TableCornerControlsModule.ButtonSize == 32
+          && TableCornerControlsModule.ColumnBarWidth == 64
+          && TableCornerControlsModule.RowBarHeight == 64
+          && !TableCornerControlsModule.HasBackingPlate,
+          "table corner: icon-only 32px signs, no plate, no count");
+    Check(TableCornerControlsModule.IconKeyFor(+1) == "Plus"
+          && TableCornerControlsModule.IconKeyFor(-1) == "Minus"
+          && TableCornerControlsModule.IconFactory
+              == "MakeGlossyToolIcon:Plus/Minus",
+          "table corner: filled glossy 3D plus/minus, selection-bar family");
+    var corner = TableCornerControlsModule.Place(
+        200, 200, 900, 600, 1920, 1080);
+    Check(corner.ColumnX == 200 && corner.ColumnY == 200 - 32 - 4
+          && corner.RowX == 200 - 32 - 4 && corner.RowY == 200,
+          "table corner: column above top-left, row left of same corner");
+    var edge = TableCornerControlsModule.Place(
+        0, 0, 700, 500, 1280, 720);
+    Check(edge.ColumnX >= 4 && edge.ColumnY >= 4
+          && edge.RowX >= 4 && edge.RowY >= 4
+          && edge.ColumnX + 64 <= 1276 && edge.RowY + 64 <= 716,
+          "table corner: stage-edge table clamps inside");
+    var scaled = TableCornerControlsModule.Place(
+        200, 200, 900, 600, 1920, 1080, scale: 0.667);
+    Check(Math.Abs(scaled.ColumnY - (200 - 32 * 0.667 - 4 * 0.667)) < 0.01,
+          "table corner: placement follows UiScale");
+
+    // Selection bar: only double-tap existing non-stamp shape.
+    var barShape = new Stroke { Kind = ShapeKind.Rectangle,
+        Points = { new InkPoint(100,100), new InkPoint(300,200) } };
+    var bar = SelectionBarModule.For(
+        SelectionBarModule.IsEligible(new[]{barShape}, ToolKind.Shapes), true);
+    Check(bar.Copy && bar.FlipLeft && bar.FlipRight
+          && bar.FlipUp && bar.FlipDown
+          && bar.Delete && bar.Count == 6
+          && !SelectionBarModule.PastePopupBesideCopyAfterCopy
+          && SelectionBarModule.PasteInSelectionBar
+          && !SelectionBarModule.HasPasteOnlyBar,
+          "selection bar: double-tap copy/flip-L/R/U/D/delete, no Done");
+    Check(SelectionBarModule.AfterCopy
+              == SelectionBarModule.CopyPasteSlot.Paste
+          && SelectionBarModule.AfterPaste(
+              SelectionBarModule.CopyPasteSlot.Paste)
+              == SelectionBarModule.CopyPasteSlot.Paste
+          && SelectionBarModule.Reset
+              == SelectionBarModule.CopyPasteSlot.Copy
+          && SelectionBarModule.IconKeyFor(
+              SelectionBarModule.CopyPasteSlot.Copy) == "Copy"
+          && SelectionBarModule.IconKeyFor(
+              SelectionBarModule.CopyPasteSlot.Paste) == "Paste",
+          "copy/paste slot: copy->paste same slot, repeat stays, reset copy");
+    Check(SelectionBarModule.For(true, false).Count == 0
+          && SelectionBarModule.For(false, true).Count == 0,
+          "selection bar: create/single-select/no selection = hidden");
+    Check(!SelectionBarModule.IsEligible(
+              new[]{new Stroke{Kind=ShapeKind.Freehand}}, ToolKind.Shapes)
+          && !SelectionBarModule.IsEligible(new[]{barShape}, ToolKind.Pen)
+          && SelectionBarModule.SuppressionReason(
+              new[]{barShape}, ToolKind.Pen) == "pen-ink",
+          "selection bar: pen ink/tool suppressed");
+    Check(!SelectionBarModule.IsEligible(
+              new[]{new Stroke{Kind=ShapeKind.Stamp}}, ToolKind.Shapes)
+          && !SelectionBarModule.IsEligible(new[]{barShape}, ToolKind.Stamp)
+          && SelectionBarModule.SuppressionReason(
+              new[]{barShape}, ToolKind.Stamp) == "stamp",
+          "selection bar: stamp suppressed placement and double-tap");
+    var tap = new SelectionDoubleTapModule();
+    Check(!tap.Register(barShape, 1000, 150, 150)
+          && !tap.Register(barShape, 1030, 151, 150)
+          && tap.Register(barShape, 1300, 155, 152),
+          "double-tap: twin flavour ignored, second genuine tap arms");
+    Check(!tap.Register(barShape, 2000, 150, 150)
+          && !tap.Register(barShape, 2700, 150, 150),
+          "double-tap: slow taps do not arm");
+
+    // Adjacent flip exact touching alignment, original untouched.
+    var arrow = new Stroke { Kind = ShapeKind.Arrow,
+        Points = { new InkPoint(100, 100), new InkPoint(300, 200) } };
+    var rightCopy = SelectionFlipModule.CreateAdjacent(
+        new[]{arrow}, FlipDirection.Right);
+    var rb = SelectionFlipModule.BoundsOf(rightCopy);
+    Check(arrow.Points[0].X == 100 && arrow.Points[1].X == 300
+          && rb.MinX == 300 && rb.MaxX == 500
+          && rb.MinY == 100 && rb.MaxY == 200
+          && rightCopy[0].Points[0].X == 500
+          && rightCopy[0].Points[1].X == 300,
+          "flip Right: mirrored copy right touching, same y alignment");
+    var belowCopy = SelectionFlipModule.CreateAdjacent(
+        new[]{arrow}, FlipDirection.Down);
+    var bb = SelectionFlipModule.BoundsOf(belowCopy);
+    Check(bb.MinX == 100 && bb.MaxX == 300
+          && bb.MinY == 200 && bb.MaxY == 300
+          && belowCopy[0].Points[0].Y == 300
+          && belowCopy[0].Points[1].Y == 200,
+          "flip Down: mirrored copy below touching, same x alignment");
+    var leftCopy = SelectionFlipModule.CreateAdjacent(
+        new[]{arrow}, FlipDirection.Left);
+    var lb2 = SelectionFlipModule.BoundsOf(leftCopy);
+    Check(lb2.MinX == -100 && lb2.MaxX == 100
+          && lb2.MinY == 100 && lb2.MaxY == 200
+          && leftCopy[0].Points[0].X == 100
+          && leftCopy[0].Points[1].X == -100
+          && arrow.Points[0].X == 100,
+          "flip Left: mirrored copy left touching, same y alignment");
+    var upCopy = SelectionFlipModule.CreateAdjacent(
+        new[]{arrow}, FlipDirection.Up);
+    var ub = SelectionFlipModule.BoundsOf(upCopy);
+    Check(ub.MinX == 100 && ub.MaxX == 300
+          && ub.MinY == 0 && ub.MaxY == 100
+          && upCopy[0].Points[0].Y == 100
+          && upCopy[0].Points[1].Y == 0,
+          "flip Up: mirrored copy above touching, same x alignment");
+    foreach (var kind in Enum.GetValues<ShapeKind>())
+    {
+        if (kind is ShapeKind.Freehand or ShapeKind.Stamp) continue;
+        foreach (var dir in Enum.GetValues<FlipDirection>())
+        {
+            var orig = new Stroke { Kind = kind,
+                TableRows=2, TableCols=2,
+                TableRowPositions=new(){0,0.2,1},
+                TableColPositions=new(){0,0.25,1},
+                Points= kind == ShapeKind.Circle
+                    ? new(){new InkPoint(200,150),new InkPoint(300,150)}
+                    : new(){new InkPoint(100,100),new InkPoint(300,100),
+                        new InkPoint(300,200),new InkPoint(100,200)}};
+            var copies = SelectionFlipModule.CreateAdjacent(new[]{orig}, dir);
+            var cb = SelectionFlipModule.BoundsOf(copies);
+            var origB = SelectionFlipModule.BoundsOf(new[]{orig});
+            bool sameW = cb.MaxX - cb.MinX == origB.MaxX - origB.MinX;
+            bool sameH = cb.MaxY - cb.MinY == origB.MaxY - origB.MinY;
+            bool touching = dir switch
+            {
+                FlipDirection.Left => cb.MaxX == origB.MinX && sameW
+                    && cb.MinY == origB.MinY && cb.MaxY == origB.MaxY,
+                FlipDirection.Right => cb.MinX == origB.MaxX && sameW
+                    && cb.MinY == origB.MinY && cb.MaxY == origB.MaxY,
+                FlipDirection.Up => cb.MaxY == origB.MinY && sameH
+                    && cb.MinX == origB.MinX && cb.MaxX == origB.MaxX,
+                _ => cb.MinY == origB.MaxY && sameH
+                    && cb.MinX == origB.MinX && cb.MaxX == origB.MaxX,
+            };
+            bool corners = kind != ShapeKind.Table ||
+                (copies[0].Points[0].X == cb.MinX && copies[0].Points[0].Y == cb.MinY
+                 && copies[0].Points[2].X == cb.MaxX && copies[0].Points[2].Y == cb.MaxY);
+            Check(copies.Count == 1 && touching && corners
+                  && orig.Points[0].X == (kind == ShapeKind.Circle ? 200 : 100),
+                  $"flip adjacent {dir}: {kind} touching exact, original kept");
+        }
+    }
+    var flipTable = new Stroke { Kind = ShapeKind.Table,
+        TableRows=2, TableCols=3,
+        TableRowPositions=new(){0,0.4,1},
+        TableColPositions=new(){0,0.2,0.7,1},
+        Points={new InkPoint(0,0),new InkPoint(300,0),
+                new InkPoint(300,200),new InkPoint(0,200)}};
+    var tableRight = SelectionFlipModule.CreateAdjacent(
+        new[]{flipTable}, FlipDirection.Right)[0];
+    Check(tableRight.TableColPositions.Zip(new[]{0.0,0.3,0.8,1.0})
+              .All(p=>Math.Abs(p.First-p.Second)<1e-9)
+          && tableRight.TableRowPositions.SequenceEqual(new[]{0.0,0.4,1.0})
+          && flipTable.TableColPositions.SequenceEqual(new[]{0.0,0.2,0.7,1.0}),
+          "flip Right: table col spacing mirrors in copy only");
+    var tableBelow = SelectionFlipModule.CreateAdjacent(
+        new[]{flipTable}, FlipDirection.Down)[0];
+    Check(tableBelow.TableRowPositions.Zip(new[]{0.0,0.6,1.0})
+              .All(p=>Math.Abs(p.First-p.Second)<1e-9),
+          "flip Down: table row spacing mirrors in copy only");
+    Check(SelectionFlipModule.CreateAdjacent(
+              Array.Empty<Stroke>(), FlipDirection.Right).Count == 0,
+          "flip adjacent: empty selection creates nothing");
+    Check(Enum.GetValues<FlipDirection>().All(d =>
+              SelectionFlipModule.IconKeyFor(d) == "Flip" + d),
+          "flip icons: four filled symbols, dark triangle on destination side");
+
+    // ClipboardModule alone: copy is not duplicate, same-page
+    // cascade, other-slide centre, deep clones, clear.
+    var clip = new ClipboardModule();
+    var src = new Stroke { Kind = ShapeKind.Table,
+        TableRows = 2, TableCols = 2,
+        Points = { new InkPoint(100,100), new InkPoint(300,100),
+                   new InkPoint(300,200), new InkPoint(100,200) } };
+    Check(!clip.HasInk && clip.Paste("doc|p1", 960, 540).Count == 0,
+          "clipboard: empty paste gives nothing");
+    Check(clip.Copy(new[] { src }, "doc|p1") == 1 && clip.HasInk
+          && src.Points[0].X == 100,
+          "clipboard: copy stores only, original untouched");
+    src.Points[0].X = 999; // later edits must not reach clipboard
+    var same = clip.Paste("doc|p1", 960, 540);
+    Check(same.Count == 1 && same[0].Points[0].X == 118
+          && same[0].Points[0].Y == 118 && same[0].Kind == ShapeKind.Table,
+          "clipboard: same slide paste cascades beside original");
+    var same2 = clip.Paste("doc|p1", 960, 540);
+    Check(same2[0].Points[0].X == 136,
+          "clipboard: repeated paste cascades further");
+    var other = clip.Paste("doc|p2", 960, 540);
+    var ob = SelectionFlipModule.BoundsOf(other);
+    Check(Math.Abs((ob.MinX + ob.MaxX) / 2 - (480 + 36)) < 0.01
+          && Math.Abs((ob.MinY + ob.MaxY) / 2 - (270 + 36)) < 0.01,
+          "clipboard: next slide paste centred, repeated pastes cascade");
+    // Teacher flow: copy on one page, first paste on another
+    // page (Shapes panel) lands exactly centred, size preserved.
+    var flow = new ClipboardModule();
+    flow.Copy(new[] { new Stroke { Kind = ShapeKind.Rectangle,
+        Points = { new InkPoint(100,100), new InkPoint(300,200) } } },
+        "doc|p1");
+    var landed = flow.Paste("doc|p2", 960, 540);
+    var lb = SelectionFlipModule.BoundsOf(landed);
+    Check(Math.Abs((lb.MinX + lb.MaxX) / 2 - 480) < 0.01
+          && Math.Abs((lb.MinY + lb.MaxY) / 2 - 270) < 0.01
+          && lb.MaxX - lb.MinX == 200 && lb.MaxY - lb.MinY == 100,
+          "clipboard: copy page1 -> Shapes paste page2 centred, ratio kept");
+    Check(SelectionBarModule.ShapesPasteVisible(flow.HasInk)
+          && !SelectionBarModule.ShapesPasteVisible(false),
+          "shapes paste: button visible exactly when clipboard holds ink");
+    // Same-page paste: slight down/right offset, copy visible,
+    // exact size/ratio preserved.
+    var flow2 = new ClipboardModule();
+    flow2.Copy(new[] { new Stroke { Kind = ShapeKind.Rectangle,
+        Points = { new InkPoint(100,100), new InkPoint(300,200) } } },
+        "doc|p1");
+    var offsetPaste = flow2.Paste("doc|p1", 960, 540);
+    var pb = SelectionFlipModule.BoundsOf(offsetPaste);
+    Check(pb.MinX == 118 && pb.MinY == 118
+          && pb.MaxX - pb.MinX == 200 && pb.MaxY - pb.MinY == 100,
+          "clipboard: same page paste offset down/right, size exact");
+    var otherTab = clip.Paste("other-doc|p1", 595, 842);
+    var tb = SelectionFlipModule.BoundsOf(otherTab);
+    Check(tb.MinX >= 0 && tb.MaxX <= 595 && tb.MinY >= 0
+          && tb.MaxY <= 842,
+          "clipboard: other tab paste clamped inside its page");
+    clip.Clear();
+    Check(!clip.HasInk && clip.Paste("doc|p1", 960, 540).Count == 0,
+          "clipboard: clear empties, paste hidden again");
+
+    // Diagnostics artefacts for the whole round.
+    var selCounters = new ToolArtefactCounters();
+    selCounters.Bump(ToolArtefact.ShapesPanelClosedForTable);
+    selCounters.Bump(ToolArtefact.SelectionCopied);
+    selCounters.Bump(ToolArtefact.SelectionPasted);
+    selCounters.Bump(ToolArtefact.SelectionFlipAdjacentCreated);
+    selCounters.Bump(ToolArtefact.SelectionBarShown);
+    selCounters.Bump(ToolArtefact.SelectionBarSuppressed);
+    selCounters.Bump(ToolArtefact.ClipboardCleared);
+    selCounters.Bump(ToolArtefact.BubbleControlTapped);
+    Check(selCounters.Describe().Contains("ShapesPanelClosedForTable=1")
+          && selCounters.Describe().Contains("SelectionCopied=1")
+          && selCounters.Describe().Contains("SelectionPasted=1")
+          && selCounters.Describe().Contains("SelectionFlipAdjacentCreated=1")
+          && selCounters.Describe().Contains("SelectionBarShown=1")
+          && selCounters.Describe().Contains("SelectionBarSuppressed=1")
+          && selCounters.Describe().Contains("ClipboardCleared=1")
+          && selCounters.Describe().Contains("BubbleControlTapped=1"),
+          "diagnostics: panel close/copy/paste/flip/clear logged");
+
+    // BubbleControlModule alone: no dots, round bubble, tap rule.
+    Check(!BubbleControlModule.ShowsSixDots
+          && BubbleControlModule.Glyph == "screen-bubble-icon"
+          && BubbleControlModule.IconFactory == "MakeGlossyToolIcon:Bubble"
+          && BubbleControlModule.ControlSize == 36
+          && !BubbleControlModule.HasBackingPlate
+          && BubbleControlModule.SideBubbleSize == 56,
+          "bubble: exact Screen bubble icon only, no dots, no backing shape");
+    Check(BubbleControlModule.TapCollapses(2, 2)
+          && !BubbleControlModule.TapCollapses(60, 0),
+          "bubble: tap collapses, drag does not");
+
+    // Cross-tool matrix: pen/pointer/table-line/sticky/shape-live/
+    // thickness rules untouched by this round.
+    Check(!ShapeToolModule.TableLineGrabbedBy(ToolKind.Pen)
+          && ShapeToolModule.TableLineGrabbedBy(ToolKind.Pointer)
+          && ShapeToolModule.PreviewMayFeed(true, GeoToolKind.None)
+          && !ShapeToolModule.PreviewMayFeed(true, GeoToolKind.Compass)
+          && !ShapeToolModule.PreviewMayFeed(true, GeoToolKind.Divider),
+          "matrix: pen writes over table, Pointer slides, shape live, sticky geometry");
+    var thickShape = new Stroke { Kind = ShapeKind.Line, Width = 2 };
+    var thickGesture = new ShapeToolModule().ThicknessGesture;
+    thickGesture.Begin(new[] { thickShape });
+    thickGesture.Preview(6);
+    Check(thickShape.Width == 6
+          && thickGesture.Commit()[0].WidthAfter == 6,
+          "matrix: shape thickness still live, one undo gesture");
+    Check(TableEditModule.ResizeAxis(flipTable, rows: false, +1)
+          && flipTable.TableCols == 4
+          && flipTable.TableColPositions.Zip(
+              new[] { 0.0, 0.25, 0.5, 0.75, 1.0 })
+              .All(p => Math.Abs(p.First - p.Second) < 1e-9),
+          "matrix: flipped table +/- re-aligns evenly");
+    // Exact picker icons: toolbar key IS the picker key/factory,
+    // never a similar-meaning redraw (teacher 2026-12-24 07:01).
+    Check(ToolbarIconModule.PenIcon(PenType.Pencil) == "PenVisual:Pencil"
+          && ToolbarIconModule.PenIcon(PenType.Fountain) == "PenVisual:Fountain"
+          && ToolbarIconModule.PenIcon(PenType.Brush) == "PenVisual:Brush"
+          && ToolbarIconModule.PenIcon(PenType.Marker) == "PenVisual:Marker"
+          && ToolbarIconModule.PenSlotIcon(ToolKind.Stamp, PenType.Pencil) == "StampIcon",
+          "exact icon: pen tray visual / stamp icon verbatim in toolbar");
+    Check(ToolbarIconModule.EraserIcon(EraserMode.Partial) == "IconEraserPartial"
+          && ToolbarIconModule.EraserIcon(EraserMode.Stroke) == "IconEraserStroke"
+          && ToolbarIconModule.EraserIcon(EraserMode.ClearAll) == "IconEraserClear"
+          && ToolbarIconModule.EraserClearWholeIcon == "IconEraserClearWhole",
+          "exact icon: eraser picker geometries verbatim in toolbar");
+    Check(ToolbarIconModule.HighlighterSlotIcon(ToolKind.Highlighter) == "HighlighterVisual"
+          && ToolbarIconModule.HighlighterSlotIcon(ToolKind.Laser) == "IconLaser"
+          && ToolbarIconModule.SelectIcon(true) == "IconLasso"
+          && ToolbarIconModule.SelectIcon(false) == "IconSelect",
+          "exact icon: highlighter tray / laser / lasso / rectangle picker keys");
+    // Head crop (teacher 2026-12-24 07:07): toolbar pen icon is
+    // the zoomed head/point only, never the whole 80-tall pen.
+    Check(Enum.GetValues<PenType>().All(t =>
+          {
+              var c = ToolbarIconModule.PenHeadCrop(t);
+              return c.Y <= 2 && c.Height < 46
+                     && c.X >= 0 && c.X + c.Width <= 46
+                     && c.Y + c.Height <= 80
+                     && 30.0 / c.Width > 1.1; // zoomed, not shrunk
+          })
+          && ToolbarIconModule.HighlighterHeadCrop.Height < 46,
+          "head crop: pen/highlighter icon is zoomed head only");
+    Check(Enum.GetValues<ShapeKind>().All(k =>
+              ToolbarIconModule.ShapeIcon(k, false).StartsWith("Icon"))
+          && ToolbarIconModule.ShapeIcon(ShapeKind.Table, false) == "IconShapeTable"
+          && ToolbarIconModule.ShapeIcon(ShapeKind.Circle, true) == "IconIntelligent"
+          && ToolbarIconModule.ShapeIcon(ShapeKind.Circle, false, GeoToolKind.Compass) == "IconCompass"
+          && ToolbarIconModule.ShapeIcon(ShapeKind.Circle, false, GeoToolKind.Divider) == "IconDivider",
+          "exact icon: shape/geometry picker geometries verbatim in toolbar");
+    // Startup crash 2026-12-24: ReplacePickerIcon assigned an
+    // occupied Children index directly, WPF threw. Simulate the
+    // startup replace twice (picker row = icon + label): old icon
+    // disconnects, new icon lands at index 0, label/order intact,
+    // same-instance replace is a no-op.
+    var pickerRow = new List<object> { "oldIcon", "Lasso" };
+    ToolbarIconModule.ReplaceChild(pickerRow, 0, "glossyLasso");
+    ToolbarIconModule.ReplaceChild(pickerRow, 0, "glossyLasso2");
+    ToolbarIconModule.ReplaceChild(pickerRow, 0, pickerRow[0]);
+    Check(pickerRow.Count == 2
+          && (string)pickerRow[0] == "glossyLasso2"
+          && (string)pickerRow[1] == "Lasso",
+          "startup: picker icon replace twice disconnects first, order kept");
+}
 
 Console.WriteLine(failures == 0 ? "ALL PASS" : $"{failures} FAILURES");
 return failures == 0 ? 0 : 1;

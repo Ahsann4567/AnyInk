@@ -129,6 +129,10 @@ public sealed class DiagnosticsStats
     public long Infos { get; private set; }
     public long DroppedEvents { get; private set; }
 
+    /// <summary>What the screen actually did per tool (click
+    /// dots, drag lines, capture owner, transitions).</summary>
+    public ToolArtefactCounters Artefacts { get; } = new();
+
     /// <summary>One presented display frame. Also settles any
     /// shape paints waiting for presentation: paints recorded
     /// since the previous frame are counted presented at this
@@ -271,7 +275,8 @@ public sealed class DiagnosticsStats
                 $"slider drags={SliderDrags} moves={SliderMoves} " +
                 $"commits={SliderCommits} | " +
                 $"autosave ok={AutosaveOk} failed={AutosaveFailed} | " +
-                $"errors={Errors} dropped={DroppedEvents}";
+                $"errors={Errors} dropped={DroppedEvents} | " +
+                $"artefacts {Artefacts.Describe()}";
         }
     }
 
@@ -314,6 +319,10 @@ public sealed class DiagnosticsStats
             sb.AppendLine();
             sb.AppendLine("[Errors]");
             sb.AppendLine($"errors={Errors} infos={Infos} dropped diagnostic events={DroppedEvents}");
+            sb.AppendLine();
+            sb.AppendLine("[Tool artefacts — what the screen did]");
+            sb.AppendLine(Artefacts.Describe());
+            sb.AppendLine("CompassClickDot/DragLine without InkCommitted: press seen, sweep not finishing. IntelligentWritingAlongsideGeometry must stay 0. CaptureHeldAfterLift must stay 0 (divider trap).");
             return sb.ToString();
         }
     }

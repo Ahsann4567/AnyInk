@@ -50,8 +50,14 @@ public partial class MainWindow
         };
     }
 
-    internal void ApplyResponsive()
+    internal void ApplyResponsive(bool force = false)
     {
+        // During an atomic fullscreen transition intermediate
+        // SizeChanged events must not relayout/present half-states;
+        // the transition runs this once, forced, before presenting.
+        if (!force && FullscreenTransitionModule
+                .SuppressIntermediateLayout(FullscreenTransitioning))
+            return;
         try
         {
             double winW = ActualWidth, winH = ActualHeight;
@@ -72,7 +78,7 @@ public partial class MainWindow
             // Uniform scale on every piece of chrome.
             foreach (var el in new FrameworkElement?[]
                      {
-                         TopBarContent, TabBarContent, Toolbar, SelectionBar, ThumbsPanel,
+                         TopBarContent, TabBarContent, Toolbar, SelectionBar, TableColBar, TableRowBar, ThumbsPanel,
                          LibraryPanel, PenPop, HighlighterPop, EraserPop, SelectPop, ShapesPop,
                          PageColourPop, AboutOverlay, StartScreen,
                          RestoreBanner, UpdateBanner, BatchOverlay,

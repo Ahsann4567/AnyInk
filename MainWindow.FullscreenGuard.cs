@@ -147,11 +147,10 @@ public partial class MainWindow
         {
             if (WindowState != WindowState.Normal)
                 WindowState = WindowState.Normal;
-            Left = bounds.Left;
-            Top = bounds.Top;
-            Width = bounds.Width;
-            Height = bounds.Height;
             Topmost = true;
+            // One bounds commit: sequential Left/Top/Width/Height
+            // presented black/split intermediate frames.
+            SetWindowBoundsAtomic(bounds, topmost: true);
         }
         finally
         {

@@ -1,19 +1,9 @@
 using System.Windows;
 using System.Windows.Media;
 using AhsAnnotate.Models;
+using AhsAnnotate.Services;
 
 namespace AhsAnnotate.Controls;
-
-/// <summary>Geometry-box instruments (from the classic school geometry box).</summary>
-public enum GeoToolKind
-{
-    None,
-    Compass,
-    Divider,
-    SetSquare45,
-    SetSquare60,
-    Drafter
-}
 
 /// <summary>
 /// Geometry-box overlays: compass (draws real ink arcs/circles), divider
@@ -23,22 +13,72 @@ public enum GeoToolKind
 /// (undoable like any stroke). Pen strokes snap along set-square and
 /// drafter edges. One instrument at a time; Esc or tool switch dismisses.
 ///
-/// Compass (AhsAn's smartboard feedback): press the centre, drag
-/// around, release — the instrument puts itself away (never stuck to
-/// the mouse) but the drawn circle/arc stays SELECTED as an object:
-/// drag to move, corner handle to resize, Duplicate/Ctrl+D to copy it
-/// beside, tap elsewhere or pick pen to deselect and write. A plain
-/// click on the centre arms the two-step sweep instead. Esc /
-/// right-click cancels with no ink and returns to the previous tool.
+/// Compass/divider (AhsAn's smartboard feedback): STICKY instruments.
+/// Release after a use re-arms the same instrument for repeated use;
+/// it never auto-switches to Intelligent Shapes or another tool.
+/// The drawn circle/arc stays selected for colour/thickness edits.
+/// Only tapping the same instrument again, Esc/right-click cancel
+/// (compass), or explicitly choosing another tool/shape unselects it.
+/// A plain click on the compass centre arms the two-step sweep.
 /// </summary>
 public sealed partial class PageCanvas
 {
     public GeoToolKind ActiveGeoTool { get; private set; } = GeoToolKind.None;
+
+    // Touch contact that grabbed the instrument itself (body/handle,
+    // or a modal compass/divider press). Its moves/ups drive the
+    // geometry drag; promoted mouse duplicates must not restart it.
+    private int? _geoTouchId;
+    private int? _geoStylusId;
+    private bool _geoMouseOwned;
+
+    /// <summary>One board press arrives as several flavours (touch +
+    /// finger-as-stylus + promoted mouse, in any order). The FIRST
+    /// flavour owns the instrument drag; every duplicate must be
+    /// swallowed. Regression: touch/stylus owned the compass, then
+    /// the promoted mouse duplicate fell through to the Shapes tool
+    /// and intelligent-shape freehand wrote alongside the compass
+    /// (and a stylus duplicate after a mouse press restarted the
+    /// compass centre under the finger, so it could not be resized).</summary>
+    private bool GeoPressOwned =>
+        _geoTouchId != null || _geoStylusId != null
+        || _geoMouseOwned || _geoDrag != GeoDrag.None;
+
+    /// <summary>True when this press belongs to the instrument, not
+    /// ink: modal compass/divider own every press, set square /
+    /// drafter own only their body and rotate handle. Everywhere
+    /// else the pen writes (snapping to an edge when near one) —
+    /// an edge instrument must never silence the whole page.</summary>
+    private bool GeometryBlocksInkAt(Point pos)
+    {
+        bool onInstrument = ActiveGeoTool switch
+        {
+            GeoToolKind.SetSquare45 or GeoToolKind.SetSquare60 =>
+                (pos - SetSquareRotateHandle()).Length <= 30
+                || InsideSetSquare(pos, excludeHole: true),
+            GeoToolKind.Drafter =>
+                (pos - DrafterRotateHandle()).Length <= 30
+                || InsideDrafter(pos),
+            _ => false,
+        };
+        return GeometryToolPolicy.BlocksInkAt(ActiveGeoTool, onInstrument);
+    }
+
+    private bool GeometryAllowsInkAt(Point pos) =>
+        !GeometryBlocksInkAt(pos);
     public event Action? GeoToolChanged;
 
-    /// <summary>Compass one-shot ended: true = ink drawn, false =
-    /// cancelled. MainWindow returns to the previous tool either way.</summary>
-    public event Action<bool>? CompassOneShotEnded;
+    /// <summary>One compass use ended: true = ink drawn. The compass
+    /// remains selected/re-armed; MainWindow must not switch tools.</summary>
+    public event Action<bool>? CompassUseEnded;
+
+    /// <summary>Explicit Esc/right-click compass cancel. Only this
+    /// path (or unselect/other-tool choice) returns to prior tool.</summary>
+    public event Action? CompassCancelled;
+
+    /// <summary>Explicit Esc dismissal of sticky divider (compass has
+    /// its own cancel event above).</summary>
+    public event Action? StickyGeometryDismissed;
 
     /// <summary>Divider distance lock: B keeps its distance from A and
     /// clicks stamp equal-length tick marks.</summary>
@@ -98,7 +138,11 @@ public sealed partial class PageCanvas
         // instrument goes through ToggleGeoTool (kind differs).
         if (kind == ActiveGeoTool && kind == GeoToolKind.None) return;
         ActiveGeoTool = kind;
+        GeometryModule.Set(kind);
         _geoDrag = GeoDrag.None;
+        _geoTouchId = null;
+        _geoStylusId = null;
+        _geoMouseOwned = false;
         if (kind == GeoToolKind.None)
         {
             _compassCentre = null;
@@ -106,19 +150,31 @@ public sealed partial class PageCanvas
             _dividerA = null;
             _dividerB = null;
         }
-        else if (kind == GeoToolKind.Compass)
-        {
-            // Fresh pick: no leftover centre from an earlier use.
-            _compassCentre = null;
-            _compassArmed = false;
-            _compassRadiusPt = 0;
-            _sweepAccumulated = 0;
-        }
         else if (ActualWidth > 0)
         {
-            _setSquareCenter = new Point(ActualWidth / 2 - 60, ActualHeight / 2 + 40);
-            _drafterCenter = new Point(ActualWidth / 2, ActualHeight / 2);
+            // Every instrument visible immediately at screen
+            // centre on pick (board report: compass/divider
+            // silently active but nothing on screen, pen dead).
+            var mid = new Point(ActualWidth / 2, ActualHeight / 2);
+            _geoCursorScreen = mid + new Vector(90, 60);
+            if (kind == GeoToolKind.Compass)
+            {
+                _compassCentre = ScreenToPage(mid);
+                // Armed: drag from the pencil sweeps, grab hub
+                // moves centre, press elsewhere re-centres+sweeps.
+                _compassArmed = true;
+                _compassRadiusPt = 0;
+                _sweepAccumulated = 0;
+            }
+            else if (kind == GeoToolKind.Divider)
+            {
+                _dividerA = ScreenToPage(mid + new Vector(-70, 0));
+                _dividerB = ScreenToPage(mid + new Vector(70, 0));
+            }
+            _setSquareCenter = mid + new Vector(-60, 40);
+            _drafterCenter = mid;
         }
+        DiagnosticsLog.Log("geometry", $"geo={kind} centre={_compassCentre} dividerA={_dividerA} size={ActualWidth:0}x{ActualHeight:0}");
         InvalidateVisual();
         GeoToolChanged?.Invoke();
     }
@@ -135,28 +191,40 @@ public sealed partial class PageCanvas
     private bool DismissGeometryOverlays()
     {
         if (ActiveGeoTool == GeoToolKind.None) return false;
+        bool wasSticky = GeometryToolPolicy.IsSticky(ActiveGeoTool);
         SetGeoTool(GeoToolKind.None);
+        if (wasSticky) StickyGeometryDismissed?.Invoke();
         return true;
     }
 
-    /// <summary>Esc / right-click while the compass is out: no ink, the
-    /// compass puts itself away and the previous tool returns.</summary>
+    /// <summary>Esc / right-click while the compass is out: explicit
+    /// cancel, no ink, compass unselects and previous tool returns.</summary>
     public bool CancelCompass()
     {
         if (ActiveGeoTool != GeoToolKind.Compass) return false;
         _geoDrag = GeoDrag.None;
         SetGeoTool(GeoToolKind.None);
-        CompassOneShotEnded?.Invoke(false);
+        CompassCancelled?.Invoke();
         return true;
     }
 
     /// <summary>Compass gesture finished: ink (when usable) is already
-    /// committed by the caller; deselect and hand back to MainWindow.</summary>
-    private void FinishCompass(bool completed)
+    /// committed by the caller. STICKY: keep Compass active and re-arm
+    /// at the same centre for immediate repeated use (hub drag moves
+    /// the centre). Never switch to Intelligent/another tool here.</summary>
+    private void CompleteCompassUse(bool completed)
     {
         _geoDrag = GeoDrag.None;
-        SetGeoTool(GeoToolKind.None);
-        CompassOneShotEnded?.Invoke(completed);
+        _compassArmed = _compassCentre != null;
+        _compassRadiusPt = 0;
+        _compassRadiusLocked = false;
+        _compassSweepStarted = false;
+        _compassDragDip = 0;
+        _sweepAccumulated = 0;
+        DiagnosticsLog.Log("geometry",
+            $"compass use ended ink={completed} sticky={GeometryToolPolicy.StaysSelectedAfterUse(ActiveGeoTool)} geo={ActiveGeoTool}");
+        InvalidateVisual();
+        CompassUseEnded?.Invoke(completed);
     }
 
     // ----- Edge snapping -----
@@ -254,6 +322,8 @@ public sealed partial class PageCanvas
         {
             case GeoToolKind.Compass:
             {
+                DiagnosticsLog.Artefact(ToolArtefact.CompassClickDot,
+                    $"tool={Tool} pos={pos.X:0},{pos.Y:0} armed={_compassArmed} centre={_compassCentre}");
                 var page = ScreenToPage(pos);
                 if (_compassArmed && _compassCentre is { } armedCentre &&
                     (pos - PageToScreen(armedCentre.X, armedCentre.Y)).Length <= 40)
@@ -264,11 +334,13 @@ public sealed partial class PageCanvas
                     _geoGrabOffset = new Point(page.X - armedCentre.X,
                                                page.Y - armedCentre.Y);
                 }
-                else if (_compassArmed && _compassCentre is { } sweepCentre &&
-                    (pos - PageToScreen(sweepCentre.X, sweepCentre.Y)).Length > 20)
+                else if (_compassArmed && _compassCentre is { } sweepCentre)
                 {
-                    // Two-step flow: centre was clicked earlier, this
-                    // press-drag sweeps the arc; release finishes.
+                    // Two-step flow: centre is armed (shown at screen
+                    // centre on pick, hub drag moves it), this press
+                    // sets the radius by its distance from the centre
+                    // — near = small circle, far = big circle, no cap
+                    // — and drag sweeps/resizes; release finishes.
                     _compassRadiusPt = Math.Max(CompassGesture.MinRadiusPt,
                         GeometryMath.Distance(sweepCentre.X, sweepCentre.Y, page.X, page.Y));
                     _sweepStartAngle = Math.Atan2(page.Y - sweepCentre.Y, page.X - sweepCentre.X);
@@ -278,9 +350,9 @@ public sealed partial class PageCanvas
                 }
                 else
                 {
-                    // One-shot flow: press = centre, drag around,
-                    // release = ink + compass away. A plain click just
-                    // arms the centre for the two-step sweep.
+                    // Sticky one-gesture flow: press = centre, drag
+                    // around, release = ink + compass re-armed. A plain
+                    // click just arms the centre for two-step sweep.
                     _compassCentre = page;
                     _compassArmed = false;
                     _compassRadiusPt = 0;
@@ -295,23 +367,25 @@ public sealed partial class PageCanvas
             }
             case GeoToolKind.Divider:
             {
+                DiagnosticsLog.Artefact(ToolArtefact.DividerClickDot,
+                    $"tool={Tool} pos={pos.X:0},{pos.Y:0} locked={DividerLocked} a={_dividerA} b={_dividerB}");
                 var page = ScreenToPage(pos);
                 if (_dividerA is { } a && _dividerB is { } b)
                 {
-                    if ((pos - PageToScreen(a.X, a.Y)).Length <= 16)
+                    if ((pos - PageToScreen(a.X, a.Y)).Length <= 34)
                     {
                         _geoDrag = GeoDrag.DividerMoveA;
                         _geoGrabOffset = new Point(page.X - a.X, page.Y - a.Y);
                         return true;
                     }
-                    if ((pos - PageToScreen(b.X, b.Y)).Length <= 16)
+                    if ((pos - PageToScreen(b.X, b.Y)).Length <= 34)
                     {
                         _geoDrag = GeoDrag.DividerMoveB;
                         return true;
                     }
                     if (DividerLocked)
                     {
-                        StampDividerTick(page);
+                        StampDividerTickLogged(page);
                         return true;
                     }
                 }
@@ -323,7 +397,7 @@ public sealed partial class PageCanvas
             }
             case GeoToolKind.SetSquare45:
             case GeoToolKind.SetSquare60:
-                if ((pos - SetSquareRotateHandle()).Length <= 16)
+                if ((pos - SetSquareRotateHandle()).Length <= 30)
                 {
                     _geoDrag = GeoDrag.OverlayRotate;
                     return true;
@@ -337,7 +411,7 @@ public sealed partial class PageCanvas
                 }
                 return false; // pen draws (with edge snap) elsewhere / through the hole
             case GeoToolKind.Drafter:
-                if ((pos - DrafterRotateHandle()).Length <= 16)
+                if ((pos - DrafterRotateHandle()).Length <= 30)
                 {
                     _geoDrag = GeoDrag.OverlayRotate;
                     return true;
@@ -362,6 +436,11 @@ public sealed partial class PageCanvas
             return false; // no hover guideline before dragging
         if (!leftPressed) return false;
         var page = ScreenToPage(pos);
+        if (_geoDrag is GeoDrag.CompassCentre or GeoDrag.CompassSweep)
+            DiagnosticsLog.ArtefactCount(ToolArtefact.CompassDragLine);
+        else if (_geoDrag is GeoDrag.DividerPlace
+                 or GeoDrag.DividerMoveA or GeoDrag.DividerMoveB)
+            DiagnosticsLog.ArtefactCount(ToolArtefact.DividerDragLine);
         switch (_geoDrag)
         {
             case GeoDrag.CompassMoveCentre:
@@ -402,10 +481,23 @@ public sealed partial class PageCanvas
             case GeoDrag.CompassSweep:
                 if (_compassCentre is { } centre)
                 {
-                    double angle = Math.Atan2(page.Y - centre.Y, page.X - centre.X);
-                    _sweepAccumulated = GeometryMath.AccumulateSweep(
-                        _sweepAccumulated, _sweepPrevAngle, angle);
-                    _sweepPrevAngle = angle;
+                    // Radius follows the finger in/out while sweeping,
+                    // so the circle can be made smaller/bigger to the
+                    // size needed before release (was fixed at the
+                    // press distance: resize was impossible).
+                    double dist = GeometryMath.Distance(
+                        centre.X, centre.Y, page.X, page.Y);
+                    (_compassRadiusPt, _) = CompassGesture.RadiusAfterMove(
+                        _compassRadiusPt, dist, _sweepAccumulated, false);
+                    _compassRadiusPt = Math.Max(
+                        CompassGesture.MinRadiusPt, _compassRadiusPt);
+                    if (dist >= CompassGesture.MinRadiusPt)
+                    {
+                        double angle = Math.Atan2(page.Y - centre.Y, page.X - centre.X);
+                        _sweepAccumulated = GeometryMath.AccumulateSweep(
+                            _sweepAccumulated, _sweepPrevAngle, angle);
+                        _sweepPrevAngle = angle;
+                    }
                 }
                 break;
             case GeoDrag.DividerPlace:
@@ -477,7 +569,7 @@ public sealed partial class PageCanvas
                 // Compass arc becomes real ink (undoable, exported).
                 var stroke = new Stroke
                 {
-                    Kind = ShapeKind.Freehand,
+                    Kind = ShapeKind.Curve, // shape art: Shapes thickness/colour restyle it
                     Color = CurrentColor,
                     Width = ShapeThickness,
                     Opacity = 1,
@@ -487,13 +579,15 @@ public sealed partial class PageCanvas
                         _sweepStartAngle, CompassGesture.SnapSweep(_sweepAccumulated, arcMode: drag == GeoDrag.CompassSweep))
                 };
                 StrokeCompleted?.Invoke(stroke);
-                // Shape stays selected (handles + Duplicate bar):
-                // MainWindow switches to Select tool on completion.
+                DiagnosticsLog.Artefact(ToolArtefact.CompassInkCommitted,
+                    $"radiusPt={_compassRadiusPt:0.0} stickyGeo={ActiveGeoTool}");
+                // Arc stays selected for colour/thickness/Duplicate;
+                // compass ALSO stays selected for the next use.
                 SetSelection(new[] { stroke });
                 inked = true;
             }
-            // One-shot: release puts the compass away by itself.
-            FinishCompass(inked);
+            // Sticky: release re-arms compass; no auto Intelligent.
+            CompleteCompassUse(inked);
             return true;
         }
         else if (drag == GeoDrag.DividerPlace && _dividerA is { } a)
@@ -507,6 +601,10 @@ public sealed partial class PageCanvas
                 _dividerLockedPt = GeometryMath.Distance(
                     a.X, a.Y, _dividerB.Value.X, _dividerB.Value.Y);
         }
+        if (drag is GeoDrag.DividerPlace or GeoDrag.DividerMoveA
+                or GeoDrag.DividerMoveB)
+            DiagnosticsLog.Log("geometry",
+                $"divider use ended sticky={GeometryToolPolicy.StaysSelectedAfterUse(ActiveGeoTool)} geo={ActiveGeoTool}");
         InvalidateVisual();
         return true;
     }
@@ -519,13 +617,13 @@ public sealed partial class PageCanvas
             case GeoToolKind.SetSquare45:
             case GeoToolKind.SetSquare60:
                 if (!InsideSetSquare(pos, excludeHole: false) &&
-                    (pos - SetSquareRotateHandle()).Length > 16) return false;
+                    (pos - SetSquareRotateHandle()).Length > 30) return false;
                 _setSquareAngleDeg = GeometryMath.SnapAngleDeg(_setSquareAngleDeg + step);
                 InvalidateVisual();
                 return true;
             case GeoToolKind.Drafter:
                 if (!InsideDrafter(pos) &&
-                    (pos - DrafterRotateHandle()).Length > 16) return false;
+                    (pos - DrafterRotateHandle()).Length > 30) return false;
                 _drafterAngleDeg = GeometryMath.SnapAngleDeg(_drafterAngleDeg + step);
                 InvalidateVisual();
                 return true;
@@ -543,17 +641,27 @@ public sealed partial class PageCanvas
     }
 
     /// <summary>Stamps a small tick cross at the point (equal-length mark).</summary>
+    private void StampDividerTickLogged(Point page)
+    {
+        DiagnosticsLog.Artefact(ToolArtefact.DividerTickStamped,
+            $"page={page.X:0},{page.Y:0} lockedPt={_dividerLockedPt:0.0}");
+        StampDividerTick(page);
+    }
+
     private void StampDividerTick(Point page)
     {
         if (PageSwapPending) return;
         const double arm = 7;
+        var marks = new List<Stroke>();
         foreach (var (dx, dy) in new[] { (arm, arm), (arm, -arm) })
         {
-            StrokeCompleted?.Invoke(new Stroke
+            var mark = new Stroke
             {
                 Kind = ShapeKind.Line,
                 Color = CurrentColor,
-                Width = Math.Max(1.2, ShapeThickness * 0.7),
+                // Exact chosen thickness, no silent 0.7 rescale:
+                // divider art follows the same 1/2/3 scale.
+                Width = ShapeThickness,
                 Opacity = 1,
                 PressureSensitive = false,
                 Points =
@@ -561,8 +669,13 @@ public sealed partial class PageCanvas
                     new InkPoint(page.X - dx, page.Y - dy),
                     new InkPoint(page.X + dx, page.Y + dy)
                 }
-            });
+            };
+            marks.Add(mark);
+            StrokeCompleted?.Invoke(mark);
         }
+        // Tick stays selected as one group so Copy/Flip/Delete
+        // are reachable at once; divider itself stays sticky.
+        SetSelection(marks);
     }
 
     // ----- Drawing (realistic translucent instruments with depth) -----

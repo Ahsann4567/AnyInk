@@ -137,7 +137,12 @@ public static class PageSequence
                 if (p.OriginalIndex is int oi)
                 {
                     if (oi < 0 || oi >= originalSizes.Count) continue; // source shrank
-                    p.Id = PageEntry.OriginalId(oi);
+                    // A duplicated original page keeps its unique
+                    // "dup:" identity (same source slide, own ink);
+                    // anything else is the canonical original id.
+                    if (string.IsNullOrWhiteSpace(p.Id) ||
+                        !p.Id.StartsWith("dup:", StringComparison.Ordinal))
+                        p.Id = PageEntry.OriginalId(oi);
                     p.WidthPt = originalSizes[oi].WidthPt;
                     p.HeightPt = originalSizes[oi].HeightPt;
                     p.FillColor = null;

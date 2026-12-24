@@ -92,16 +92,20 @@ public static class InkPalette
     public static readonly double[] HighlighterThicknessPresets = { 20.0, 36.0, 54.0 };
 
     /// <summary>Shape/geometry stroke thickness: its own slider in the
-    /// shapes picker, independent of pen thickness.</summary>
-    public const double ShapeThicknessDefault = 4.5;
+    /// shapes picker, independent of pen thickness, but on the SAME
+    /// settled scale. (The old 4.5 default and the 2/4.5/8 front
+    /// circles invented around it in Dec 2026 silently changed the
+    /// preset scale for shapes/compass only — removed.)</summary>
+    public const double ShapeThicknessDefault = 2.0;
 
     /// <summary>Same front three circles while Shapes is the active
     /// tool: they set shape thickness (and restyle the selected
-    /// shape/table), never pen thickness. Default is the middle
-    /// preset, matching <see cref="ShapeThicknessDefault"/>; the
-    /// shapes-picker slider still gives more/less.</summary>
+    /// shape/table/compass art), never pen thickness. The values are
+    /// the settled 1 / 2 / 3, default middle 2, exactly the pen
+    /// presets — no tool silently changes the preset scale; the
+    /// shapes-picker slider still gives more/less (thicker included).</summary>
     public static readonly double[] ShapeThicknessPresets =
-        { 2.0, 4.5, 8.0 };
+        PenThicknessPresets;
     public static double ClampShapeThickness(double value) =>
         ClampPenThickness(value);
 

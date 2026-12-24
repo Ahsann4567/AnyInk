@@ -8,7 +8,7 @@ using AhsAnnotate.Services;
 namespace AhsAnnotate;
 
 /// <summary>
-/// Collapsible bottom toolbar (six-dot grip tap hides it into a small
+/// Collapsible bottom toolbar (round bubble tap hides it into a small
 /// draggable pill; tap the pill to bring the full toolbar back) and the
 /// real-time clock overlay (top-right, Windows system time, on/off
 /// persisted, shows in fullscreen only when the teacher left it on).
@@ -65,8 +65,8 @@ public partial class MainWindow
             foreach (var pop in new FrameworkElement?[]
                      { PenPop, HighlighterPop, EraserPop, ShapesPop,
                        SelectPop, PageColourPop, ThumbsPanel,
-                       GoToOverlay, AboutOverlay, SelectionBar,
-                       LibraryPanel, ToolbarPill, DockLabel,
+                       GoToOverlay, AboutOverlay, SelectionBar, TableColBar, TableRowBar,
+                       LibraryPanel, ToolbarPill, DockLabel, Grip,
                        RestoreBanner, UpdateBanner, BatchOverlay })
                 if (pop != null) pop.Effect = null;
             return;
@@ -94,8 +94,8 @@ public partial class MainWindow
             foreach (var pop in new FrameworkElement?[]
                      { PenPop, HighlighterPop, EraserPop, ShapesPop,
                        SelectPop, PageColourPop, ThumbsPanel,
-                       GoToOverlay, AboutOverlay, SelectionBar,
-                       LibraryPanel, ToolbarPill, DockLabel,
+                       GoToOverlay, AboutOverlay, SelectionBar, TableColBar, TableRowBar,
+                       LibraryPanel, ToolbarPill, DockLabel, Grip,
                        RestoreBanner, UpdateBanner, BatchOverlay })
                 if (pop != null) pop.Effect = null;
         }
@@ -158,12 +158,15 @@ public partial class MainWindow
         ToolbarPill.Visibility = Visibility.Visible;
         ToolbarPill.UpdateLayout();
         var (w, h) = PillSizeDip();
-        var (x, y) = _pillPos is { } remembered
-            ? ChromeLogic.ClampPosition(remembered.X, remembered.Y, w, h,
-                                        Stage?.ActualWidth ?? 0, Stage?.ActualHeight ?? 0)
-            : ChromeLogic.CornerPosition(w, h,
-                                        Stage?.ActualWidth ?? 0, Stage?.ActualHeight ?? 0);
+        // Bubble side follows flip: flipped -> right, normal -> left.
+        var (x, y) = ChromeLogic.BubbleSidePosition(
+            _toolbarFlipped, w, h,
+            Stage?.ActualWidth ?? 0, Stage?.ActualHeight ?? 0,
+            rememberedY: _pillPos?.Y);
         PlacePill(x, y);
+        Services.DiagnosticsLog.Artefact(
+            Models.ToolArtefact.ToolbarBubbleCollapsed,
+            $"side={(_toolbarFlipped ? "right" : "left")} flipped={_toolbarFlipped}");
     }
 
     private void ExpandToolbar()
@@ -173,6 +176,25 @@ public partial class MainWindow
         ToolbarPill.Visibility = Visibility.Collapsed;
         AnchorToolbar(); // always back to exact bottom-centre
         Toolbar.Visibility = Visibility.Visible;
+        // Orientation is the persisted flip state, unchanged by
+        // collapse/expand: same side logic every round trip.
+        Services.DiagnosticsLog.Artefact(
+            Models.ToolArtefact.ToolbarBubbleExpanded,
+            $"flipped={_toolbarFlipped}");
+    }
+
+    /// <summary>Flip toggled while collapsed: bubble moves to the
+    /// new flip side at once, keeping its height.</summary>
+    internal void SyncBubbleSideToFlip()
+    {
+        if (!_toolbarCollapsed || ToolbarPill == null
+            || ToolbarPill.Visibility != Visibility.Visible) return;
+        var (w, h) = PillSizeDip();
+        var (x, y) = ChromeLogic.BubbleSidePosition(
+            _toolbarFlipped, w, h,
+            Stage?.ActualWidth ?? 0, Stage?.ActualHeight ?? 0,
+            rememberedY: ToolbarPill.Margin.Top);
+        PlacePill(x, y);
     }
 
     /// <summary>Collapsed pill on-screen size (DIP): design size
@@ -241,6 +263,9 @@ public partial class MainWindow
     /// inside the stage (it alone may be dragged). Never refits page.</summary>
     private void ClampChromeToStage()
     {
+        // Atomic fullscreen transition: no intermediate relayout;
+        // final anchor/responsive run once before presenting.
+        if (FullscreenTransitioning) return;
         AnchorToolbar();
         ApplyResponsive();
         if (Stage == null || Stage.ActualWidth <= 0) return;

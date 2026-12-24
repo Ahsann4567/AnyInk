@@ -214,6 +214,9 @@ public partial class MainWindow
         ThumbsList.PreviewMouseLeftButtonDown += ThumbsList_DragMouseDown;
         ThumbsList.PreviewMouseMove += ThumbsList_DragMouseMove;
         ThumbsList.PreviewMouseLeftButtonUp += ThumbsList_DragMouseUp;
+        ThumbsList.PreviewTouchDown += ThumbsList_PreviewTouchDown;
+        ThumbsList.PreviewTouchMove += ThumbsList_PreviewTouchMove;
+        ThumbsList.PreviewTouchUp += ThumbsList_PreviewTouchUp;
         ThumbsList.PreviewTouchDown += ThumbsList_DragTouchDown;
         ThumbsList.PreviewTouchMove += ThumbsList_DragTouchMove;
         ThumbsList.PreviewTouchUp += ThumbsList_DragTouchUp;

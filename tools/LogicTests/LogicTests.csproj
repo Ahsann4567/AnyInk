@@ -36,6 +36,34 @@
     <Compile Include="..\..\Models\PinchZoomLogic.cs" Link="PinchZoomLogic.cs" />
     <Compile Include="..\..\Models\InkSupersample.cs" Link="InkSupersample.cs" />
     <Compile Include="..\..\Models\PerfPolicy.cs" Link="PerfPolicy.cs" />
+    <Compile Include="..\..\Models\GeometryToolPolicy.cs" Link="GeometryToolPolicy.cs" />
+    <Compile Include="..\..\Models\ToolModuleContracts.cs" Link="ToolModuleContracts.cs" />
+    <Compile Include="..\..\Models\PenToolModule.cs" Link="PenToolModule.cs" />
+    <Compile Include="..\..\Models\EraserToolModule.cs" Link="EraserToolModule.cs" />
+    <Compile Include="..\..\Models\EraserPanelModule.cs" Link="EraserPanelModule.cs" />
+    <Compile Include="..\..\Models\PointerToolModule.cs" Link="PointerToolModule.cs" />
+    <Compile Include="..\..\Models\SelectToolModule.cs" Link="SelectToolModule.cs" />
+    <Compile Include="..\..\Models\ShapeToolModule.cs" Link="ShapeToolModule.cs" />
+    <Compile Include="..\..\Models\ThicknessGesture.cs" Link="ThicknessGesture.cs" />
+    <Compile Include="..\..\Models\TableEditModule.cs" Link="TableEditModule.cs" />
+    <Compile Include="..\..\Models\TableCreateModule.cs" Link="TableCreateModule.cs" />
+    <Compile Include="..\..\Models\ShapesPanelModule.cs" Link="ShapesPanelModule.cs" />
+    <Compile Include="..\..\Models\TableCornerControlsModule.cs" Link="TableCornerControlsModule.cs" />
+    <Compile Include="..\..\Models\SelectionBarModule.cs" Link="SelectionBarModule.cs" />
+    <Compile Include="..\..\Models\SelectionFlipModule.cs" Link="SelectionFlipModule.cs" />
+    <Compile Include="..\..\Models\SelectionDoubleTapModule.cs" Link="SelectionDoubleTapModule.cs" />
+    <Compile Include="..\..\Models\ClipboardModule.cs" Link="ClipboardModule.cs" />
+    <Compile Include="..\..\Models\BubbleControlModule.cs" Link="BubbleControlModule.cs" />
+    <Compile Include="..\..\Models\GeometryToolModule.cs" Link="GeometryToolModule.cs" />
+    <Compile Include="..\..\Models\StampLaserToolModule.cs" Link="StampLaserToolModule.cs" />
+    <Compile Include="..\..\Models\ScreenAnnotateToolModule.cs" Link="ScreenAnnotateToolModule.cs" />
+    <Compile Include="..\..\Models\ToolbarSelectionModule.cs" Link="ToolbarSelectionModule.cs" />
+    <Compile Include="..\..\Models\ToolbarIconModule.cs" Link="ToolbarIconModule.cs" />
+    <Compile Include="..\..\Models\PageNavigationModule.cs" Link="PageNavigationModule.cs" />
+    <Compile Include="..\..\Models\ThumbnailMultiSelectModule.cs" Link="ThumbnailMultiSelectModule.cs" />
+    <Compile Include="..\..\Models\FullscreenTransitionModule.cs" Link="FullscreenTransitionModule.cs" />
+    <Compile Include="..\..\Models\ToolDiagnostics.cs" Link="ToolDiagnostics.cs" />
+    <Compile Include="..\..\Models\CompassGesture.cs" Link="CompassGesture.cs" />
     <Compile Include="..\..\Models\HardwareProfile.cs" Link="HardwareProfile.cs" />
     <Compile Include="..\..\Models\FrameTelemetry.cs" Link="FrameTelemetry.cs" />
     <Compile Include="..\..\Models\DiagnosticsStats.cs" Link="DiagnosticsStats.cs" />

@@ -1,0 +1,590 @@
+using System.Diagnostics;
+using System.Windows;
+using System.Windows.Input;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
+using System.Windows.Threading;
+using AhsAnnotate.Models;
+using AhsAnnotate.Services;
+
+namespace AhsAnnotate.Controls;
+
+// Safe-coding separation (2026-12-24): this partial owns ONLY
+// the tool area named in the file. Shared core (fields, view
+// transform, rendering surface, undo events) stays in
+// PageCanvas.cs; per-tool rules/state live in Models/*ToolModule.cs.
+// Exact text move from the former monolith: behaviour unchanged.
+public sealed partial class PageCanvas
+{
+    /// <summary>Ruler/protractor body or rotate handle press:
+    /// starts its drag directly (touch/stylus/mouse alike).</summary>
+    private bool TryBeginOverlayDrag(Point pos)
+    {
+        if (Tool == ToolKind.Laser) return false;
+        if (NearRulerRotateHandle(pos)) { _drag = DragMode.RulerRotate; return true; }
+        if (InsideRulerBody(pos))
+        {
+            _drag = DragMode.RulerMove;
+            _rulerGrabOffset = new Point(pos.X - _rulerCenter.X, pos.Y - _rulerCenter.Y);
+            return true;
+        }
+        if (_protractorVisible && (pos - _protractorCenter).Length <= 30)
+        {
+            _drag = DragMode.ProtractorMove;
+            _protractorGrabOffset = new Point(pos.X - _protractorCenter.X, pos.Y - _protractorCenter.Y);
+            return true;
+        }
+        return false;
+    }
+
+    protected override void OnStylusDown(StylusDownEventArgs e)
+    {
+        RaisePageInteraction();
+        // Boards also report a finger as a stylus: that promoted
+        // event must not end the finger stroke it belongs to
+        // (dot-line-dot: middle touch moves were discarded).
+        bool isPen = e.StylusDevice?.TabletDevice?.Type
+            == TabletDeviceType.Stylus;
+        LogInput($"stylusDown pen={isPen} id={e.StylusDevice?.Id} " +
+                 $"pos={e.GetPosition(this)}", force: true);
+        // Eyedropper: a finger reported as stylus picks exactly
+        // like touch/mouse. This check was missing, so the finger
+        // started ink (pen/highlighter/eraser) or a pinch instead
+        // of sampling. A duplicate flavour of a tap that already
+        // picked via touch is swallowed the same way.
+        if (!isPen && (EyedropperArmed
+                || IsEyedropperDuplicate(e.GetPosition(this))))
+        {
+            TryEyedropperPick(e.GetPosition(this));
+            e.Handled = true;
+            return;
+        }
+        // Geometry instrument / ruler / protractor: this press
+        // drives it directly. Finger-as-stylus promotion to
+        // mouse is unreliable on boards (handled touch can
+        // suppress it), which left compass etc. dead.
+        // Stale geometry owner (lift event lost / board changed
+        // the contact id): never let it hang the instrument —
+        // a fresh press with no drag running reclaims it. This
+        // was the divider hang: no option worked, Esc only.
+        if (_geoDrag == GeoDrag.None)
+        { _geoStylusId = null; _geoTouchId = null; _geoMouseOwned = false; }
+        if (GeometryBlocksInkAt(e.GetPosition(this)))
+        {
+            // First flavour owns the instrument; a duplicate flavour
+            // of the same press is swallowed, never promoted to
+            // mouse where it would start an intelligent shape.
+            if (!GeoPressOwned
+                && GeometryMouseDown(e.GetPosition(this), 0.5))
+                _geoStylusId = e.StylusDevice?.Id ?? 0;
+            _stylusDown = true;
+            WritingStarted?.Invoke(this, EventArgs.Empty);
+            e.Handled = true;
+            return;
+        }
+        if (_drag == DragMode.None && TryBeginOverlayDrag(e.GetPosition(this)))
+        {
+            _geoStylusId = e.StylusDevice?.Id ?? 0;
+            _stylusDown = true;
+            e.Handled = true;
+            return;
+        }
+        // Finger-as-stylus: track every device id. A second
+        // distinct finger while the first writes is palm erase,
+        // not a second line in the same stroke (v0.7.9). The
+        // same finger's duplicate aliases to one pointer.
+        if (!isPen && InkPointerDown("stylus",
+                e.StylusDevice?.Id ?? 0, e.GetPosition(this)))
+        { e.Handled = true; return; }
+        // Pinch is real-touch only; a finger-as-stylus press
+        // during any pan (touch or promoted-mouse) is a duplicate
+        // flavour or a second finger: single pan owner wins.
+        if (!isPen && _panOwner != null && _panOwner != "inertia")
+        { e.Handled = true; return; }
+        if (_touchWriting && !isPen) { e.Handled = true; return; }
+        // Duplicate flavour of a touch-owned edit drag (shape /
+        // select / lasso / table line / ruler): swallow, never
+        // promote to a second drag alongside it.
+        if (_touchEditing && !isPen) { e.Handled = true; return; }
+        if (!isPen && _pointerOwner.Owner == PointerOwner.Touch)
+        { e.Handled = true; return; }
+        // Finger reported ONLY as stylus (no touch event follows on
+        // some boards): write directly from the stylus path instead
+        // of relying on mouse promotion, which the handled touch
+        // event can suppress. A later touch event adopts this
+        // stroke (PromotedFingerId), stylus moves feed it below.
+        if (!isPen && Tool == ToolKind.Laser)
+        {
+            _drag = DragMode.Laser;
+            AddLaserPoint(e.GetPosition(this));
+            e.Handled = true;
+            return;
+        }
+        if (!isPen && !_touchWriting && _drag == DragMode.None &&
+            !PageSwapPending && GeometryAllowsInkAt(e.GetPosition(this)) &&
+            Tool is ToolKind.Pen or ToolKind.Highlighter or ToolKind.Eraser)
+        {
+            _stylusDown = true;
+            BeginTouchInk(e.GetPosition(this), 40, PromotedFingerId,
+                          flavour: "stylus");
+            e.Handled = true;
+            return;
+        }
+        if (Tool == ToolKind.Pointer && _drag == DragMode.None
+            && BeginPointerPan(e.GetPosition(this), "mouse"))
+        { _stylusDown = true; e.Handled = true; return; }
+        _stylusDown = true;
+        if (isPen) _realPenDown = true;
+        if (_touchWriting)
+        {
+            EndTouchInk(); // commit finger ink, never discard it
+            _pointerOwner.TakeOverByPen();
+            LogInput("pen takeover from finger");
+        }
+        else if (isPen) _pointerOwner.TryClaim(PointerOwner.Stylus);
+        // Real pen wins: commit any rub, never erase while writing.
+        EndPalmErase(force: isPen);
+        if (isPen)
+        {
+            _inkPointers.Clear();
+            _inkPalmSuppressed = false;
+            _inkTwoFingerInert = false;
+        }
+        base.OnStylusDown(e); // promotes to mouse: stylus draws with pen tool
+    }
+
+    protected override void OnStylusMove(StylusEventArgs e)
+    {
+        // Finger-as-stylus moves: a second device id (or one id
+        // alternating between two fingers) is palm erase; its
+        // moves must never feed the live stroke (v0.7.9).
+        bool isPenMove = e.StylusDevice?.TabletDevice?.Type
+            == TabletDeviceType.Stylus;
+        if (_geoStylusId is int gsid && gsid == (e.StylusDevice?.Id ?? 0))
+        {
+            var gp = e.GetPosition(this);
+            if (_geoDrag != GeoDrag.None) GeometryMouseMove(gp, leftPressed: true);
+            else if (_drag == DragMode.RulerMove)
+            { _rulerCenter = new Point(gp.X - _rulerGrabOffset.X, gp.Y - _rulerGrabOffset.Y); InvalidateVisual(); }
+            else if (_drag == DragMode.RulerRotate)
+            { _rulerAngleDeg = Math.Atan2(gp.Y - _rulerCenter.Y, gp.X - _rulerCenter.X) * 180 / Math.PI; InvalidateVisual(); }
+            else if (_drag == DragMode.ProtractorMove)
+            { _protractorCenter = new Point(gp.X - _protractorGrabOffset.X, gp.Y - _protractorGrabOffset.Y); InvalidateVisual(); }
+            e.Handled = true;
+            return;
+        }
+        // Live shape preview feeds from EVERY flavour (endpoint
+        // idempotent, freehand distance-guarded): whichever
+        // flavour the board keeps sending, the preview follows.
+        // Modal compass/divider still owns its press outright.
+        if (GeometryToolPolicy.ShapePreviewMayFeed(
+                _drag == DragMode.Shape && _liveStroke != null,
+                ActiveGeoTool))
+        { ShapeDragTo(e.GetPosition(this)); e.Handled = true; return; }
+        if (!isPenMove && _touchEditing) { e.Handled = true; return; }
+        if (!isPenMove && InkPointerMove("stylus",
+                e.StylusDevice?.Id ?? 0, e.GetPosition(this)))
+        { e.Handled = true; return; }
+        // No stylus pinch: during a touch pan / pinch, promoted
+        // stylus moves must not promote into a competing mouse pan.
+        if (!isPenMove && (_pinchCandidate || _pinchActive
+                || (_panOwner?.StartsWith("touch:") ?? false)))
+        { e.Handled = true; return; }
+        if (!isPenMove && Tool == ToolKind.Laser && _drag == DragMode.Laser)
+        {
+            AddLaserPoint(e.GetPosition(this));
+            e.Handled = true;
+            return;
+        }
+        // Direct stylus path (no mouse promotion needed): finger
+        // strokes started above and pen strokes whose promoted
+        // mouse moves were suppressed both keep writing here.
+        if (_touchWriting)
+        {
+            // Feed only if stylus owns the ink feed (or the owner
+            // fell silent): ClaimInkFeed inside decides, duplicate
+            // flavours never reach pressure/time.
+            MoveTouchInk(e.GetPosition(this), 40, flavour: "stylus");
+            e.Handled = true;
+            return;
+        }
+        if (!_touchWriting && _drag is DragMode.Draw or DragMode.Erase &&
+            _pointerOwner.Owner == PointerOwner.Stylus)
+        {
+            // ALL coalesced packets (position+pressure each):
+            // one point per event faceted fast pen turns.
+            try
+            {
+                var packets = e.StylusDevice?.GetStylusPoints(this);
+                if (packets is { Count: > 0 } && _drag == DragMode.Draw)
+                {
+                    for (int i = 0; i < packets.Count; i++)
+                        MoveTouchInk(new Point(packets[i].X, packets[i].Y), 40,
+                            Math.Clamp(packets[i].PressureFactor, 0.05, 1.0),
+                            packetCount: packets.Count,
+                            lastPacket: i == packets.Count - 1,
+                            flavour: "stylus");
+                    e.Handled = true;
+                    return;
+                }
+            }
+            catch { }
+            MoveTouchInk(e.GetPosition(this), 40, 0.5,
+                         flavour: "stylus");
+            e.Handled = true;
+            return;
+        }
+        if (_drag == DragMode.PointerPan && _panOwner == "mouse")
+        {
+            var pp = e.GetPosition(this);
+            if (!_pointerMoved && (pp - _downPos).Length > 5)
+            { _pointerMoved = true; RaiseSlidingChanged(); }
+            if (_pointerMoved && !_swipeFired)
+                SetPanFromDrag(pp, horizontal: false);
+            e.Handled = true; return;
+        }
+        // Shape drag fed directly by stylus moves too: on the
+        // weak board the promoted mouse move can lag behind the
+        // finger, leaving the preview at its first dot. First
+        // stylus id adopts the drag; a second finger's id is
+        // ignored (duplicate promoted mouse move is idempotent:
+        // rectangle endpoint same, freehand distance-guarded).
+        if (_drag == DragMode.Shape && _liveStroke != null)
+        {
+            int id = e.StylusDevice?.Id ?? 0;
+            _shapeStylusId ??= id;
+            if (_shapeStylusId == id)
+            {
+                ShapeDragTo(e.GetPosition(this));
+                e.Handled = true;
+                return;
+            }
+        }
+        base.OnStylusMove(e);
+    }
+
+    protected override void OnStylusUp(StylusEventArgs e)
+    {
+        bool isPenUp = e.StylusDevice?.TabletDevice?.Type
+            == TabletDeviceType.Stylus;
+        LogInput($"stylusUp pen={isPenUp} id={e.StylusDevice?.Id}",
+                 force: true);
+        _stylusDown = false;
+        _realPenDown = false;
+        if (_geoStylusId is int guid && guid == (e.StylusDevice?.Id ?? 0))
+        {
+            _geoStylusId = null;
+            if (_geoDrag != GeoDrag.None) GeometryMouseUp(e.GetPosition(this));
+            else if (_drag is DragMode.RulerMove or DragMode.RulerRotate
+                     or DragMode.ProtractorMove) _drag = DragMode.None;
+            e.Handled = true;
+            return;
+        }
+        // Palm lift: ends below 3 pointers, one undo (v0.7.9).
+        if (!isPenUp && InkPointerUp("stylus",
+                e.StylusDevice?.Id ?? 0))
+        { e.Handled = true; return; }
+        ReleaseInkFeed("stylus");
+        if (_touchWriting && _touchWritingId == PromotedFingerId)
+        {
+            MoveTouchInk(e.GetPosition(this), 40, flavour: "stylus");
+            EndTouchInk();
+            e.Handled = true;
+            return;
+        }
+        if (_drag == DragMode.PointerPan && _panOwner == "mouse")
+        {
+            _drag = DragMode.None; ReleasePan("mouse");
+            RaiseSlidingChanged(); e.Handled = true; return;
+        }
+        base.OnStylusUp(e);
+        // Hand may still be rubbing after the stylus lifts: its touch
+        // contacts were tracked all along, so the duster can start now
+        // without the teacher lifting and re-touching.
+        if (_contacts.Count > 0) TryStartPalmErase();
+    }
+
+    protected override void OnStylusLeave(StylusEventArgs e)
+    {
+        // Always clear stylus flags (v0.7.5): a flag left set by a
+        // leave mid-drag blocked touch/palm input afterwards. A
+        // promoted-finger stroke is committed, never left hanging;
+        // a real pen stroke keeps its drag (capture may return),
+        // only the down flags reset.
+        _stylusDown = false;
+        _realPenDown = false;
+        if ((_inkPalmActive || _inkPalmSuppressed || _inkTwoFingerInert)
+            && InkPointerUp("stylus", e.StylusDevice?.Id ?? 0))
+        { base.OnStylusLeave(e); return; }
+        ReleaseInkFeed("stylus");
+        if (_touchWriting && _touchWritingId == PromotedFingerId)
+            EndTouchInk();
+        base.OnStylusLeave(e);
+    }
+
+    protected override void OnLostMouseCapture(MouseEventArgs e)
+    {
+        // Capture lost mid-drag (board/OS stole it): finish the
+        // stroke/erase instead of leaving it hanging forever.
+        // Our own release on mouse-up is flagged and ignored.
+        if (!_releasingCapture &&
+            _drag is DragMode.PointerPan or DragMode.MiddlePan)
+        {
+            _drag = DragMode.None;
+            _pointerMoved = false;
+            ReleasePan(null);
+            RaiseSlidingChanged();
+        }
+        else if (!_releasingCapture &&
+            _drag is DragMode.Draw or DragMode.Shape or DragMode.Erase
+                or DragMode.SelectMove or DragMode.SelectScale
+                or DragMode.SelectRotate or DragMode.TableLine)
+        {
+            LogInput("lost mouse capture, finishing drag");
+            if (_drag == DragMode.Erase)
+            {
+                CommitEraseSession();
+                InvalidateVisual();
+            }
+            else if (_drag is DragMode.Draw or DragMode.Shape)
+                FinishLiveStroke();
+            else FinishTransformDrag();
+            _drag = DragMode.None;
+            _pointerOwner.Release();
+            _stylusDown = false;
+        }
+        else if (_drag == DragMode.None) _stylusDown = false;
+        if (!_releasingCapture)
+        {
+            // Instrument drag cannot outlive capture loss.
+            _geoDrag = GeoDrag.None;
+            _geoStylusId = null;
+            _geoTouchId = null;
+            _geoMouseOwned = false;
+        }
+        base.OnLostMouseCapture(e);
+    }
+
+    /// <summary>Stylus is actively laying ink (suppresses palm erase).
+    /// Mere stylus-down state must not block hand-rub detection.</summary>
+    // A finger stroke started by its promoted stylus event sets
+    // _stylusDown too; that is TOUCH writing, not a real pen, and
+    // must never suppress palm erase (v0.7.7).
+    private bool StylusWriting => _stylusDown && !_touchWriting &&
+        _drag is DragMode.Draw or DragMode.Shape or DragMode.Erase;
+
+    protected override void OnMouseLeftButtonDown(MouseButtonEventArgs e)
+    {
+        RaisePageInteraction();
+        // Finger promoted to mouse: track it. A second finger's
+        // mouse-down far from the writer is palm erase; the same
+        // finger's promotion aliases to one pointer (v0.7.9).
+        // A real pen's promotion is not a finger pointer.
+        bool penMouse = e.StylusDevice?.TabletDevice?.Type
+            == TabletDeviceType.Stylus;
+        // Promoted mouse duplicate of an eyedropper tap that
+        // already picked via touch/stylus: swallow, never ink.
+        // (Real mouse and real pen presses are untouched.)
+        if (!penMouse && e.StylusDevice != null
+            && IsEyedropperDuplicate(e.GetPosition(this)))
+        { e.Handled = true; return; }
+        if (!penMouse && InkPointerDown("mouse", 0,
+                e.GetPosition(this)))
+        { e.Handled = true; return; }
+        // No mouse pinch, and no competing pan: a press during a
+        // touch pan / pinch / existing mouse pan is a duplicate
+        // flavour or second finger (single pan owner).
+        if (_pinchCandidate || _pinchActive
+            || (_panOwner != null && _panOwner != "mouse"
+                && _panOwner != "inertia")
+            || _drag is DragMode.PointerPan or DragMode.MiddlePan)
+        { e.Handled = true; return; }
+        // Promoted mouse event for the writing finger: touch owns
+        // this stroke, promotion must not end/restart it.
+        if (_touchWriting) { e.Handled = true; return; }
+        // Stale touch-edit flag with no drag live (missed/id-
+        // changed touch lift): self-heal, never silence the
+        // next press/preview forever.
+        if (_touchEditing && _drag == DragMode.None)
+        { _touchEditing = false; _touchId = null; }
+        // Same for a touch-owned edit/overlay drag (shape, select,
+        // lasso, table line, ruler, protractor): the promoted
+        // mouse duplicate must not restart it or start another.
+        if (_touchEditing
+            || _drag is DragMode.RulerMove or DragMode.RulerRotate
+                or DragMode.ProtractorMove)
+        { e.Handled = true; return; }
+        // Second finger (promoted mouse) landing far from the
+        // current transform/select/shape drag: finish/cancel that
+        // drag and swallow this press. Without this the press
+        // restarted the drag at the second finger (same-flavour
+        // claim succeeds), corrupting the snapshot/undo. A
+        // same-finger duplicate flavour lands on the drag point
+        // and keeps the existing adoption behaviour.
+        if (!penMouse && _drag is DragMode.SelectMove
+                or DragMode.SelectScale or DragMode.SelectRotate
+                or DragMode.TableLine or DragMode.SelectRect
+                or DragMode.SelectLasso or DragMode.Shape)
+        {
+            var dragPage = _drag switch
+            {
+                DragMode.SelectRect => _selectRectCurrent,
+                DragMode.SelectLasso when _lassoPoints.Count > 0 =>
+                    new Point(_lassoPoints[^1].X, _lassoPoints[^1].Y),
+                DragMode.Shape when _liveStroke is { Points.Count: > 0 } =>
+                    new Point(_liveStroke.Points[^1].X,
+                              _liveStroke.Points[^1].Y),
+                _ => _lastPagePos,
+            };
+            var dragScreen = PageToScreen(dragPage.X, dragPage.Y);
+            if ((e.GetPosition(this) - dragScreen).Length > 32)
+            {
+                EndDragForSecondFinger();
+                e.Handled = true;
+                return;
+            }
+        }
+        // First flavour owns the drag; a promoted duplicate from
+        // another flavour is ignored, never a restart.
+        var flavour = e.StylusDevice != null
+            ? PointerOwner.Stylus : PointerOwner.Mouse;
+        if (_drag != DragMode.None &&
+            !_pointerOwner.TryClaim(flavour))
+        { e.Handled = true; return; }
+        _pointerOwner.TryClaim(flavour);
+        base.OnMouseLeftButtonDown(e);
+        var pos = e.GetPosition(this);
+        if (TryEyedropperPick(pos)) { e.Handled = true; return; }
+        _inertiaTimer.Stop();
+        CaptureMouse();
+        DiagnosticsLog.ArtefactCount(ToolArtefact.CaptureOwnerClaimed);
+        _downPos = pos;
+        _downOffset = ViewOffset;
+        _pointerMoved = false;
+        _downAt = DateTime.UtcNow;
+        _swipeFired = false;
+        _snapSegment = null;
+
+        // Slide bitmap still loading: previous page is on screen, so ink
+        // tools pause briefly (pan/zoom still work) — no wrong-page ink.
+        if (PageSwapPending && Tool is ToolKind.Pen or ToolKind.Highlighter
+                or ToolKind.Shapes or ToolKind.Eraser or ToolKind.Select
+                or ToolKind.Lasso or ToolKind.Stamp)
+        {
+            _drag = DragMode.None;
+            e.Handled = true;
+            return;
+        }
+
+        // Geometry-box tools win over ink tools while active.
+        // Modal compass/divider (and an edge instrument's body)
+        // own EVERY press: if touch/stylus already owns this press,
+        // the promoted mouse duplicate is swallowed here — it must
+        // never fall through to Shapes/intelligent-shape writing
+        // alongside the instrument (board regression).
+        if (Tool != ToolKind.Laser && GeometryBlocksInkAt(pos))
+        {
+            WritingStarted?.Invoke(this, EventArgs.Empty);
+            if (!GeoPressOwned && GeometryMouseDown(pos, PressureOf(e)))
+                _geoMouseOwned = true;
+            e.Handled = true;
+            return;
+        }
+        // Overlay handles win over tools (but not over the laser).
+        if (Tool != ToolKind.Laser && NearRulerRotateHandle(pos))
+        {
+            _drag = DragMode.RulerRotate;
+        }
+        else if (Tool != ToolKind.Laser && InsideRulerBody(pos))
+        {
+            _drag = DragMode.RulerMove;
+            _rulerGrabOffset = new Point(pos.X - _rulerCenter.X, pos.Y - _rulerCenter.Y);
+        }
+        else if (Tool != ToolKind.Laser && _protractorVisible &&
+                 (pos - _protractorCenter).Length <= 16)
+        {
+            _drag = DragMode.ProtractorMove;
+            _protractorGrabOffset = new Point(pos.X - _protractorCenter.X, pos.Y - _protractorCenter.Y);
+        }
+        else
+        {
+            if (Tool is ToolKind.Pen or ToolKind.Highlighter
+                    or ToolKind.Shapes or ToolKind.Eraser or ToolKind.Lasso
+                    or ToolKind.Stamp)
+                WritingStarted?.Invoke(this, EventArgs.Empty);
+            switch (Tool)
+            {
+                case ToolKind.Pointer:
+                    // Click a shape/art to select + edit it (move,
+                    // resize, rotate); empty area swipes/scrolls.
+                    if (TryBeginShapeEdit(pos)) break;
+                    if (ClaimPan("mouse"))
+                        _drag = DragMode.PointerPan;
+                    break;
+                case ToolKind.Pen:
+                    // Pen always writes, even on a table line.
+                    // Only Pointer grabs/slides a table line.
+                    goto case ToolKind.Highlighter;
+                case ToolKind.Highlighter:
+                    _liveStrokeStartedUtc = DateTime.UtcNow;
+                    bool snapped = Tool == ToolKind.Pen && TryBeginEdgeSnap(pos);
+                    _liveStroke = NewStroke(snapped ? SnapToEdge(pos) : pos, PressureOf(e));
+                    _drag = DragMode.Draw;
+                    BeginInkTracking(pos,
+                        e.StylusDevice != null ? "stylus" : "mouse");
+                    BeginLiveInk();
+                    break;
+                case ToolKind.Shapes:
+                {
+                    // Click an existing shape/stamp/geometry ink to
+                    // select + modify it right here (colour/thickness
+                    // from the shape picker, drag move/resize) — no
+                    // pointer-tool detour, no delete-and-redraw.
+                    // Empty area creates a new shape as before.
+                    if (TryBeginShapeEdit(pos, shapesOnly: true)) break;
+                    BeginShapeDrag(pos);
+                    break;
+                }
+                case ToolKind.Stamp:
+                    PlaceStamp(pos);
+                    break;
+                case ToolKind.Eraser:
+                    _drag = DragMode.Erase;
+                    BeginEraseSession();
+                    EraseAt(pos);
+                    break;
+                case ToolKind.Select:
+                    BeginSelect(pos);
+                    break;
+                case ToolKind.Lasso:
+                    BeginLasso(pos);
+                    break;
+                case ToolKind.Laser:
+                    _drag = DragMode.Laser;
+                    AddLaserPoint(pos);
+                    break;
+            }
+        }
+        e.Handled = true;
+    }
+
+    /// <summary>Topmost stroke under the point (shapes first-class:
+    /// click selects for editing, Note-style).</summary>
+    private Stroke? HitStroke(Point screenPos, bool shapesOnly = false)
+    {
+        var page = ScreenToPage(screenPos);
+        double tol = 14.0 / Math.Max(0.2, ViewScale);
+        for (int i = Strokes.Count - 1; i >= 0; i--)
+        {
+            if (shapesOnly && !Strokes[i].IsShape) continue;
+            // Shapes only: a table's cell interior is a hit, so
+            // interior press selects/moves/scales the whole table.
+            // Pointer/Select keep the line-only table rule.
+            if (ShapeGeometry.HitTest(Strokes[i], page.X, page.Y, tol,
+                    includeTableInterior: shapesOnly))
+                return Strokes[i];
+        }
+        return null;
+    }
+
+}

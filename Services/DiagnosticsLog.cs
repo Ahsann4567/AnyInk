@@ -91,10 +91,28 @@ public static class DiagnosticsLog
     public static void SliderMove() => Stats.SliderMove();
     public static void SliderCommit() => Stats.SliderCommit();
 
+    /// <summary>Visual artefact: counter bump (hot-path safe)
+    /// plus one buffered event line with context, so screen
+    /// behaviour is inferable from the log alone.</summary>
+    public static void Artefact(ToolArtefact kind, string detail)
+    {
+        Stats.Artefacts.Bump(kind);
+        Event("artefact", $"{kind} {detail}");
+    }
+
+    /// <summary>Counter only, for per-move artefacts.</summary>
+    public static void ArtefactCount(ToolArtefact kind) =>
+        Stats.Artefacts.Bump(kind);
+
     // ----- low-frequency events: bounded queue, async write -----
+
+    /// <summary>Settings toggle: off = no event/file writing
+    /// (counters still bump in memory, near-zero cost).</summary>
+    public static bool Enabled { get; set; } = true;
 
     private static void Event(string kind, string detail)
     {
+        if (!Enabled) return;
         string line =
             $"{DateTimeOffset.Now:HH:mm:ss.fff} [{kind}] {detail}";
         if (Interlocked.Increment(ref _queued) > QueueCap)
@@ -166,6 +184,9 @@ public static class DiagnosticsLog
         Stats.Error();
         Event("error", $"{context}: {detail}");
     }
+
+    /// <summary>Any low-frequency event: tool/geometry/page/stamp.</summary>
+    public static void Log(string kind, string detail) => Event(kind, detail);
 
     public static void Info(string context, string detail)
     {

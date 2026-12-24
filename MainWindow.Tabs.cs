@@ -116,6 +116,12 @@ public partial class MainWindow
         CaptureActiveTab();
         _activeTab = tab;
         LoadTabFields(tab);
+        // Checked pages belong to the outgoing document only:
+        // "orig:3" here is a different page there, so checks
+        // never carry across tabs.
+        ClearThumbChecks();
+        _thumbSelectMode = false;
+        _pageColourTargetIds = new();
         ClearRenderCache(); // cache belongs to the outgoing document
         _thumbCts?.Cancel();
         _thumbsLoaded = false;
