@@ -225,9 +225,19 @@ public sealed partial class PageCanvas
     private void SupersampleUpgradeTick(object? sender, EventArgs e)
     {
         _supersampleTimer?.Stop();
+        bool inertiaWheel = _inertiaTimer.IsEnabled
+            || LagFixPolicy.WheelRecentlyActive(
+                (DateTime.UtcNow - _lastWheelUtc).TotalMilliseconds);
+        if (inertiaWheel && _pendingSupersample.Count > 0)
+            Services.DiagnosticsLog.ArtefactCount(
+                ToolArtefact.SupersampleBlockedInertiaWheel);
         if (!PerfPolicy.CanUpgradeSupersample(
                 dragActive: _drag != DragMode.None,
                 eraseActive: _eraseSnapshot != null,
+                inertiaActive: _inertiaTimer.IsEnabled,
+                wheelActive: LagFixPolicy.WheelRecentlyActive(
+                    (DateTime.UtcNow - _lastWheelUtc)
+                        .TotalMilliseconds),
                 pendingCount: _pendingSupersample.Count))
         {
             if (_pendingSupersample.Count > 0)

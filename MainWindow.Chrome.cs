@@ -61,14 +61,7 @@ public partial class MainWindow
         if (!RenderPolicy.ToolbarBitmapCacheEnabled(
                 Services.GraphicsInfo.Profile.IsWeak))
         {
-            if (ToolbarGlass != null) ToolbarGlass.Effect = null;
-            foreach (var pop in new FrameworkElement?[]
-                     { PenPop, HighlighterPop, EraserPop, ShapesPop,
-                       SelectPop, PageColourPop, ThumbsPanel,
-                       GoToOverlay, AboutOverlay, SelectionBar, TableColBar, TableRowBar,
-                       LibraryPanel, ToolbarPill, DockLabel, Grip,
-                       RestoreBanner, UpdateBanner, BatchOverlay })
-                if (pop != null) pop.Effect = null;
+            StripPopupShadows();
             return;
         }
         _toolbarCache = new System.Windows.Media.BitmapCache
@@ -83,22 +76,42 @@ public partial class MainWindow
         // (weak-PC auto-reduce, no feature loss). A Tier 2 UHD
         // iGPU with 4 GB RAM is weak here even though the old
         // tier-only rule kept every BlurRadius-24/30 shadow.
-        if (!RenderPolicy.ToolbarShadowEnabled(
+        if (!GeometryCapturePolicy.PopupShadowEnabled(
                 Services.GraphicsInfo.Tier,
                 Services.GraphicsInfo.Profile.IsWeak))
+            StripPopupShadows();
+    }
+
+    /// <summary>Tier 0 (software rendering) / weak PC: drop
+    /// every popup/panel drop-shadow blur, ShapesPop (the
+    /// geometry popover) included, descendants too — an
+    /// uncached BlurRadius-24/30 shadow re-rasters on every
+    /// in-popover invalidation (wheel/slider ticks) and jams
+    /// the UI thread the instrument drag also needs. Counted
+    /// in diagnostics so the board log proves the tier rule
+    /// actually fired.</summary>
+    private void StripPopupShadows()
+    {
+        int stripped = 0;
+        void Strip(FrameworkElement? el)
         {
-            if (ToolbarGlass != null) ToolbarGlass.Effect = null;
-            // Same rule for popovers/panels/overlays: their
-            // uncached shadow re-rastered on every in-popover
-            // invalidation (wheel/slider ticks) on weak PCs.
-            foreach (var pop in new FrameworkElement?[]
-                     { PenPop, HighlighterPop, EraserPop, ShapesPop,
-                       SelectPop, PageColourPop, ThumbsPanel,
-                       GoToOverlay, AboutOverlay, SelectionBar, TableColBar, TableRowBar,
-                       LibraryPanel, ToolbarPill, DockLabel, Grip,
-                       RestoreBanner, UpdateBanner, BatchOverlay })
-                if (pop != null) pop.Effect = null;
+            if (el == null) return;
+            if (el.Effect != null) { el.Effect = null; stripped++; }
+            foreach (var child in System.Windows.LogicalTreeHelper
+                         .GetChildren(el))
+                if (child is FrameworkElement fe) Strip(fe);
         }
+        Strip(ToolbarGlass);
+        foreach (var pop in new FrameworkElement?[]
+                 { PenPop, HighlighterPop, EraserPop, ShapesPop,
+                   SelectPop, PageColourPop, ThumbsPanel,
+                   GoToOverlay, AboutOverlay, SelectionBar, TableColBar, TableRowBar,
+                   LibraryPanel, ToolbarPill, DockLabel, Grip,
+                   RestoreBanner, UpdateBanner, BatchOverlay })
+            Strip(pop);
+        if (stripped > 0)
+            DiagnosticsLog.Artefact(ToolArtefact.PopupShadowStripped,
+                $"tier={Services.GraphicsInfo.Tier} weak={Services.GraphicsInfo.Profile.IsWeak} stripped={stripped}");
     }
 
     private void InitChrome()

@@ -44,7 +44,14 @@ public static class PerfPolicy
     /// with the hand.</summary>
     public static bool CanUpgradeSupersample(
         bool dragActive, bool eraseActive, int pendingCount) =>
-        !dragActive && !eraseActive && pendingCount > 0;
+        CanUpgradeSupersample(dragActive, eraseActive,
+            inertiaActive: false, wheelActive: false, pendingCount);
+
+    public static bool CanUpgradeSupersample(
+        bool dragActive, bool eraseActive, bool inertiaActive,
+        bool wheelActive, int pendingCount) =>
+        LagFixPolicy.CanUpgradeSupersample(dragActive, eraseActive,
+            inertiaActive, wheelActive, pendingCount);
 
     /// <summary>Tool selection fast path: re-selecting the already
     /// active tool (no popover intent) does no UI work at all.</summary>

@@ -694,16 +694,25 @@ public sealed partial class PageCanvas
         var now = DateTime.UtcNow;
         if (!force && (now - _lastInputLogUtc).TotalSeconds < 1) return;
         _lastInputLogUtc = now;
-        ErrorLog.AppendInfo(
-            $"input {what}: owner={_pointerOwner.Owner} drag={_drag} " +
-            $"tool={Tool} geo={ActiveGeoTool} touches={_touches.Count}/{_contacts.Count} " +
-            $"touchWriting={_touchWriting}/{_touchWritingId} " +
-            $"palmPhase={_palm.Phase} palmContacts={_contacts.Count} " +
-            $"inkPointers={_inkPointers.Count}" +
-            $"[{string.Join(",", _inkPointers.Keys)}] " +
-            $"inkPalm={_inkPalmActive} " +
-            $"stylusDown={_stylusDown} realPen={_realPenDown} " +
-            $"swapPending={PageSwapPending}", "Input");
+        // Snapshot values only; string formatting + file I/O run
+        // on the background log chain (hot path stays clean).
+        var owner = _pointerOwner.Owner; var drag = _drag;
+        var tool = Tool; var geo = ActiveGeoTool;
+        int touches = _touches.Count, contacts = _contacts.Count;
+        bool tw = _touchWriting; int twId = _touchWritingId ?? -1;
+        var palmPhase = _palm.Phase;
+        int inkCount = _inkPointers.Count;
+        string inkKeys = string.Join(",", _inkPointers.Keys);
+        bool inkPalm = _inkPalmActive, stylus = _stylusDown;
+        bool realPen = _realPenDown, swap = PageSwapPending;
+        ErrorLog.AppendInfoLazy(() =>
+            $"input {what}: owner={owner} drag={drag} " +
+            $"tool={tool} geo={geo} touches={touches}/{contacts} " +
+            $"touchWriting={tw}/{twId} " +
+            $"palmPhase={palmPhase} palmContacts={contacts} " +
+            $"inkPointers={inkCount}[{inkKeys}] " +
+            $"inkPalm={inkPalm} stylusDown={stylus} " +
+            $"realPen={realPen} swapPending={swap}", "Input");
     }
 
     /// <summary>True when a touch lands on/near the live stroke:

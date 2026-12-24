@@ -1634,28 +1634,28 @@
                              no plate, no bubble-on-shape, no dots. -->
                     </Border>
 
-                    <Button x:Name="PointerBtn" Style="{StaticResource ToolButton}" Tag="Pointer"
+                    <Button x:Name="PointerBtn" Style="{StaticResource ToolButton}" ClickMode="Press" Tag="Pointer"
                             ToolTip="Pointer (V): swipe right-to-left = next slide, left-to-right = previous, drag up/down = scroll"
                             Click="Tool_Click">
                         <Path Data="{StaticResource IconPointer}" Width="18" Height="18" Stretch="Uniform"
                               Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
                               StrokeThickness="1.9" StrokeLineJoin="Round" Fill="Transparent"/>
                     </Button>
-                    <Button x:Name="PenBtn" Style="{StaticResource ToolButton}" Tag="Pen"
+                    <Button x:Name="PenBtn" Style="{StaticResource ToolButton}" ClickMode="Press" Tag="Pen"
                             ToolTip="Pen (P) — click again for pen options" Click="Tool_Click">
                         <Path Data="{StaticResource IconPen}" Width="18" Height="18" Stretch="Uniform"
                               Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
                               StrokeThickness="1.9" StrokeLineJoin="Round" StrokeStartLineCap="Round"
                               StrokeEndLineCap="Round" Fill="Transparent"/>
                     </Button>
-                    <Button x:Name="HighlighterBtn" Style="{StaticResource ToolButton}" Tag="Highlighter"
+                    <Button x:Name="HighlighterBtn" Style="{StaticResource ToolButton}" ClickMode="Press" Tag="Highlighter"
                             ToolTip="Highlighter (H) — click again for options incl. laser pointer" Click="Tool_Click">
                         <Path Data="{StaticResource IconHighlighter}" Width="18" Height="18" Stretch="Uniform"
                               Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
                               StrokeThickness="1.9" StrokeLineJoin="Round" StrokeStartLineCap="Round"
                               StrokeEndLineCap="Round" Fill="Transparent"/>
                     </Button>
-                    <Button x:Name="EraserBtn" Style="{StaticResource ToolButton}" Tag="Eraser"
+                    <Button x:Name="EraserBtn" Style="{StaticResource ToolButton}" ClickMode="Press" Tag="Eraser"
                             ToolTip="Eraser (E) — click again for eraser options" Click="Tool_Click">
                         <Path Data="{StaticResource IconEraser}" Width="18" Height="18" Stretch="Uniform"
                               Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
@@ -1663,7 +1663,7 @@
                               StrokeEndLineCap="Round" Fill="Transparent"/>
                     </Button>
 
-                    <Button x:Name="ShapesBtn" Style="{StaticResource ToolButton}" Tag="Shapes"
+                    <Button x:Name="ShapesBtn" Style="{StaticResource ToolButton}" ClickMode="Press" Tag="Shapes"
                             ToolTip="Shapes (T): line, arrow, rectangle, circle, triangle, axes, ruler"
                             Click="Tool_Click">
                         <Path Data="{StaticResource IconShapes}" Width="18" Height="18" Stretch="Uniform"
@@ -1680,7 +1680,7 @@
                     </Button>
                     <!-- One Select button: Lasso first (priority),
                          Rectangle inside its options. -->
-                    <Button x:Name="SelectBtn" Style="{StaticResource ToolButton}" Tag="Lasso"
+                    <Button x:Name="SelectBtn" Style="{StaticResource ToolButton}" ClickMode="Press" Tag="Lasso"
                             ToolTip="Select: Lasso loop (Q) — click again for Lasso / Rectangle options"
                             Click="SelectTool_Click">
                         <Path x:Name="SelectBtnIcon" Data="{StaticResource IconLasso}" Width="18" Height="18" Stretch="Uniform"

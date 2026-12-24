@@ -18,6 +18,17 @@ public partial class MainWindow : Window
 {
     private enum ViewMode { FitWidth, FitPage, Free }
 
+    protected override void OnSourceInitialized(EventArgs e)
+    {
+        base.OnSourceInitialized(e);
+        // Block OS gesture messages from the start, not only
+        // after the first fullscreen toggle (outside-review
+        // lag finding, verified). Restored on app close.
+        Services.WindowsTouchGestures.ApplyEarly(
+            PresentationSource.FromVisual(this)
+                as System.Windows.Interop.HwndSource);
+    }
+
     private OpenDocument? _doc;
     private int _page;
     /// <summary>Live page sequence (original + added blank − deleted).
@@ -263,7 +274,13 @@ public partial class MainWindow : Window
         if (Canvas != null) _ = new Services.RawPointerInput(this, Canvas);
         // Window deactivated mid-contact (Alt-Tab, OS gesture):
         // clear touch/palm state so no phantom contact survives.
-        Deactivated += (_, _) => Canvas?.ResetTouchInput();
+        Deactivated += (_, _) =>
+        {
+            Canvas?.EscapeStickyGeometry(
+                Models.GeometryEscapeReason.WindowDeactivated);
+            Canvas?.ResetTouchInput();
+        };
+        WireGeometryEscapePresses();
 
         _renderTimer = new DispatcherTimer
         { Interval = TimeSpan.FromMilliseconds(
@@ -458,6 +475,7 @@ public partial class MainWindow : Window
     /// old slide never jumps while the new one loads.</summary>
     private void GoToPage(int page, int entryDirection = 0)
     {
+        Canvas?.EscapeStickyGeometry(Models.GeometryEscapeReason.Page);
         if (_doc == null || LivePageCount == 0) return;
         page = Math.Clamp(page, 0, LivePageCount - 1);
         if (page == _page && ReferenceEquals(_displayedDoc, _doc) &&

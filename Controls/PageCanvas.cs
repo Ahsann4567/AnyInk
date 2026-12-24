@@ -550,6 +550,7 @@ public sealed partial class PageCanvas : FrameworkElement
         SlidingChanged?.Invoke(this, EventArgs.Empty);
 
     private DateTime _lastWheelPageChange = DateTime.MinValue;
+    private DateTime _lastWheelUtc = DateTime.MinValue;
 
     // Cached layers: page + committed ink in _baseVisual (rebuilt only
     // when ink/page/view changes), live freehand ink appended slice by

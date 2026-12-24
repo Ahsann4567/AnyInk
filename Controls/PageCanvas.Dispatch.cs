@@ -67,8 +67,8 @@ public sealed partial class PageCanvas
         // the contact id): never let it hang the instrument —
         // a fresh press with no drag running reclaims it. This
         // was the divider hang: no option worked, Esc only.
-        if (_geoDrag == GeoDrag.None)
-        { _geoStylusId = null; _geoTouchId = null; _geoMouseOwned = false; }
+        // Same helper on touch/mouse down (GeometryCapturePolicy).
+        ClearStaleGeoOwner(e.GetPosition(this), "stylus");
         if (GeometryBlocksInkAt(e.GetPosition(this)))
         {
             // First flavour owns the instrument; a duplicate flavour
@@ -77,6 +77,9 @@ public sealed partial class PageCanvas
             if (!GeoPressOwned
                 && GeometryMouseDown(e.GetPosition(this), 0.5))
                 _geoStylusId = e.StylusDevice?.Id ?? 0;
+            else if (GeoPressOwned)
+                DiagnosticsLog.ArtefactCount(
+                    ToolArtefact.GeometryPressSwallowed);
             _stylusDown = true;
             WritingStarted?.Invoke(this, EventArgs.Empty);
             e.Handled = true;
@@ -160,6 +163,14 @@ public sealed partial class PageCanvas
         // moves must never feed the live stroke (v0.7.9).
         bool isPenMove = e.StylusDevice?.TabletDevice?.Type
             == TabletDeviceType.Stylus;
+        if (_geoDrag != GeoDrag.None
+            && _geoStylusId != (e.StylusDevice?.Id ?? 0)
+            && GeometryHardeningModule.MoveMayFeed(true))
+        {
+            GeometryMouseMove(e.GetPosition(this), leftPressed: true);
+            e.Handled = true;
+            return;
+        }
         if (_geoStylusId is int gsid && gsid == (e.StylusDevice?.Id ?? 0))
         {
             var gp = e.GetPosition(this);
@@ -181,6 +192,9 @@ public sealed partial class PageCanvas
                 _drag == DragMode.Shape && _liveStroke != null,
                 ActiveGeoTool))
         { ShapeDragTo(e.GetPosition(this)); e.Handled = true; return; }
+        if (!isPenMove && _touchEditing
+            && SelectToolModule.DragMayFeedEveryFlavour(_drag.ToString()))
+        { SelectDragTo(e.GetPosition(this)); e.Handled = true; return; }
         if (!isPenMove && _touchEditing) { e.Handled = true; return; }
         if (!isPenMove && InkPointerMove("stylus",
                 e.StylusDevice?.Id ?? 0, e.GetPosition(this)))
@@ -297,6 +311,9 @@ public sealed partial class PageCanvas
             _drag = DragMode.None; ReleasePan("mouse");
             RaiseSlidingChanged(); e.Handled = true; return;
         }
+        if (_touchEditing
+            && SelectToolModule.DragMayFeedEveryFlavour(_drag.ToString()))
+            SelectDragTo(e.GetPosition(this)); // lift endpoint, touch lift finishes
         base.OnStylusUp(e);
         // Hand may still be rubbing after the stylus lifts: its touch
         // contacts were tracked all along, so the duster can start now
@@ -456,17 +473,20 @@ public sealed partial class PageCanvas
         var pos = e.GetPosition(this);
         if (TryEyedropperPick(pos)) { e.Handled = true; return; }
         _inertiaTimer.Stop();
-        CaptureMouse();
-        DiagnosticsLog.ArtefactCount(ToolArtefact.CaptureOwnerClaimed);
         _downPos = pos;
         _downOffset = ViewOffset;
         _pointerMoved = false;
         _downAt = DateTime.UtcNow;
         _swipeFired = false;
         _snapSegment = null;
+        // Stale geometry owner reclaim, same as stylus/touch:
+        // a lost lift must not leave GeoPressOwned true forever.
+        ClearStaleGeoOwner(pos, "mouse");
 
         // Slide bitmap still loading: previous page is on screen, so ink
         // tools pause briefly (pan/zoom still work) — no wrong-page ink.
+        // No capture taken for a paused press: stranded capture
+        // would steal the next toolbar/tab tap.
         if (PageSwapPending && Tool is ToolKind.Pen or ToolKind.Highlighter
                 or ToolKind.Shapes or ToolKind.Eraser or ToolKind.Select
                 or ToolKind.Lasso or ToolKind.Stamp)
@@ -482,14 +502,33 @@ public sealed partial class PageCanvas
         // the promoted mouse duplicate is swallowed here — it must
         // never fall through to Shapes/intelligent-shape writing
         // alongside the instrument (board regression).
+        // Capture is taken only AFTER these checks, and only
+        // when this press actually starts the instrument: a
+        // duplicate modal press capturing the mouse was one path
+        // to the low-end compass/divider trap (later toolbar/tab
+        // clicks routed to the canvas).
         if (Tool != ToolKind.Laser && GeometryBlocksInkAt(pos))
         {
             WritingStarted?.Invoke(this, EventArgs.Empty);
-            if (!GeoPressOwned && GeometryMouseDown(pos, PressureOf(e)))
-                _geoMouseOwned = true;
+            bool ownedBefore = GeoPressOwned;
+            bool started = !ownedBefore
+                && GeometryMouseDown(pos, PressureOf(e));
+            if (started) _geoMouseOwned = true;
+            else if (ownedBefore)
+                DiagnosticsLog.ArtefactCount(
+                    ToolArtefact.GeometryPressSwallowed);
+            if (GeometryCapturePolicy.MouseCaptureAllowed(
+                    geometryBlocksInk: true, ownedBefore, started))
+            {
+                CaptureMouse();
+                DiagnosticsLog.ArtefactCount(
+                    ToolArtefact.CaptureOwnerClaimed);
+            }
             e.Handled = true;
             return;
         }
+        CaptureMouse();
+        DiagnosticsLog.ArtefactCount(ToolArtefact.CaptureOwnerClaimed);
         // Overlay handles win over tools (but not over the laser).
         if (Tool != ToolKind.Laser && NearRulerRotateHandle(pos))
         {

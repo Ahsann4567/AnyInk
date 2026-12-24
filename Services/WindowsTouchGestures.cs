@@ -149,6 +149,39 @@ public static class WindowsTouchGestures
     // re-enables all gestures explicitly (logged).
     private static readonly Dictionary<IntPtr, GestureConfig[]?>
         GestureOriginals = new();
+    private static readonly HashSet<IntPtr> EarlyApplied = new();
+
+    /// <summary>Early block from OnSourceInitialized: OS
+    /// gesture messages are blocked for the main window from
+    /// the start, not only after the first fullscreen toggle.
+    /// Fullscreen exit must not restore this early block; app
+    /// close Restore does. Policy-guarded, never throws.</summary>
+    public static bool ApplyEarly(HwndSource? source)
+    {
+        bool ok = Apply(source, "source-initialized");
+        if (ok && source != null)
+        {
+            lock (Gate) EarlyApplied.Add(source.Handle);
+            DiagnosticsLog.Artefact(
+                Models.ToolArtefact.GestureConfigEarlyApplied,
+                $"hwnd={source.Handle}");
+        }
+        return ok;
+    }
+
+    /// <summary>Fullscreen-exit restore that preserves an
+    /// early-applied block (LagFixPolicy).</summary>
+    public static bool RestoreOnFullscreenExit(HwndSource? source)
+    {
+        bool early;
+        lock (Gate)
+            early = source != null
+                    && EarlyApplied.Contains(source.Handle);
+        if (!Models.LagFixPolicy
+                .ShouldRestoreOnFullscreenExit(early))
+            return true; // early block stays until app close
+        return Restore(source, "exit-fullscreen");
+    }
 
     /// <summary>Block OS gesture messages for this window
     /// (SetGestureConfig, GC_ALLGESTURES). Idempotent: a second
@@ -229,6 +262,7 @@ public static class WindowsTouchGestures
             if (!GestureOriginals.TryGetValue(hwnd, out var original))
                 return false;
             GestureOriginals.Remove(hwnd);
+            EarlyApplied.Remove(hwnd);
             try
             {
                 // Capture failed at Apply time: explicitly re-enable

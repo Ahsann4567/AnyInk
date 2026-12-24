@@ -112,7 +112,7 @@ public partial class MainWindow
             }
             else
             {
-                WindowsTouchGestures.Restore(source, "exit-fullscreen");
+                WindowsTouchGestures.RestoreOnFullscreenExit(source);
                 WindowsTouchGestures.Release("exit-fullscreen");
             }
         });

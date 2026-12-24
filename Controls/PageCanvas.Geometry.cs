@@ -1,5 +1,7 @@
 using System.Windows;
+using System.Windows.Input;
 using System.Windows.Media;
+using System.Windows.Threading;
 using AhsAnnotate.Models;
 using AhsAnnotate.Services;
 
@@ -31,6 +33,12 @@ public sealed partial class PageCanvas
     private int? _geoTouchId;
     private int? _geoStylusId;
     private bool _geoMouseOwned;
+    private DispatcherTimer? _geometryCaptureWatchdog;
+    // When/where the current owner claimed the instrument, so a
+    // same-press duplicate flavour is never mistaken for a stale
+    // owner (GeometryCapturePolicy.OwnerIsStale).
+    private DateTime _geoOwnerPressUtc = DateTime.MinValue;
+    private bool _geometryRepaintScheduled;
 
     /// <summary>One board press arrives as several flavours (touch +
     /// finger-as-stylus + promoted mouse, in any order). The FIRST
@@ -105,6 +113,8 @@ public sealed partial class PageCanvas
     private bool _compassRadiusLocked;
     private bool _compassSweepStarted;
     private double _compassDragDip;
+    private Point _geoPressScreen;
+    private double _geoDragDip;
 
     // Divider (page coordinates)
     private Point? _dividerA;
@@ -136,9 +146,26 @@ public sealed partial class PageCanvas
         // unconditional InvalidateVisual repainted the whole
         // canvas (tool-dependent switch lag). Re-arming an
         // instrument goes through ToggleGeoTool (kind differs).
-        if (kind == ActiveGeoTool && kind == GeoToolKind.None) return;
+        // Exception: deselecting (None) ALWAYS releases capture,
+        // even when already None — a capture stranded by a missed
+        // lift must never survive an explicit deselect/tab/tool
+        // switch and keep stealing toolbar/tab taps.
+        if (kind == ActiveGeoTool)
+        {
+            if (kind == GeoToolKind.None)
+                ForceReleaseGeometryCapture("SetGeoToolNone");
+            return;
+        }
+        // Any instrument change frees the previous press's
+        // capture/owners before the new state is armed.
+        ForceReleaseGeometryCapture($"SetGeoTool:{kind}");
+        var previousGeo = ActiveGeoTool;
         ActiveGeoTool = kind;
         GeometryModule.Set(kind);
+        if (GeometryToolPolicy.IsSticky(kind))
+            StartGeometryCaptureWatchdog();
+        else
+            _geometryCaptureWatchdog?.Stop();
         _geoDrag = GeoDrag.None;
         _geoTouchId = null;
         _geoStylusId = null;
@@ -174,16 +201,186 @@ public sealed partial class PageCanvas
             _setSquareCenter = mid + new Vector(-60, 40);
             _drafterCenter = mid;
         }
+        DiagnosticsLog.Artefact(ToolArtefact.GeometrySelected,
+            $"{previousGeo}->{kind}");
         DiagnosticsLog.Log("geometry", $"geo={kind} centre={_compassCentre} dividerA={_dividerA} size={ActualWidth:0}x{ActualHeight:0}");
         InvalidateVisual();
         GeoToolChanged?.Invoke();
+    }
+
+    /// <summary>Force-release every capture flavour held by the
+    /// canvas and clear geometry ownership. Returns true when a
+    /// capture/owner was actually stale. This is the watchdog
+    /// escape hatch: stale capture routes later toolbar/tab taps
+    /// to the canvas, which feels like compass/divider trapping
+    /// the whole UI.</summary>
+    public bool ForceReleaseGeometryCapture(string reason)
+    {
+        bool held = IsMouseCaptured
+            || ReferenceEquals(Mouse.Captured, this)
+            || TouchesCaptured.Any()
+            || ReferenceEquals(Stylus.Captured, this)
+            || _geoTouchId != null || _geoStylusId != null
+            || _geoMouseOwned;
+        if (!held) return false;
+        _geoDrag = GeoDrag.None;
+        _geoTouchId = null;
+        _geoStylusId = null;
+        _geoMouseOwned = false;
+        if (IsMouseCaptured || ReferenceEquals(Mouse.Captured, this))
+        {
+            _releasingCapture = true;
+            ReleaseMouseCapture();
+            _releasingCapture = false;
+        }
+        foreach (var touch in TouchesCaptured.ToList())
+            touch.Capture(null);
+        if (ReferenceEquals(Stylus.Captured, this))
+            Stylus.Capture(null);
+        DiagnosticsLog.ArtefactCount(
+            ToolArtefact.GeometryCaptureReleased);
+        DiagnosticsLog.Artefact(ToolArtefact.CaptureWatchdogReleased,
+            $"reason={reason} geo={ActiveGeoTool}");
+        return true;
+    }
+
+    /// <summary>Stale geometry owner (lift event lost / board
+    /// changed the contact id): a fresh press with no drag
+    /// running reclaims the instrument. Called from stylus,
+    /// touch AND mouse down — previously only stylus cleared
+    /// it, so a lost touch/mouse lift left GeoPressOwned true
+    /// forever on the low-end board. A same-press duplicate
+    /// flavour (near, within the window) is not stale and the
+    /// owner survives, so e.g. a divider tick never stamps
+    /// twice. Returns true when an owner was cleared.</summary>
+    private bool ClearStaleGeoOwner(Point pos, string flavour)
+    {
+        bool ownerHeld = _geoTouchId != null || _geoStylusId != null
+            || _geoMouseOwned;
+        double ms = _geoOwnerPressUtc == DateTime.MinValue
+            ? double.MaxValue
+            : (DateTime.UtcNow - _geoOwnerPressUtc).TotalMilliseconds;
+        double dist = (pos - _geoPressScreen).Length;
+        if (!GeometryCapturePolicy.OwnerIsStale(
+                _geoDrag != GeoDrag.None, ownerHeld, ms, dist))
+            return false;
+        _geoTouchId = null;
+        _geoStylusId = null;
+        _geoMouseOwned = false;
+        DiagnosticsLog.Artefact(ToolArtefact.StaleGeoOwnerCleared,
+            $"flavour={flavour} geo={ActiveGeoTool} ms={ms:0} dist={dist:0}");
+        return true;
+    }
+
+    /// <summary>Geometry drag repaint, coalesced to one per
+    /// rendered frame on weak/Tier-0 PCs: every move sample
+    /// still updates radius/sweep/divider state, only the
+    /// raster is frame-gated, so the live preview follows at
+    /// frame rate instead of jamming the UI thread (which
+    /// widened the missed-lift race on software rendering).
+    /// Strong PCs repaint per sample as before.</summary>
+    private void InvalidateGeometryDrag()
+    {
+        if (!GeometryCapturePolicy.CoalesceGeometryRepaint(
+                GraphicsInfo.Tier, GraphicsInfo.Profile.IsWeak))
+        {
+            InvalidateVisual();
+            return;
+        }
+        if (_geometryRepaintScheduled)
+        {
+            DiagnosticsLog.ArtefactCount(
+                ToolArtefact.GeometryRepaintCoalesced);
+            return;
+        }
+        _geometryRepaintScheduled = true;
+        CompositionTarget.Rendering += GeometryRepaintOnce;
+    }
+
+    private void GeometryRepaintOnce(object? sender, EventArgs e)
+    {
+        CompositionTarget.Rendering -= GeometryRepaintOnce;
+        _geometryRepaintScheduled = false;
+        InvalidateVisual();
+    }
+
+    /// <summary>Press/lift endpoints paint immediately, never
+    /// wait for the coalesced frame.</summary>
+    private void FlushGeometryRepaint()
+    {
+        if (_geometryRepaintScheduled)
+        {
+            CompositionTarget.Rendering -= GeometryRepaintOnce;
+            _geometryRepaintScheduled = false;
+        }
+        InvalidateVisual();
+    }
+
+    private void StartGeometryCaptureWatchdog()
+    {
+        _geometryCaptureWatchdog ??= new DispatcherTimer
+        {
+            Interval = TimeSpan.FromMilliseconds(250)
+        };
+        _geometryCaptureWatchdog.Tick -= GeometryCaptureWatchdogTick;
+        _geometryCaptureWatchdog.Tick += GeometryCaptureWatchdogTick;
+        if (!_geometryCaptureWatchdog.IsEnabled)
+            _geometryCaptureWatchdog.Start();
+    }
+
+    private void GeometryCaptureWatchdogTick(object? sender, EventArgs e)
+    {
+        if (!GeometryToolPolicy.IsSticky(ActiveGeoTool))
+        {
+            _geometryCaptureWatchdog?.Stop();
+            return;
+        }
+        bool captureHeld = IsMouseCaptured
+            || ReferenceEquals(Mouse.Captured, this)
+            || TouchesCaptured.Any()
+            || ReferenceEquals(Stylus.Captured, this);
+        bool contactDown = Mouse.LeftButton == MouseButtonState.Pressed
+            || _geoTouchId != null || _geoStylusId != null
+            || _geoMouseOwned;
+        bool ownerKnown = _geoTouchId != null || _geoStylusId != null
+            || _geoMouseOwned;
+        if (GeometryEscapeModule.CaptureIsStale(
+                captureHeld, contactDown, _geoDrag != GeoDrag.None)
+            || GeometryHardeningModule.DragIsStale(
+                _geoDrag != GeoDrag.None, ownerKnown,
+                captureHeld, contactDown))
+            ForceReleaseGeometryCapture(
+                GeometryEscapeReason.CaptureWatchdog.ToString());
+    }
+
+    /// <summary>Explicit escape from sticky compass/divider.
+    /// Sticky survives repeated geometry use, never a toolbar,
+    /// tab, page, other-tool, Esc or right-click exit.</summary>
+    public bool EscapeStickyGeometry(GeometryEscapeReason reason)
+    {
+        if (!GeometryToolPolicy.IsSticky(ActiveGeoTool))
+        {
+            ForceReleaseGeometryCapture(reason.ToString());
+            return false;
+        }
+        var was = ActiveGeoTool;
+        ForceReleaseGeometryCapture(reason.ToString());
+        SetGeoTool(GeoToolKind.None);
+        DiagnosticsLog.Artefact(ToolArtefact.GeometryDeselected,
+            $"{was} reason={reason}");
+        DiagnosticsLog.Artefact(ToolArtefact.GeometryDismissed,
+            $"{was} reason={reason}");
+        StickyGeometryDismissed?.Invoke();
+        return true;
     }
 
     public void SetDividerLocked(bool locked)
     {
         DividerLocked = locked;
         if (locked && _dividerA is { } a && _dividerB is { } b)
-            _dividerLockedPt = GeometryMath.Distance(a.X, a.Y, b.X, b.Y);
+            _dividerLockedPt = GeometryHardeningModule.ClampDividerDistance(
+                GeometryMath.Distance(a.X, a.Y, b.X, b.Y),
+                PageSizePt.Width, PageSizePt.Height);
         InvalidateVisual();
         GeoToolChanged?.Invoke();
     }
@@ -191,9 +388,10 @@ public sealed partial class PageCanvas
     private bool DismissGeometryOverlays()
     {
         if (ActiveGeoTool == GeoToolKind.None) return false;
-        bool wasSticky = GeometryToolPolicy.IsSticky(ActiveGeoTool);
+        if (GeometryToolPolicy.IsSticky(ActiveGeoTool))
+            return EscapeStickyGeometry(GeometryEscapeReason.EscapeKey);
+        ForceReleaseGeometryCapture(GeometryEscapeReason.EscapeKey.ToString());
         SetGeoTool(GeoToolKind.None);
-        if (wasSticky) StickyGeometryDismissed?.Invoke();
         return true;
     }
 
@@ -202,11 +400,18 @@ public sealed partial class PageCanvas
     public bool CancelCompass()
     {
         if (ActiveGeoTool != GeoToolKind.Compass) return false;
-        _geoDrag = GeoDrag.None;
+        ForceReleaseGeometryCapture(GeometryEscapeReason.RightClick.ToString());
         SetGeoTool(GeoToolKind.None);
+        DiagnosticsLog.Artefact(ToolArtefact.GeometryDeselected,
+            $"Compass reason={GeometryEscapeReason.RightClick}");
         CompassCancelled?.Invoke();
         return true;
     }
+
+    /// <summary>Right-click/Esc escape for divider too (compass
+    /// had CancelCompass; divider had no equivalent exit).</summary>
+    public bool CancelStickyGeometry(GeometryEscapeReason reason) =>
+        EscapeStickyGeometry(reason);
 
     /// <summary>Compass gesture finished: ink (when usable) is already
     /// committed by the caller. STICKY: keep Compass active and re-arm
@@ -221,6 +426,8 @@ public sealed partial class PageCanvas
         _compassSweepStarted = false;
         _compassDragDip = 0;
         _sweepAccumulated = 0;
+        DiagnosticsLog.Artefact(ToolArtefact.GeometryUseEnded,
+            $"Compass ink={completed} sticky={ActiveGeoTool}");
         DiagnosticsLog.Log("geometry",
             $"compass use ended ink={completed} sticky={GeometryToolPolicy.StaysSelectedAfterUse(ActiveGeoTool)} geo={ActiveGeoTool}");
         InvalidateVisual();
@@ -317,7 +524,10 @@ public sealed partial class PageCanvas
 
     private bool GeometryMouseDown(Point pos, double pressure)
     {
+        _geoOwnerPressUtc = DateTime.UtcNow;
         _geoCursorScreen = pos;
+        _geoPressScreen = pos;
+        _geoDragDip = 0;
         switch (ActiveGeoTool)
         {
             case GeoToolKind.Compass:
@@ -325,34 +535,51 @@ public sealed partial class PageCanvas
                 DiagnosticsLog.Artefact(ToolArtefact.CompassClickDot,
                     $"tool={Tool} pos={pos.X:0},{pos.Y:0} armed={_compassArmed} centre={_compassCentre}");
                 var page = ScreenToPage(pos);
-                if (_compassArmed && _compassCentre is { } armedCentre &&
-                    (pos - PageToScreen(armedCentre.X, armedCentre.Y)).Length <= 40)
+                double pw = PageSizePt.Width, ph = PageSizePt.Height;
+                bool centreSane = _compassCentre is { } cc
+                    && GeometryHardeningModule.CentreIsSane(
+                        cc.X, cc.Y, pw, ph);
+                bool onHub = _compassCentre is { } hc
+                    && (pos - PageToScreen(hc.X, hc.Y)).Length <= 40;
+                double pressRadius = _compassCentre is { } rc
+                    ? GeometryMath.Distance(rc.X, rc.Y, page.X, page.Y)
+                    : 0;
+                var pressKind = GeometryHardeningModule.ClassifyArmedPress(
+                    _compassArmed, centreSane, onHub, pressRadius, pw, ph);
+                if (pressKind == CompassPressKind.MoveCentre
+                    && _compassCentre is { } armedCentre)
                 {
-                    // Handy: grab the centre hub (big touch target) and
-                    // nudge it; release keeps the compass armed.
                     _geoDrag = GeoDrag.CompassMoveCentre;
                     _geoGrabOffset = new Point(page.X - armedCentre.X,
                                                page.Y - armedCentre.Y);
                 }
-                else if (_compassArmed && _compassCentre is { } sweepCentre)
+                else if (pressKind == CompassPressKind.Sweep
+                         && _compassCentre is { } sweepCentre)
                 {
-                    // Two-step flow: centre is armed (shown at screen
-                    // centre on pick, hub drag moves it), this press
-                    // sets the radius by its distance from the centre
-                    // — near = small circle, far = big circle, no cap
-                    // — and drag sweeps/resizes; release finishes.
                     _compassRadiusPt = Math.Max(CompassGesture.MinRadiusPt,
-                        GeometryMath.Distance(sweepCentre.X, sweepCentre.Y, page.X, page.Y));
+                        GeometryHardeningModule.ClampRadius(
+                            pressRadius, pw, ph));
                     _sweepStartAngle = Math.Atan2(page.Y - sweepCentre.Y, page.X - sweepCentre.X);
                     _sweepPrevAngle = _sweepStartAngle;
                     _sweepAccumulated = 0;
+                    _compassDragDip = 0;
                     _geoDrag = GeoDrag.CompassSweep;
                 }
                 else
                 {
-                    // Sticky one-gesture flow: press = centre, drag
-                    // around, release = ink + compass re-armed. A plain
-                    // click just arms the centre for two-step sweep.
+                    // Fresh centre, or stale-centre/huge-radius
+                    // recovery: press becomes the new centre, drag
+                    // sweeps, plain click arms. Never a giant arc
+                    // from a centre the teacher cannot see.
+                    if (_compassArmed && _compassCentre != null)
+                    {
+                        DiagnosticsLog.Artefact(
+                            ToolArtefact.GeometryRadiusRejected,
+                            $"centre={_compassCentre} radiusPt={pressRadius:0.0} maxPt={GeometryHardeningModule.MaxRadiusPt(pw, ph):0.0}");
+                        DiagnosticsLog.Artefact(
+                            ToolArtefact.GeometryRecentred,
+                            $"page={page.X:0},{page.Y:0}");
+                    }
                     _compassCentre = page;
                     _compassArmed = false;
                     _compassRadiusPt = 0;
@@ -370,6 +597,19 @@ public sealed partial class PageCanvas
                 DiagnosticsLog.Artefact(ToolArtefact.DividerClickDot,
                     $"tool={Tool} pos={pos.X:0},{pos.Y:0} locked={DividerLocked} a={_dividerA} b={_dividerB}");
                 var page = ScreenToPage(pos);
+                if (_dividerA is { } sa && _dividerB is { } sb
+                    && !GeometryHardeningModule.DividerPointsSane(
+                        sa.X, sa.Y, sb.X, sb.Y,
+                        PageSizePt.Width, PageSizePt.Height))
+                {
+                    DiagnosticsLog.Artefact(
+                        ToolArtefact.GeometryRadiusRejected,
+                        $"divider a={sa} b={sb}");
+                    _dividerA = null;
+                    _dividerB = null;
+                    DividerLocked = false;
+                    _dividerLockedPt = 0;
+                }
                 if (_dividerA is { } a && _dividerB is { } b)
                 {
                     if ((pos - PageToScreen(a.X, a.Y)).Length <= 34)
@@ -435,6 +675,9 @@ public sealed partial class PageCanvas
         if (_geoDrag == GeoDrag.None)
             return false; // no hover guideline before dragging
         if (!leftPressed) return false;
+        _geoDragDip = Math.Max(_geoDragDip,
+            (pos - _geoPressScreen).Length);
+        _compassDragDip = Math.Max(_compassDragDip, _geoDragDip);
         var page = ScreenToPage(pos);
         if (_geoDrag is GeoDrag.CompassCentre or GeoDrag.CompassSweep)
             DiagnosticsLog.ArtefactCount(ToolArtefact.CompassDragLine);
@@ -476,6 +719,8 @@ public sealed partial class PageCanvas
                     (_compassRadiusPt, _compassRadiusLocked) =
                         CompassGesture.RadiusAfterMove(_compassRadiusPt, dist,
                             _sweepAccumulated, _compassRadiusLocked);
+                    _compassRadiusPt = GeometryHardeningModule.ClampRadius(
+                        _compassRadiusPt, PageSizePt.Width, PageSizePt.Height);
                 }
                 break;
             case GeoDrag.CompassSweep:
@@ -490,7 +735,10 @@ public sealed partial class PageCanvas
                     (_compassRadiusPt, _) = CompassGesture.RadiusAfterMove(
                         _compassRadiusPt, dist, _sweepAccumulated, false);
                     _compassRadiusPt = Math.Max(
-                        CompassGesture.MinRadiusPt, _compassRadiusPt);
+                        CompassGesture.MinRadiusPt,
+                        GeometryHardeningModule.ClampRadius(
+                            _compassRadiusPt,
+                            PageSizePt.Width, PageSizePt.Height));
                     if (dist >= CompassGesture.MinRadiusPt)
                     {
                         double angle = Math.Atan2(page.Y - centre.Y, page.X - centre.X);
@@ -532,7 +780,7 @@ public sealed partial class PageCanvas
                 break;
             }
         }
-        InvalidateVisual();
+        InvalidateGeometryDrag();
         return true;
     }
 
@@ -546,21 +794,25 @@ public sealed partial class PageCanvas
         if (drag == GeoDrag.CompassMoveCentre)
         {
             _compassArmed = true; // still armed, centre just nudged
-            InvalidateVisual();
+            FlushGeometryRepaint();
             return true;
         }
         if (drag is GeoDrag.CompassSweep or GeoDrag.CompassCentre &&
             _compassCentre is { } centre)
         {
-            var action = CompassGesture.DecideRelease(
-                sweepPress: drag == GeoDrag.CompassSweep,
-                _compassRadiusPt, _compassDragDip);
+            var action = drag == GeoDrag.CompassSweep
+                ? GeometryHardeningModule.DecideSweepRelease(
+                    _compassRadiusPt, _geoDragDip, _sweepAccumulated,
+                    PageSizePt.Width, PageSizePt.Height)
+                : CompassGesture.DecideRelease(
+                    sweepPress: false,
+                    _compassRadiusPt, _compassDragDip);
             if (action == CompassReleaseAction.ArmForSweep)
             {
                 // Plain click: centre placed, compass stays out for the
                 // sweep press (Esc / right-click still cancels).
                 _compassArmed = true;
-                InvalidateVisual();
+                FlushGeometryRepaint();
                 return true;
             }
             bool inked = false;
@@ -603,9 +855,15 @@ public sealed partial class PageCanvas
         }
         if (drag is GeoDrag.DividerPlace or GeoDrag.DividerMoveA
                 or GeoDrag.DividerMoveB)
+        {
+            DiagnosticsLog.Artefact(ToolArtefact.DividerUseEnded,
+                $"sticky={ActiveGeoTool} locked={DividerLocked}");
+            DiagnosticsLog.Artefact(ToolArtefact.GeometryUseEnded,
+                $"Divider sticky={ActiveGeoTool}");
             DiagnosticsLog.Log("geometry",
                 $"divider use ended sticky={GeometryToolPolicy.StaysSelectedAfterUse(ActiveGeoTool)} geo={ActiveGeoTool}");
-        InvalidateVisual();
+        }
+        FlushGeometryRepaint();
         return true;
     }
 

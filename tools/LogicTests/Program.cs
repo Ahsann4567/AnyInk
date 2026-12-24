@@ -320,6 +320,21 @@ Check(DockLogic.LabelLeft(890, 110, 900) == 790,
         new[] { inside, crossing, outside, rectIn, ellipseOut }, lasso);
     Check(picked.Count == 2 && picked.Contains(inside) && picked.Contains(rectIn),
           "lasso selects fully-inside stroke + shape only");
+    var intersectPicked = LassoGeometry.SelectIntersecting(
+        new[] { inside, crossing, outside, rectIn, ellipseOut }, lasso);
+    Check(intersectPicked.Contains(crossing) &&
+          !intersectPicked.Contains(outside),
+          "lasso outline-intersecting ink taken, outside left");
+    Check(SelectToolModule.LassoSelectsIntersecting &&
+          SelectToolModule.RectangleSelectsIntersecting,
+          "select: lasso and rectangle both outline-intersecting");
+    // Weak-board flavour simulation: drag adopted as touch-owned,
+    // then only stylus/mouse moves arrive. Every flavour must feed.
+    Check(SelectToolModule.DragMayFeedEveryFlavour("SelectLasso") &&
+          SelectToolModule.DragMayFeedEveryFlavour("SelectRect") &&
+          SelectToolModule.DragMayFeedEveryFlavour("SelectMove") &&
+          !SelectToolModule.DragMayFeedEveryFlavour("Draw"),
+          "weak PC: select drag feeds touch/stylus/mouse/raw, ink untouched");
 }
 
 // ----- Intelligent identification: synthetic rough shapes -----
@@ -3001,6 +3016,16 @@ Check(PerfPolicy.CanUpgradeSupersample(false, false, 1)
       && !PerfPolicy.CanUpgradeSupersample(false, true, 1)
       && !PerfPolicy.CanUpgradeSupersample(false, false, 0),
       "perf: supersample polish only when hand idle and work pending");
+Check(!PerfPolicy.CanUpgradeSupersample(false, false, true, false, 1)
+      && !PerfPolicy.CanUpgradeSupersample(false, false, false, true, 1)
+      && PerfPolicy.CanUpgradeSupersample(false, false, false, false, 1)
+      && LagFixPolicy.WheelRecentlyActive(100)
+      && !LagFixPolicy.WheelRecentlyActive(10000)
+      && !LagFixPolicy.ShouldRestoreOnFullscreenExit(true)
+      && LagFixPolicy.ShouldRestoreOnFullscreenExit(false)
+      && LagFixPolicy.InputLogShouldQueue(0, 1)
+      && !LagFixPolicy.InputLogShouldQueue(1, 1),
+      "lag fixes: supersample blocked inertia/wheel, early gesture kept, input log bounded");
 Check(PerfPolicy.SupersampleUpgradeDelayMs >= 250
       && PerfPolicy.SupersampleUpgradeBatch is >= 1 and <= 8
       && PerfPolicy.SupersampleUpgradeBatchDelayMs > 0,
@@ -4943,6 +4968,61 @@ Check(new InkSettings { ThumbEraserEnabled = true,
               && geo.AfterUse() == GeoToolKind.Divider,
           "module geometry: divider sticky, explicit tool dismisses");
 
+    // Geometry escape trap matrix: sticky only on canvas/same
+    // instrument/other geometry; every chrome exit deselects.
+    foreach (var kind in new[] { GeoToolKind.Compass, GeoToolKind.Divider })
+    {
+        Check(!GeometryEscapeModule.ShouldEscape(kind, GeometryPressTarget.Canvas)
+              && !GeometryEscapeModule.ShouldEscape(kind, GeometryPressTarget.SameInstrument)
+              && !GeometryEscapeModule.ShouldEscape(kind, GeometryPressTarget.OtherGeometry),
+              $"geometry escape: {kind} sticky on canvas/same/other-geometry");
+        Check(GeometryEscapeModule.ShouldEscape(kind, GeometryPressTarget.ToolbarOrPopover)
+              && GeometryEscapeModule.ShouldEscape(kind, GeometryPressTarget.TabBar)
+              && GeometryEscapeModule.ShouldEscape(kind, GeometryPressTarget.PageControls)
+              && GeometryEscapeModule.ShouldEscape(kind, GeometryPressTarget.OtherChrome),
+              $"geometry escape: {kind} toolbar/tab/page/chrome always exits");
+    }
+    Check(GeometryEscapeModule.ReasonFor(GeometryPressTarget.TabBar)
+              == GeometryEscapeReason.Tab
+          && GeometryEscapeModule.ReasonFor(GeometryPressTarget.PageControls)
+              == GeometryEscapeReason.Page
+          && GeometryEscapeModule.ReasonFor(GeometryPressTarget.ToolbarOrPopover)
+              == GeometryEscapeReason.Toolbar,
+          "geometry escape: deselect reason classified");
+    Check(GeometryEscapeModule.CaptureIsStale(true, false, false)
+          && GeometryEscapeModule.CaptureIsStale(true, true, false)
+          && !GeometryEscapeModule.CaptureIsStale(true, true, true)
+          && !GeometryEscapeModule.CaptureIsStale(false, false, false),
+          "geometry escape: capture watchdog only stale capture");
+    Check(!GeometryEscapeModule.ShouldEscape(
+              GeoToolKind.SetSquare45, GeometryPressTarget.TabBar),
+          "geometry escape: edge instrument not modal-trapped");
+
+    // Capture hygiene (low-end trap): stale owner reclaim on
+    // every flavour, duplicate flavour never cleared, capture
+    // only after geometry checks, frame-coalesced repaint and
+    // popup shadows off on Tier 0 / weak.
+    Check(GeometryCapturePolicy.OwnerIsStale(false, true, 5000, 4)
+          && GeometryCapturePolicy.OwnerIsStale(false, true, 100, 200)
+          && !GeometryCapturePolicy.OwnerIsStale(false, true, 100, 4)
+          && !GeometryCapturePolicy.OwnerIsStale(true, true, 5000, 200)
+          && !GeometryCapturePolicy.OwnerIsStale(false, false, 5000, 200),
+          "geometry capture: stale owner cleared, duplicate flavour kept, live drag kept");
+    Check(!GeometryCapturePolicy.MouseCaptureAllowed(true, true, false)
+          && !GeometryCapturePolicy.MouseCaptureAllowed(true, false, false)
+          && GeometryCapturePolicy.MouseCaptureAllowed(true, false, true)
+          && GeometryCapturePolicy.MouseCaptureAllowed(false, false, false),
+          "geometry capture: duplicate modal press never captures mouse");
+    Check(GeometryCapturePolicy.CoalesceGeometryRepaint(0, false)
+          && GeometryCapturePolicy.CoalesceGeometryRepaint(2, true)
+          && !GeometryCapturePolicy.CoalesceGeometryRepaint(2, false),
+          "geometry capture: repaint coalesced weak/Tier0 only");
+    Check(!GeometryCapturePolicy.PopupShadowEnabled(0, false)
+          && !GeometryCapturePolicy.PopupShadowEnabled(2, true)
+          && GeometryCapturePolicy.PopupShadowEnabled(1, false)
+          && GeometryCapturePolicy.PopupShadowEnabled(2, false),
+          "geometry capture: popup shadow off Tier0/weak, on strong");
+
     // Divider never traps: cancel/release always frees session.
     geo.Press(InputFlavour.Touch, 3);
     geo.Cancel();
@@ -5851,6 +5931,115 @@ Check(new InkSettings { ThumbEraserEnabled = true,
           && (string)pickerRow[0] == "glossyLasso2"
           && (string)pickerRow[1] == "Lasso",
           "startup: picker icon replace twice disconnects first, order kept");
+}
+
+
+// ----- Geometry hardening (compass/divider special attention,
+// 2026-12-24): log centre x=2142, tap radiusPt=1634/1646. -----
+{
+    double gw = 595, gh = 842, glw = 960, glh = 540;
+    Check(GeometryHardeningModule.MaxRadiusPt(gw, gh) < 1634
+          && GeometryHardeningModule.MaxRadiusPt(glw, glh) < 1634,
+          "geometry hardened: page diagonal below log huge radius");
+    Check(!GeometryHardeningModule.CentreIsSane(2142.75, 718.5, gw, gh)
+          && !GeometryHardeningModule.CentreIsSane(2142.75, 718.5, glw, glh)
+          && GeometryHardeningModule.CentreIsSane(300, 400, gw, gh)
+          && GeometryHardeningModule.CentreIsSane(-50, 400, gw, gh)
+          && !GeometryHardeningModule.CentreIsSane(double.NaN, 0, gw, gh),
+          "geometry hardened: stale off-page centre rejected, near edge ok");
+    Check(!GeometryHardeningModule.RadiusIsSane(1634.5, gw, gh)
+          && GeometryHardeningModule.RadiusIsSane(200, gw, gh)
+          && GeometryHardeningModule.ClampRadius(1634.5, gw, gh)
+             == GeometryHardeningModule.MaxRadiusPt(gw, gh)
+          && GeometryHardeningModule.ClampRadius(double.NaN, gw, gh) == 0,
+          "geometry hardened: radius sanity and clamp");
+    Check(GeometryHardeningModule.ClassifyArmedPress(
+              true, centreSane: false, onHub: false, 1634, gw, gh)
+          == CompassPressKind.Recentres
+          && GeometryHardeningModule.ClassifyArmedPress(
+              true, true, onHub: true, 0, gw, gh)
+          == CompassPressKind.MoveCentre
+          && GeometryHardeningModule.ClassifyArmedPress(
+              true, true, onHub: false, 200, gw, gh)
+          == CompassPressKind.Sweep
+          && GeometryHardeningModule.ClassifyArmedPress(
+              true, true, onHub: false, 5000, gw, gh)
+          == CompassPressKind.Recentres
+          && GeometryHardeningModule.ClassifyArmedPress(
+              false, true, onHub: false, 200, gw, gh)
+          == CompassPressKind.Recentres,
+          "geometry hardened: armed press hub/sweep/recentre total");
+    Check(GeometryHardeningModule.DecideSweepRelease(
+              1634, dragScreenDip: 2, sweepRad: 0, gw, gh)
+          == CompassReleaseAction.NoInkStaySelected
+          && GeometryHardeningModule.DecideSweepRelease(
+              200, dragScreenDip: 2, sweepRad: 0, gw, gh)
+          == CompassReleaseAction.NoInkStaySelected
+          && GeometryHardeningModule.DecideSweepRelease(
+              200, dragScreenDip: 80, sweepRad: 0, gw, gh)
+          == CompassReleaseAction.CompleteInk
+          && GeometryHardeningModule.DecideSweepRelease(
+              200, dragScreenDip: 2, sweepRad: 1.2, gw, gh)
+          == CompassReleaseAction.CompleteInk
+          && GeometryHardeningModule.DecideSweepRelease(
+              1, dragScreenDip: 80, sweepRad: 1.2, gw, gh)
+          == CompassReleaseAction.NoInkStaySelected,
+          "geometry hardened: plain tap never commits, real drag does");
+    Check(GeometryHardeningModule.ClampDividerDistance(5000, glw, glh)
+          == GeometryHardeningModule.MaxRadiusPt(glw, glh)
+          && GeometryHardeningModule.DividerPointsSane(
+              100, 100, 300, 100, glw, glh)
+          && !GeometryHardeningModule.DividerPointsSane(
+              2142, 100, 2300, 100, glw, glh),
+          "geometry hardened: divider lock/ticks distance sanity");
+    // Every flavour feeds a live drag; only owner lift finishes.
+    foreach (var owner in Enum.GetValues<InputFlavour>())
+        foreach (var lift in Enum.GetValues<InputFlavour>())
+            Check(GeometryHardeningModule.MoveMayFeed(true)
+                  && !GeometryHardeningModule.MoveMayFeed(false)
+                  && GeometryHardeningModule.ReleaseMayFinish(owner, lift)
+                     == (owner == lift),
+                  $"geometry hardened: flavour feed/release {owner}/{lift}");
+    Check(GeometryHardeningModule.DragIsStale(true, false, false, false)
+          && GeometryHardeningModule.DragIsStale(false, true, true, true)
+          && !GeometryHardeningModule.DragIsStale(true, true, true, true)
+          && !GeometryHardeningModule.DragIsStale(false, false, false, false),
+          "geometry hardened: watchdog stale drag/capture only");
+    foreach (var target in Enum.GetValues<GeometryPressTarget>())
+        Check(GeometryHardeningModule.ExitKeepsInstrument(target)
+              == (target is GeometryPressTarget.Canvas
+                  or GeometryPressTarget.SameInstrument
+                  or GeometryPressTarget.OtherGeometry),
+              $"geometry hardened: exit matrix {target}");
+    // State machine: select/use sticky/switch/deselect, pen free.
+    var gm = new GeometryToolModule();
+    foreach (var kind in new[] { GeoToolKind.Compass, GeoToolKind.Divider })
+    {
+        gm.Set(kind);
+        Check(gm.AfterUse() == kind
+              && Enum.GetValues<ToolKind>().All(
+                  t => gm.DismissOnToolSelect(t)),
+              $"geometry hardened: {kind} sticky use, any tool exits");
+        Check(gm.Toggle(kind) == GeoToolKind.None,
+              $"geometry hardened: {kind} same tap deselects");
+    }
+    gm.Set(GeoToolKind.Compass);
+    Check(gm.Toggle(GeoToolKind.Divider) == GeoToolKind.Divider,
+          "geometry hardened: compass->divider switch");
+    // Edge write-through: body blocks, elsewhere pen writes;
+    // intelligent never alongside modal, ok beside edge.
+    foreach (var edge in new[] { GeoToolKind.SetSquare45,
+             GeoToolKind.SetSquare60, GeoToolKind.Drafter })
+        Check(GeometryToolPolicy.BlocksInkAt(edge, true)
+              && !GeometryToolPolicy.BlocksInkAt(edge, false)
+              && InputArbitration.IntelligentMayWrite(
+                  ToolKind.Shapes, true, edge),
+              $"geometry hardened: {edge} edge write-through");
+    foreach (var modal in new[] { GeoToolKind.Compass, GeoToolKind.Divider })
+        Check(!InputArbitration.IntelligentMayWrite(
+                  ToolKind.Shapes, true, modal)
+              && GeometryToolPolicy.BlocksInkAt(modal, false),
+              $"geometry hardened: {modal} never intelligent alongside");
 }
 
 Console.WriteLine(failures == 0 ? "ALL PASS" : $"{failures} FAILURES");

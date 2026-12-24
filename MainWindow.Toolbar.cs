@@ -2460,7 +2460,12 @@ PenBtn.Content = MakeExactPickerIcon(penKey);
                 $"{Canvas.ActiveGeoTool} on explicit {tool} select");
             Services.DiagnosticsLog.Info("Geometry",
                 $"dismissed {Canvas.ActiveGeoTool} on explicit {tool} select");
+            Canvas.ForceReleaseGeometryCapture(
+                GeometryEscapeReason.OtherTool.ToString());
             Canvas.SetGeoTool(GeoToolKind.None);
+            Services.DiagnosticsLog.Artefact(
+                ToolArtefact.GeometryDeselected,
+                $"reason={GeometryEscapeReason.OtherTool} tool={tool}");
         }
         if (Canvas != null)
         {
@@ -3019,12 +3024,80 @@ PenBtn.Content = MakeExactPickerIcon(penKey);
     /// unselect and return to the prior tool. Another shape/tool
     /// selection dismisses it through SelectTool's geometry policy.
     /// No path here auto-enables Intelligent.</summary>
+    /// <summary>Window-level escape gate: sticky compass/divider
+    /// owns canvas presses only. Any press on toolbar, popover,
+    /// tab bar, page controls or other chrome deselects it FIRST
+    /// (capture watchdog included), then the press proceeds
+    /// unhandled to its real target. Same/other geometry buttons
+    /// keep their toggle/switch behaviour.</summary>
+    private void WireGeometryEscapePresses()
+    {
+        AddHandler(UIElement.PreviewMouseLeftButtonDownEvent,
+            new MouseButtonEventHandler((_, e) =>
+                EscapeGeometryForChromePress(e.OriginalSource)),
+            handledEventsToo: true);
+        AddHandler(UIElement.PreviewTouchDownEvent,
+            new EventHandler<TouchEventArgs>((_, e) =>
+                EscapeGeometryForChromePress(e.OriginalSource)),
+            handledEventsToo: true);
+        AddHandler(UIElement.PreviewStylusDownEvent,
+            new StylusDownEventHandler((_, e) =>
+                EscapeGeometryForChromePress(e.OriginalSource)),
+            handledEventsToo: true);
+    }
+
+    private void EscapeGeometryForChromePress(object? source)
+    {
+        if (Canvas == null
+            || !GeometryToolPolicy.IsSticky(Canvas.ActiveGeoTool))
+            return;
+        var target = ClassifyGeometryPressTarget(source);
+        if (GeometryEscapeModule.ShouldEscape(
+                Canvas.ActiveGeoTool, target))
+        {
+            Canvas.EscapeStickyGeometry(
+                GeometryEscapeModule.ReasonFor(target));
+            SyncGeometryButtons();
+        }
+    }
+
+    private GeometryPressTarget ClassifyGeometryPressTarget(object? source)
+    {
+        for (DependencyObject? v = source as DependencyObject;
+             v != null; v = VisualTreeHelper.GetParent(v))
+        {
+            if (ReferenceEquals(v, Canvas))
+                return GeometryPressTarget.Canvas;
+            string name = (v as FrameworkElement)?.Name ?? "";
+            if (name is "CompassBtn" or "DividerBtn" or "DividerLockBtn")
+                return GeometryPressTarget.SameInstrument;
+            if (name is "SetSquare45Btn" or "SetSquare60Btn"
+                or "DrafterBtn" or "RulerBtn" or "ProtractorBtn")
+                return GeometryPressTarget.OtherGeometry;
+            if (name is "TabBar" or "TabStrip" or "TabPlusBtn")
+                return GeometryPressTarget.TabBar;
+            if (name is "CountBtn" or "PrevPageBtn" or "NextPageBtn"
+                or "PageSlider" or "ThumbsPanel" or "ThumbsList")
+                return GeometryPressTarget.PageControls;
+            if (name is "ToolbarPill" or "ShapesPop" or "PenPop"
+                or "HighlighterPop" or "EraserPop" or "SelectPop"
+                or "TopBarContent")
+                return GeometryPressTarget.ToolbarOrPopover;
+        }
+        return GeometryPressTarget.OtherChrome;
+    }
+
     private void PickStickyGeometry(GeoToolKind kind)
     {
         if (Canvas == null) return;
         if (Canvas.ActiveGeoTool == kind)
         {
+            Canvas.ForceReleaseGeometryCapture(
+                GeometryEscapeReason.SameInstrument.ToString());
             Canvas.SetGeoTool(GeoToolKind.None);
+            Services.DiagnosticsLog.Artefact(
+                ToolArtefact.GeometryDeselected,
+                $"{kind} reason={GeometryEscapeReason.SameInstrument}");
             SelectTool(_toolBeforeGeometry);
             ClosePopovers();
             SyncGeometryButtons();

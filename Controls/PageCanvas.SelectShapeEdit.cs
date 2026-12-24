@@ -358,6 +358,7 @@ public sealed partial class PageCanvas
     /// samples (WPF move repeating the raw position) are free.</summary>
     private void SelectDragTo(Point pos)
     {
+        DiagnosticsLog.ArtefactCount(ToolArtefact.SelectDragSample);
         NoteInteraction();
         var page = ScreenToPage(pos);
         switch (_drag)
@@ -468,6 +469,8 @@ public sealed partial class PageCanvas
         var page = ScreenToPage(pos);
         _lastPagePos = page;
         if (TryGrabSelection(pos)) return;
+        DiagnosticsLog.Artefact(ToolArtefact.SelectPress,
+            "kind=Rectangle");
         _drag = DragMode.SelectRect;
         _selectRectStart = page;
         _selectRectCurrent = page;
@@ -494,6 +497,8 @@ public sealed partial class PageCanvas
             _selected.AddRange(LassoGeometry.SelectInRect(
                 Strokes, minX, minY, maxX, maxY));
             InvalidateSelectionBounds();
+            DiagnosticsLog.Artefact(ToolArtefact.SelectFinished,
+                $"kind=Rectangle selected={_selected.Count}");
             SelectionChanged?.Invoke();
         }
         else
@@ -516,6 +521,8 @@ public sealed partial class PageCanvas
     {
         _lastPagePos = ScreenToPage(pos);
         if (TryGrabSelection(pos)) return;
+        DiagnosticsLog.Artefact(ToolArtefact.SelectPress,
+            "kind=Lasso");
         _drag = DragMode.SelectLasso;
         _lassoPoints.Clear();
         var page = ScreenToPage(pos);
@@ -548,8 +555,10 @@ public sealed partial class PageCanvas
         {
             _selectionBarArmed = false;
             _selected.Clear();
-            _selected.AddRange(LassoGeometry.SelectInside(Strokes, polygon));
+            _selected.AddRange(LassoGeometry.SelectIntersecting(Strokes, polygon));
             InvalidateSelectionBounds();
+            DiagnosticsLog.Artefact(ToolArtefact.SelectFinished,
+                $"kind=Lasso selected={_selected.Count} points={polygon.Count}");
             SelectionChanged?.Invoke();
         }
         else if (polygon.Count > 0)

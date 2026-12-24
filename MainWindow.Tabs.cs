@@ -106,6 +106,12 @@ public partial class MainWindow
     /// undo history and exact zoom/position.</summary>
     private async Task ActivateTabAsync(DocumentTab tab)
     {
+        Canvas?.EscapeStickyGeometry(Models.GeometryEscapeReason.Tab);
+        // Belt-and-braces: no mouse/touch/stylus capture may
+        // survive a tab switch, sticky instrument or not — a
+        // stranded capture routes the next tab/toolbar tap to
+        // the canvas (low-end compass/divider trap).
+        Canvas?.ForceReleaseGeometryCapture("ActivateTab");
         if (_closing) return;
         if (ReferenceEquals(tab, _activeTab) && _doc != null)
         {

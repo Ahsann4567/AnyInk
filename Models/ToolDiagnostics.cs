@@ -25,6 +25,8 @@ public enum ToolArtefact
     CaptureHeldAfterLift,
     ToolTransition,
     GeometryDismissed,
+    GeometryDeselected,
+    CaptureWatchdogReleased,
     DuplicateFlavourSwallowed,
     StampPlaced,
     StampTwinSwallowed,
@@ -64,7 +66,24 @@ public enum ToolArtefact
     SelectionPasted,
     ClipboardCleared,
     BubbleControlTapped,
-    ToolbarIconSubtype
+    ToolbarIconSubtype,
+    SelectPress,
+    SelectDragSample,
+    SelectFinished,
+    GeometrySelected,
+    GeometryUseEnded,
+    GeometryPressSwallowed,
+    GeometryRadiusRejected,
+    GeometryRecentred,
+    DividerUseEnded,
+    InputLogQueued,
+    InputLogDropped,
+    GestureConfigEarlyApplied,
+    SupersampleBlockedInertiaWheel,
+    GeometryCaptureReleased,
+    StaleGeoOwnerCleared,
+    GeometryRepaintCoalesced,
+    PopupShadowStripped
 }
 
 public sealed class ToolArtefactCounters

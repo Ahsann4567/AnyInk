@@ -21,6 +21,7 @@ public sealed partial class PageCanvas
     protected override void OnMouseWheel(MouseWheelEventArgs e)
     {
         base.OnMouseWheel(e);
+        _lastWheelUtc = DateTime.UtcNow;
         bool ctrlWheel = (Keyboard.Modifiers & ModifierKeys.Control) != 0;
         if (!ctrlWheel)
         {
@@ -395,6 +396,10 @@ public sealed partial class PageCanvas
         }
         _lastTouchActivityUtc = DateTime.UtcNow;
         _lastTouchMoveUtc = DateTime.UtcNow;
+        // Stale geometry owner reclaim, same as stylus/mouse:
+        // previously only stylus cleared it, so a lost touch
+        // lift left compass/divider owned forever (low-end trap).
+        ClearStaleGeoOwner(pos, "touch");
         if (EyedropperArmed || IsEyedropperDuplicate(pos))
         {
             // Pick, or swallow the duplicate flavour of a tap that
@@ -730,7 +735,9 @@ public sealed partial class PageCanvas
         _lastTouchActivityUtc = DateTime.UtcNow;
         _lastTouchMoveUtc = DateTime.UtcNow;
         e.Handled = true;
-        if (_geoTouchId == e.TouchDevice.Id)
+        if (_geoTouchId == e.TouchDevice.Id
+            || (_geoDrag != GeoDrag.None && _touches.Count <= 1
+                && GeometryHardeningModule.MoveMayFeed(true)))
         {
             GeometryMouseMove(pos, leftPressed: true);
             return;
@@ -993,7 +1000,14 @@ public sealed partial class PageCanvas
                 FinishLiveStroke();
                 _drag = DragMode.None;
             }
-            else EndSelectDrag();
+            else
+            {
+                // Lift endpoint: weak PC may coalesce/starve the
+                // last moves; without it box/lasso stayed tap-sized.
+                if (SelectToolModule.DragMayFeedEveryFlavour(_drag.ToString()))
+                    SelectDragTo(e.GetTouchPoint(this).Position);
+                EndSelectDrag();
+            }
             _touchId = null;
             e.Handled = true;
             return;

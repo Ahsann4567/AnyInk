@@ -13,7 +13,7 @@
   #define SourceExe "..\publish\AnyInk.exe"
 #endif
 #ifndef AppVersion
-  #define AppVersion "1.0.12"
+  #define AppVersion "1.0.13"
 #endif
 ; Arch=x86 builds the 32-bit installer (AnyInk-Setup-x86.exe);
 ; default keeps the existing 64-bit installer exactly as before.

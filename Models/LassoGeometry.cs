@@ -80,6 +80,52 @@ public static class LassoGeometry
             ? new List<Stroke>()
             : strokes.Where(s => IsStrokeInside(s, polygon)).ToList();
 
+    /// <summary>True when outline intersects lasso: endpoint
+    /// inside, segment crossing a lasso edge, or lasso wholly
+    /// inside a closed shape/table interior. This is the board
+    /// rule (same as rectangle); requiring the whole outline
+    /// inside made ordinary circling select nothing.</summary>
+    public static bool IntersectsStroke(Stroke stroke,
+                                        IReadOnlyList<InkPoint> polygon)
+    {
+        if (polygon.Count < 3 || stroke.Points.Count == 0) return false;
+        foreach (var seg in ShapeGeometry.Segments(stroke))
+        {
+            if (Contains(polygon, seg.X1, seg.Y1) ||
+                Contains(polygon, seg.X2, seg.Y2)) return true;
+            for (int i = 0, j = polygon.Count - 1;
+                 i < polygon.Count; j = i++)
+                if (SegmentsIntersect(seg,
+                        new ShapeGeometry.Seg(polygon[j].X, polygon[j].Y,
+                                              polygon[i].X, polygon[i].Y)))
+                    return true;
+        }
+        double cx = polygon.Average(p => p.X);
+        double cy = polygon.Average(p => p.Y);
+        return InteriorContains(stroke, cx, cy);
+    }
+
+    public static List<Stroke> SelectIntersecting(
+        IEnumerable<Stroke> strokes, IReadOnlyList<InkPoint> polygon) =>
+        polygon.Count < 3
+            ? new List<Stroke>()
+            : strokes.Where(s => IntersectsStroke(s, polygon)).ToList();
+
+    private static double Cross(double ax, double ay, double bx,
+                                double by, double cx, double cy) =>
+        (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
+
+    private static bool SegmentsIntersect(ShapeGeometry.Seg a,
+                                          ShapeGeometry.Seg b)
+    {
+        double d1 = Cross(b.X1, b.Y1, b.X2, b.Y2, a.X1, a.Y1);
+        double d2 = Cross(b.X1, b.Y1, b.X2, b.Y2, a.X2, a.Y2);
+        double d3 = Cross(a.X1, a.Y1, a.X2, a.Y2, b.X1, b.Y1);
+        double d4 = Cross(a.X1, a.Y1, a.X2, a.Y2, b.X2, b.Y2);
+        return ((d1 > 0 && d2 < 0) || (d1 < 0 && d2 > 0)) &&
+               ((d3 > 0 && d4 < 0) || (d3 < 0 && d4 > 0));
+    }
+
     // ----- Rectangle selection: lasso's sibling -----
     // A box selects ink/shapes/tables the way a teacher expects
     // from dragging over them: the stroke's actual outline

@@ -58,15 +58,35 @@ public static class ErrorLog
     /// <summary>Info logging off the UI/input thread (pen-down
     /// diagnostics must never do file I/O before first ink).
     /// Serialised chain keeps order; bounded by drop-if-backlogged.</summary>
-    public static void AppendInfo(string message, string? context = null)
+    public static void AppendInfo(string message, string? context = null) =>
+        AppendInfoLazy(() => message, context);
+
+    /// <summary>Lazy info logging: the message factory runs on
+    /// the background chain, so the input thread does no string
+    /// formatting and no file I/O. Bounded: if a write is still
+    /// in flight the entry is dropped and counted, never queued
+    /// behind the hand.</summary>
+    public static void AppendInfoLazy(Func<string> messageFactory,
+                                      string? context = null)
     {
-        DiagnosticsLog.Info(context ?? "", message);
-        string entry = FormatInfo(message, context, DateTimeOffset.Now,
-                                  UpdateService.CurrentVersion.ToString());
         lock (Gate)
         {
-            if (!_chain.IsCompleted) return; // drop, never block input
-            _chain = Task.Run(() => WriteEntry(entry));
+            if (!_chain.IsCompleted)
+            {
+                DiagnosticsLog.ArtefactCount(
+                    Models.ToolArtefact.InputLogDropped);
+                return; // drop, never block input
+            }
+            DiagnosticsLog.ArtefactCount(
+                Models.ToolArtefact.InputLogQueued);
+            _chain = Task.Run(() =>
+            {
+                string message = messageFactory();
+                DiagnosticsLog.Info(context ?? "", message);
+                WriteEntry(FormatInfo(message, context,
+                    DateTimeOffset.Now,
+                    UpdateService.CurrentVersion.ToString()));
+            });
         }
     }
 

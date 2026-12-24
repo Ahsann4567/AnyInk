@@ -39,6 +39,10 @@ public sealed partial class PageCanvas
                 _drag == DragMode.Shape && _liveStroke != null,
                 ActiveGeoTool))
         { ShapeDragTo(e.GetPosition(this), PressureOf(e)); e.Handled = true; return; }
+        if (_touchEditing
+            && e.LeftButton == MouseButtonState.Pressed
+            && SelectToolModule.DragMayFeedEveryFlavour(_drag.ToString()))
+        { SelectDragTo(e.GetPosition(this)); e.Handled = true; return; }
         if (_touchEditing) { e.Handled = true; return; }
         if (_touchWriting)
         {
@@ -58,10 +62,13 @@ public sealed partial class PageCanvas
             _eraserPos = pos; // hover shows nothing
         if (_geoDrag != GeoDrag.None)
         {
-            // Only the owning flavour feeds the instrument; the
-            // duplicate mouse move must not feed a shape/pan either.
-            if (_geoMouseOwned)
-                GeometryMouseMove(pos, e.LeftButton == MouseButtonState.Pressed);
+            // Every flavour may feed the live instrument drag
+            // (endpoint idempotent); owner-only feeding froze it
+            // when the board stopped sending the owning flavour.
+            // It must still never feed a shape/pan alongside.
+            if (GeometryHardeningModule.MoveMayFeed(true)
+                && e.LeftButton == MouseButtonState.Pressed)
+                GeometryMouseMove(pos, leftPressed: true);
             e.Handled = true;
             return;
         }
@@ -424,6 +431,8 @@ public sealed partial class PageCanvas
     /// erases under it. No-op for other drags.</summary>
     private void AddFinalMousePoint(Point pos, double pressure)
     {
+        if (SelectToolModule.DragMayFeedEveryFlavour(_drag.ToString()))
+        { SelectDragTo(pos); return; }
         if (_drag == DragMode.Erase) { EraseAt(pos); return; }
         if (_liveStroke == null) return;
         if (_drag == DragMode.Shape)
@@ -468,9 +477,10 @@ public sealed partial class PageCanvas
     {
         base.OnMouseRightButtonDown(e);
         var pos = e.GetPosition(this);
-        if (CancelCompass())
+        if (CancelCompass()
+            || CancelStickyGeometry(GeometryEscapeReason.RightClick))
         {
-            // Right-click cancels the compass: no ink, back to pen.
+            // Right-click cancels compass/divider: no ink, back to prior tool.
         }
         else if (Tool != ToolKind.Laser)
             RadialMenuRequested?.Invoke(pos); // Air Command-style quick menu
