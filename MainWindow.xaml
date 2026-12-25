@@ -5,7 +5,7 @@
         Title="AnyInk"
         Icon="Assets/AnyInk.ico"
         Width="1280" Height="800" MinWidth="900" MinHeight="560"
-        Background="{StaticResource BgBrush}"
+        Background="{DynamicResource BgBrush}"
         AllowDrop="True"
         PreviewKeyDown="Window_PreviewKeyDown"
         DragOver="Window_DragOver"
@@ -14,9 +14,9 @@
         <Style x:Key="RadialButton" TargetType="Button">
             <Setter Property="Width" Value="48"/>
             <Setter Property="Height" Value="48"/>
-            <Setter Property="Background" Value="{StaticResource PanelBrush}"/>
-            <Setter Property="Foreground" Value="{StaticResource TextBrush}"/>
-            <Setter Property="BorderBrush" Value="{StaticResource BorderBrush2}"/>
+            <Setter Property="Background" Value="{DynamicResource PanelBrush}"/>
+            <Setter Property="Foreground" Value="{DynamicResource TextBrush}"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource BorderBrush2}"/>
             <Setter Property="BorderThickness" Value="1"/>
             <Setter Property="Cursor" Value="Hand"/>
             <Setter Property="Template">
@@ -30,7 +30,7 @@
                         </Border>
                         <ControlTemplate.Triggers>
                             <Trigger Property="IsMouseOver" Value="True">
-                                <Setter TargetName="Bd" Property="Background" Value="{StaticResource AccentBrush}"/>
+                                <Setter TargetName="Bd" Property="Background" Value="{DynamicResource AccentBrush}"/>
                                 <Setter Property="Foreground" Value="White"/>
                             </Trigger>
                         </ControlTemplate.Triggers>
@@ -49,15 +49,17 @@
 
         <!-- Top bar: only when NOT fullscreen. Professional clean:
              File menu | Close | Library | Export PDF | fit tools |
-             Clock | Fullscreen. Add/Delete page are in the thumbnail
+             Clock | Settings. Fullscreen lives ONLY in the bottom
+             dock. Add/Delete page are in the thumbnail
              panel, Screen is in the bottom toolbar, file name is on
              its tab, version/About (always the word) in File menu.
              Fullscreen stays clean: this bar hides entirely. -->
-        <Border x:Name="TopBar" Grid.Row="0" Background="#1A2A47"
-                BorderBrush="{StaticResource BorderBrush2}" BorderThickness="0,0,0,1"
-                Padding="12,8">
+        <Border x:Name="TopBar" Grid.Row="0" Background="{DynamicResource SurfaceBrush}"
+                BorderBrush="{DynamicResource HairlineBrush}" BorderThickness="0,0,0,1"
+                Padding="4,3,10,3" Height="44">
             <Grid x:Name="TopBarContent">
                 <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto"/>
                     <ColumnDefinition Width="Auto"/>
                     <ColumnDefinition Width="Auto"/>
                     <ColumnDefinition Width="Auto"/>
@@ -141,7 +143,7 @@
                 </Menu>
 
                 <Button x:Name="CloseFileBtn" Grid.Column="1"
-                        Style="{StaticResource LabelButton}"
+                        Style="{StaticResource TopBarButton}"
                         Visibility="Collapsed" Margin="12,0,0,0"
                         ToolTip="Close this file and go back (Ctrl+W). Annotations are autosaved; the file stays in the library."
                         Click="CloseFile_Click">
@@ -156,22 +158,22 @@
                      Screen lives in the bottom toolbar, the file
                      name lives on its tab. -->
                 <Button x:Name="LibraryBtn" Grid.Column="2"
-                        Style="{StaticResource LabelButton}" Margin="10,0,0,0"
+                        Style="{StaticResource TopBarButton}" Margin="10,0,0,0"
                         ToolTip="Document library — 500+ PDFs (Ctrl+L)"
                         Click="Library_Click">
                     <TextBlock x:Name="LibraryBtnText" Text="Library"/>
                 </Button>
-                <Button x:Name="ExportPdfBtn" Grid.Column="4"
-                        Style="{StaticResource LabelButton}" Margin="8,0,0,0"
+                <Button x:Name="ExportPdfBtn" Grid.Column="5"
+                        Style="{StaticResource TopBarButton}" Margin="8,0,0,0"
                         IsEnabled="False"
                         ToolTip="Export annotated PDF (Ctrl+Shift+E). PNG is in the File menu."
                         Click="ExportPdf_Click">
                     <TextBlock Text="Export PDF"/>
                 </Button>
 
-                <Border Grid.Column="5" Margin="14,0,0,0" Background="{StaticResource PanelAltBrush}"
-                        BorderBrush="{StaticResource BorderBrush2}" BorderThickness="1"
-                        CornerRadius="16" Padding="3" VerticalAlignment="Center">
+                <Border Grid.Column="6" Margin="14,0,0,0" Background="{DynamicResource PanelAltBrush}"
+                        BorderBrush="{DynamicResource BorderBrush2}" BorderThickness="1"
+                        CornerRadius="14" Padding="2" VerticalAlignment="Center">
                     <StackPanel Orientation="Horizontal">
                         <Button x:Name="FitWidthBtn" Style="{StaticResource SegButton}" Content="Fit Width"
                                 ToolTip="Page fills the screen width (A4 stays big)" Click="FitWidth_Click"/>
@@ -182,28 +184,22 @@
                     </StackPanel>
                 </Border>
 
-                <Button x:Name="ClockBtn" Grid.Column="6" Style="{StaticResource LabelButton}"
+                <Button x:Name="ClockBtn" Grid.Column="7" Style="{StaticResource TopBarButton}"
                         Margin="16,0,0,0"
                         ToolTip="Clock on/off — shows the time top-right, also in fullscreen"
                         Click="Clock_Click">
                     <StackPanel Orientation="Horizontal">
                         <Path Data="{StaticResource IconClock}" Width="19" Height="19" Stretch="Uniform"
                               Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
-                              StrokeThickness="1.9" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
+                              StrokeThickness="2.5" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
                               Fill="Transparent"/>
                         <TextBlock x:Name="ClockBtnText" Text="Clock: On" Margin="7,0,0,0"/>
                     </StackPanel>
                 </Button>
-                <Button x:Name="SettingsBtn" Grid.Column="7" Style="{StaticResource LabelButton}"
+                <Button x:Name="SettingsBtn" Grid.Column="8" Style="{StaticResource TopBarButton}"
                         Margin="8,0,0,0" ToolTip="Settings — on/off choices for this PC"
                         Click="Settings_Click">
                     <TextBlock Text="Settings"/>
-                </Button>
-                <Button Grid.Column="8" Style="{StaticResource ToolButton}" Margin="8,0,0,0"
-                        ToolTip="Fullscreen (F11)" Click="Fullscreen_Click">
-                    <Path Data="{StaticResource IconFullscreen}" Width="20" Height="20" Stretch="Uniform"
-                          Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
-                          StrokeThickness="2" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Fill="Transparent"/>
                 </Button>
             </Grid>
         </Border>
@@ -212,9 +208,9 @@
              the active tab). Library open adds/activates a tab; each
              tab keeps its own page, zoom, ink and autosave. -->
         <Border x:Name="TabBar" Grid.Row="1" Visibility="Collapsed"
-                Background="#14233D"
-                BorderBrush="{StaticResource BorderBrush2}"
-                BorderThickness="0,0,0,1" Padding="10,5">
+                Background="{DynamicResource SurfaceBrush}"
+                BorderBrush="{DynamicResource BorderBrush2}"
+                BorderThickness="0,0,0,1" Padding="8,2">
             <DockPanel x:Name="TabBarContent">
                 <!-- Scrollbar Hidden (not Auto): an Auto bar appearing
                      when tabs overflow grew the tab bar's height and
@@ -233,7 +229,7 @@
                                     VerticalAlignment="Center"/>
                         <Button x:Name="TabPlusBtn"
                                 Style="{StaticResource LabelButton}" Content="+ Open"
-                                Margin="0" Padding="12,6" FontSize="12.5"
+                                Margin="0" Padding="10,3" FontSize="12.5" MinHeight="32"
                                 VerticalAlignment="Center"
                                 ToolTip="Open another document in a new tab (Ctrl+O). Ctrl+Tab switches tabs."
                                 Click="TabPlus_Click"/>
@@ -243,64 +239,131 @@
         </Border>
 
         <!-- Stage -->
-        <Grid x:Name="Stage" Grid.Row="2">
-            <Grid.Background>
-                <RadialGradientBrush Center="0.5,0" GradientOrigin="0.5,0" RadiusX="0.9" RadiusY="0.9">
-                    <GradientStop Color="#1B2A47" Offset="0"/>
-                    <GradientStop Color="#0B1220" Offset="1"/>
-                </RadialGradientBrush>
-            </Grid.Background>
+        <Grid x:Name="Stage" Grid.Row="2" Background="{DynamicResource CanvasBrush}">
 
             <controls:PageCanvas x:Name="Canvas"/>
 
-            <!-- Start screen -->
-            <Border x:Name="StartScreen" HorizontalAlignment="Center" VerticalAlignment="Center"
-                    Background="{StaticResource PanelBrush}" BorderBrush="{StaticResource BorderBrush2}"
-                    BorderThickness="1" CornerRadius="20" Padding="44,36">
-                <StackPanel HorizontalAlignment="Center">
-                    <Image Source="Assets/logo.png" Width="300"
-                           HorizontalAlignment="Center"
-                           RenderOptions.BitmapScalingMode="HighQuality"/>
-                    <TextBlock Text="Your page. Your zoom. Your ink."
-                               Foreground="{StaticResource AccentSoftBrush}" FontSize="14"
-                               HorizontalAlignment="Center" Margin="0,6,0,0"/>
-                    <TextBlock Text="Start on a blank page, open PDFs or images (500+ at once), import a folder, or drag and drop here."
-                               Foreground="{StaticResource MutedBrush}" FontSize="13"
-                               HorizontalAlignment="Center" Margin="0,18,0,0"/>
-                    <WrapPanel HorizontalAlignment="Center" Margin="0,16,0,0" MaxWidth="640">
-                        <Button Style="{StaticResource AccentButton}" Content="Open files  (Ctrl+O)"
-                                Padding="22,10" FontSize="14" Margin="6" Click="Open_Click"/>
-                        <Button Style="{StaticResource AccentButton}" Content="New blank page  (Ctrl+N)"
-                                Padding="22,10" FontSize="14" Margin="6" Click="NewBlankPage_Click"
-                                ToolTip="Start annotating on a blank landscape page — no PDF needed"/>
-                        <Button Style="{StaticResource LabelButton}" Content="Open project (.ink)"
-                                Padding="22,10" FontSize="14" Margin="6" Click="OpenProject_Click"
-                                ToolTip="Open a saved AnyInk project with editable annotations"/>
-                        <Button Style="{StaticResource LabelButton}" Content="Import folder"
-                                Padding="22,10" FontSize="14" Margin="6" Click="ImportFolder_Click"/>
-                        <Button Style="{StaticResource LabelButton}" Content="Desktop shortcut"
-                                Padding="22,10" FontSize="14" Margin="6" Click="Shortcut_Click"
-                                ToolTip="Create Desktop shortcut + PDF Open with"/>
-                        <Button Style="{StaticResource LabelButton}" Content="About"
-                                Padding="22,10" FontSize="14" Margin="6" Click="About_Click"
-                                ToolTip="About AnyInk and its creator"/>
-                    </WrapPanel>
-                    <TextBlock x:Name="StartVersionText" Text="Free and open source (MIT) · by AhsAn"
-                               Foreground="{StaticResource MutedBrush}" FontSize="11.5"
-                               HorizontalAlignment="Center" Margin="0,18,0,0"/>
-                </StackPanel>
+            <!-- Start screen: exact reference layout. Search top,
+                 Welcome, four action cards, Recent Files. Top-right
+                 corner intentionally empty: no photo, no bell. -->
+            <Border x:Name="StartScreen" HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
+                    Background="{DynamicResource CanvasBrush}">
+                <Grid>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="56"/>
+                        <RowDefinition Height="*"/>
+                    </Grid.RowDefinitions>
+                    <Border Grid.Row="0" Background="Transparent" Padding="18,8">
+                        <Grid>
+                            <!-- Corner: Settings icon only. No search,
+                                 no name/logo, no photo, no bell. -->
+                            <Button HorizontalAlignment="Right" VerticalAlignment="Center"
+                                    Style="{StaticResource ToolButton}" Width="40" Height="40"
+                                    Click="Settings_Click" ToolTip="App Settings">
+                                <Path Data="{StaticResource IconSettings}" Width="22" Height="22" Stretch="Uniform"
+                                      Stroke="{DynamicResource TextBrush}" StrokeThickness="2.2"
+                                      StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
+                                      Fill="Transparent"/>
+                            </Button>
+                        </Grid>
+                    </Border>
+                    <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto">
+                        <StackPanel MaxWidth="1060" Margin="36,34,36,36" HorizontalAlignment="Stretch">
+                            <TextBlock Text="Welcome to AnyInk" FontSize="27" FontWeight="Bold"
+                                       Foreground="{DynamicResource TextBrush}"/>
+                            <TextBlock Text="What would you like to annotate today?" FontSize="14.5"
+                                       Foreground="{DynamicResource MutedBrush}" Margin="0,6,0,24"/>
+                            <UniformGrid Columns="4">
+                                <Button Style="{StaticResource LabelButton}" Height="154" Margin="0,0,10,0" Padding="14"
+                                        Click="Open_Click" ToolTip="Open PDF / PPTX (Ctrl+O)">
+                                    <StackPanel HorizontalAlignment="Center">
+                                        <Path Data="{StaticResource IconOpen}" Width="58" Height="58" Stretch="Uniform"
+                                              Stroke="#059669" StrokeThickness="1.7" StrokeLineJoin="Round" Fill="Transparent"
+                                              HorizontalAlignment="Center"/>
+                                        <TextBlock Text="Open File" FontSize="15" FontWeight="Bold" HorizontalAlignment="Center" Margin="0,12,0,4"/>
+                                        <TextBlock Text="Import PDF, PPTX, image or document" FontSize="11.5" Foreground="{DynamicResource MutedBrush}" HorizontalAlignment="Center" TextAlignment="Center" TextWrapping="Wrap"/>
+                                    </StackPanel>
+                                </Button>
+                                <Button Style="{StaticResource LabelButton}" Height="154" Margin="5,0,5,0" Padding="14"
+                                        Click="NewBlankPage_Click" ToolTip="Start annotating on a blank landscape page (Ctrl+N)">
+                                    <StackPanel HorizontalAlignment="Center">
+                                        <Path Data="M4,5 L20,5 L20,19 L4,19 Z M7,8 L17,8 M7,12 L14,12 M15,20 L21,14 L18,11 L12,17 L11,21 Z" Width="58" Height="58" Stretch="Uniform"
+                                              Stroke="#059669" StrokeThickness="1.7" StrokeLineJoin="Round" Fill="Transparent"
+                                              HorizontalAlignment="Center"/>
+                                        <TextBlock Text="Blank Board" FontSize="15" FontWeight="Bold" HorizontalAlignment="Center" Margin="0,12,0,4"/>
+                                        <TextBlock Text="Start sketching or writing from scratch" FontSize="11.5" Foreground="{DynamicResource MutedBrush}" HorizontalAlignment="Center" TextAlignment="Center" TextWrapping="Wrap"/>
+                                    </StackPanel>
+                                </Button>
+                                <Button Style="{StaticResource LabelButton}" Height="154" Margin="5,0,5,0" Padding="14"
+                                        Click="ScreenAnnotate_Click" ToolTip="Write over browser / any app">
+                                    <StackPanel HorizontalAlignment="Center">
+                                        <Path Data="{StaticResource IconScreen}" Width="58" Height="58" Stretch="Uniform"
+                                              Stroke="#059669" StrokeThickness="1.7" StrokeLineJoin="Round" Fill="Transparent"
+                                              HorizontalAlignment="Center"/>
+                                        <TextBlock Text="Screen Annotate" FontSize="15" FontWeight="Bold" HorizontalAlignment="Center" Margin="0,12,0,4"/>
+                                        <TextBlock Text="Capture and mark up your screen" FontSize="11.5" Foreground="{DynamicResource MutedBrush}" HorizontalAlignment="Center" TextAlignment="Center" TextWrapping="Wrap"/>
+                                    </StackPanel>
+                                </Button>
+                                <Button Style="{StaticResource LabelButton}" Height="154" Margin="10,0,0,0" Padding="14"
+                                        Click="Settings_Click" ToolTip="Settings — theme, pen, performance">
+                                    <StackPanel HorizontalAlignment="Center">
+                                        <Path Data="{StaticResource IconSettings}" Width="58" Height="58" Stretch="Uniform"
+                                              Stroke="#059669" StrokeThickness="1.7" StrokeLineJoin="Round" Fill="Transparent"
+                                              HorizontalAlignment="Center"/>
+                                        <TextBlock Text="App Settings" FontSize="15" FontWeight="Bold" HorizontalAlignment="Center" Margin="0,12,0,4"/>
+                                        <TextBlock Text="Configure ink tools, shortcuts, and sync" FontSize="11.5" Foreground="{DynamicResource MutedBrush}" HorizontalAlignment="Center" TextAlignment="Center" TextWrapping="Wrap"/>
+                                    </StackPanel>
+                                </Button>
+                            </UniformGrid>
+                            <Grid Margin="0,34,0,12">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Text="Recent Files" FontSize="17" FontWeight="Bold"
+                                           Foreground="{DynamicResource TextBrush}" VerticalAlignment="Center"/>
+                                <Button x:Name="StartViewAllBtn" Grid.Column="1" Style="{StaticResource LabelButton}"
+                                        Content="View All" Padding="14,7" Margin="4,0" Click="Library_Click"/>
+                                <Button Grid.Column="2" Style="{StaticResource LabelButton}" Content="▦" FontSize="15"
+                                        Padding="10,7" Margin="4,0" Click="StartGrid_Click" ToolTip="Grid view"/>
+                                <Button Grid.Column="3" Style="{StaticResource LabelButton}" Content="☰" FontSize="15"
+                                        Padding="10,7" Margin="4,0" Click="StartList_Click" ToolTip="List view"/>
+                                <Button x:Name="StartSortBtn" Grid.Column="4" Style="{StaticResource LabelButton}"
+                                        Content="Sort⌄" Padding="14,7" Margin="4,0" Click="StartSort_Click"
+                                        ToolTip="Sort recent files"/>
+                            </Grid>
+                            <WrapPanel x:Name="RecentFilesPanel" HorizontalAlignment="Left"/>
+                            <TextBlock x:Name="RecentEmptyText"
+                                       Text="No recent files yet — open a PDF and it will appear here."
+                                       Foreground="{DynamicResource MutedBrush}" FontSize="13" Margin="6,10,0,0"/>
+                            <WrapPanel Margin="0,26,0,0">
+                                <Button Style="{StaticResource LabelButton}" Content="Math Grid" Padding="14,7" Margin="4,0,4,8"
+                                        Click="StartMathGrid_Click" ToolTip="Blank board with a full math grid page"/>
+                                <Button Style="{StaticResource LabelButton}" Content="Open project (.ink)" Padding="14,7" Margin="4,0,4,8" Click="OpenProject_Click"/>
+                                <Button Style="{StaticResource LabelButton}" Content="Import folder" Padding="14,7" Margin="4,0,4,8" Click="ImportFolder_Click"/>
+                                <Button Style="{StaticResource LabelButton}" Content="Desktop shortcut" Padding="14,7" Margin="4,0,4,8" Click="Shortcut_Click"/>
+                                <Button Style="{StaticResource LabelButton}" Content="About" Padding="14,7" Margin="4,0,4,8" Click="About_Click"/>
+                            </WrapPanel>
+                            <TextBlock x:Name="StartVersionText" Text="Free and open source (MIT) · by AhsAn"
+                                       Foreground="{DynamicResource MutedBrush}" FontSize="11.5" Margin="6,14,0,0"/>
+                        </StackPanel>
+                    </ScrollViewer>
+                </Grid>
             </Border>
 
             <!-- Busy overlay -->
             <Border x:Name="BusyOverlay" Visibility="Collapsed" HorizontalAlignment="Center"
-                    VerticalAlignment="Center" Background="{StaticResource PanelBrush}"
-                    BorderBrush="{StaticResource BorderBrush2}" BorderThickness="1"
+                    VerticalAlignment="Center" Background="{DynamicResource PanelBrush}"
+                    BorderBrush="{DynamicResource BorderBrush2}" BorderThickness="1"
                     CornerRadius="16" Padding="30,24">
                 <StackPanel>
-                    <TextBlock x:Name="BusyText" Text="Opening..." Foreground="{StaticResource TextBrush}"
+                    <TextBlock x:Name="BusyText" Text="Opening..." Foreground="{DynamicResource TextBrush}"
                                FontSize="14" HorizontalAlignment="Center"/>
                     <ProgressBar IsIndeterminate="True" Width="240" Height="6" Margin="0,14,0,0"
-                                 Foreground="{StaticResource AccentBrush}" Background="{StaticResource PanelAltBrush}"/>
+                                 Foreground="{DynamicResource AccentBrush}" Background="{DynamicResource PanelAltBrush}"/>
                 </StackPanel>
             </Border>
 
@@ -309,15 +372,15 @@
                  to delete (no right-click needed on smartboards). -->
             <Border x:Name="ThumbsPanel" Visibility="Collapsed" HorizontalAlignment="Left"
                     VerticalAlignment="Stretch" Width="232" Margin="12,12,0,62"
-                    Background="{StaticResource PanelBrush}" BorderBrush="{StaticResource BorderBrush2}"
+                    Background="{DynamicResource PanelBrush}" BorderBrush="{DynamicResource BorderBrush2}"
                     BorderThickness="1" CornerRadius="14" Padding="10">
                 <DockPanel>
                     <StackPanel DockPanel.Dock="Top" Margin="0,0,0,10">
                         <Grid>
-                            <TextBlock Text="Slides" Foreground="{StaticResource TextBrush}"
+                            <TextBlock Text="Slides" Foreground="{DynamicResource TextBrush}"
                                        FontSize="15" FontWeight="Bold" VerticalAlignment="Center"/>
                             <TextBlock x:Name="ThumbSelectedText" Text="" HorizontalAlignment="Right"
-                                       Foreground="{StaticResource AccentSoftBrush}" FontSize="13"
+                                       Foreground="{DynamicResource AccentBrush}" FontSize="13"
                                        FontWeight="Bold" VerticalAlignment="Center"/>
                         </Grid>
                         <Grid Margin="0,9,0,0">
@@ -337,7 +400,7 @@
                                 <StackPanel Orientation="Horizontal">
                                     <Border x:Name="ThumbColourSwatch" Width="22" Height="22"
                                             CornerRadius="11" Background="White"
-                                            BorderBrush="White" BorderThickness="1.5"
+                                            BorderBrush="{DynamicResource HairlineBrush}" BorderThickness="1"
                                             VerticalAlignment="Center"/>
                                     <TextBlock x:Name="ThumbColourText" Text="Colour" Margin="7,0,0,0" VerticalAlignment="Center"/>
                                 </StackPanel>
@@ -358,7 +421,7 @@
                                     ToolTip="Delete selected slide(s) (Ctrl+Z brings them back)"
                                     Click="ThumbDelete_Click">
                                 <StackPanel Orientation="Horizontal">
-                                    <Path Data="{StaticResource IconTrash}" Width="17" Height="17"
+                                    <Path Data="{StaticResource IconTrash}" Width="20" Height="20"
                                           Stretch="Uniform"
                                           Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
                                           StrokeThickness="2" StrokeLineJoin="Round"
@@ -367,6 +430,21 @@
                                     <TextBlock x:Name="ThumbDeleteText" Text="Delete" Margin="6,0,0,0" VerticalAlignment="Center"/>
                                 </StackPanel>
                             </Button>
+                        </Grid>
+                        <Grid Margin="0,8,0,0">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+                            <Button x:Name="ThumbMathGridBtn" Style="{StaticResource LabelButton}"
+                                    Content="+ Math Grid" MinHeight="40" FontSize="13" Margin="0,0,4,0"
+                                    ToolTip="Add a full math grid page (graph lines) after the selected slide"
+                                    Click="ThumbMathGrid_Click"/>
+                            <Button x:Name="MathGridAxesBtn" Grid.Column="1"
+                                    Style="{StaticResource LabelButton}" Content="Axes: On"
+                                    MinHeight="40" FontSize="13" Margin="4,0,0,0" Padding="12,0"
+                                    ToolTip="Centre X/Y axes on the new math grid page"
+                                    Click="MathGridAxesToggle_Click"/>
                         </Grid>
                         <Grid Margin="0,8,0,0">
                             <Grid.ColumnDefinitions>
@@ -422,7 +500,8 @@
                          VirtualizingPanel.IsVirtualizing="True"
                          VirtualizingPanel.VirtualizationMode="Recycling"
                          ScrollViewer.HorizontalScrollBarVisibility="Disabled"
-                         ScrollViewer.PanningMode="VerticalOnly"
+                         ScrollViewer.PanningMode="None"
+                         ScrollViewer.CanContentScroll="False"
                          SelectionChanged="ThumbsList_SelectionChanged">
                     <ListBox.ItemContainerStyle>
                         <Style TargetType="ListBoxItem">
@@ -441,11 +520,11 @@
                                             <!-- Obvious selection for touch:
                                                  thick accent frame + tint -->
                                             <Trigger Property="IsSelected" Value="True">
-                                                <Setter TargetName="Bd" Property="BorderBrush" Value="{StaticResource AccentBrush}"/>
-                                                <Setter TargetName="Bd" Property="Background" Value="{StaticResource HoverBrush}"/>
+                                                <Setter TargetName="Bd" Property="BorderBrush" Value="{DynamicResource AccentBrush}"/>
+                                                <Setter TargetName="Bd" Property="Background" Value="{DynamicResource HoverBrush}"/>
                                             </Trigger>
                                             <Trigger Property="IsMouseOver" Value="True">
-                                                <Setter TargetName="Bd" Property="Background" Value="{StaticResource HoverBrush}"/>
+                                                <Setter TargetName="Bd" Property="Background" Value="{DynamicResource HoverBrush}"/>
                                             </Trigger>
                                         </ControlTemplate.Triggers>
                                     </ControlTemplate>
@@ -467,8 +546,8 @@
                                 <!-- Multi-select checkmark (touch) -->
                                 <Border Width="30" Height="30" CornerRadius="15"
                                         HorizontalAlignment="Left" VerticalAlignment="Top"
-                                        Margin="5,5,0,0" Background="{StaticResource AccentBrush}"
-                                        BorderBrush="White" BorderThickness="2"
+                                        Margin="5,5,0,0" Background="{DynamicResource AccentBrush}"
+                                        BorderBrush="{DynamicResource HairlineBrush}" BorderThickness="1"
                                         Visibility="{Binding CheckVisibility}">
                                     <TextBlock Text="✓" Foreground="White" FontSize="16"
                                                FontWeight="Bold" HorizontalAlignment="Center"
@@ -477,8 +556,19 @@
                                 <Border Width="30" Height="30" CornerRadius="15"
                                         HorizontalAlignment="Left" VerticalAlignment="Top"
                                         Margin="5,5,0,0" Background="#66000000"
-                                        BorderBrush="White" BorderThickness="2"
+                                        BorderBrush="{DynamicResource HairlineBrush}" BorderThickness="1"
                                         Visibility="{Binding CheckCircleVisibility}"/>
+                                <!-- Drag handle: reorder grip, distinct
+                                     from quick-drag list scrolling -->
+                                <Border Tag="ThumbDragHandle" Width="34" Height="34"
+                                        CornerRadius="8" HorizontalAlignment="Right"
+                                        VerticalAlignment="Bottom" Margin="0,0,5,5"
+                                        Background="#99000000" Cursor="SizeAll"
+                                        ToolTip="Long-press slide (450 ms), then drag to reorder">
+                                    <TextBlock Text="⠿" Foreground="White" FontSize="17"
+                                               FontWeight="Bold" HorizontalAlignment="Center"
+                                               VerticalAlignment="Center"/>
+                                </Border>
                                 <!-- Page number badge -->
                                 <Border HorizontalAlignment="Left" VerticalAlignment="Bottom"
                                         Margin="5,0,0,5" Background="#99000000" CornerRadius="8"
@@ -500,7 +590,7 @@
                                             Background="{Binding SwatchBrush}"
                                             Margin="0,0,6,0"
                                             ToolTip="Page colour (blank page recolours; new pages use this colour)">
-                                        <Path Data="{StaticResource IconPalette}" Width="17" Height="17"
+                                        <Path Data="{StaticResource IconPalette}" Width="20" Height="20"
                                               Stretch="Uniform" Stroke="White"
                                               StrokeThickness="1.8" StrokeLineJoin="Round"
                                               StrokeStartLineCap="Round" StrokeEndLineCap="Round"
@@ -510,7 +600,7 @@
                                             Style="{StaticResource ThumbTrashButton}"
                                             ToolTip="Delete this slide (Ctrl+Z brings it back)">
                                         <Path Data="{StaticResource IconTrash}" Width="15" Height="15"
-                                              Stretch="Uniform" Stroke="White"
+                                              Stretch="Uniform" Stroke="#C81E1E"
                                               StrokeThickness="2.1" StrokeLineJoin="Round"
                                               StrokeStartLineCap="Round" StrokeEndLineCap="Round"
                                               Fill="Transparent"/>
@@ -526,11 +616,11 @@
             <!-- Restored-annotation suggestion banner (non-blocking) -->
             <Border x:Name="RestoreBanner" Visibility="Collapsed" HorizontalAlignment="Center"
                     VerticalAlignment="Top" Margin="0,14,0,0"
-                    Background="{StaticResource PanelBrush}" BorderBrush="{StaticResource AccentBrush}"
+                    Background="{DynamicResource PanelBrush}" BorderBrush="{DynamicResource AccentBrush}"
                     BorderThickness="1" CornerRadius="14" Padding="16,10">
                 <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                     <TextBlock Text="আগের annotation ফিরে এসেছে — annotation-সহ PDF save করবেন?"
-                               Foreground="{StaticResource TextBrush}" FontSize="13"
+                               Foreground="{DynamicResource TextBrush}" FontSize="13"
                                VerticalAlignment="Center"/>
                     <Button Style="{StaticResource AccentButton}" Content="Export annotated PDF"
                             Margin="14,0,0,0" Click="BannerExport_Click"/>
@@ -542,16 +632,16 @@
             <!-- Update banner (non-blocking, hidden in fullscreen) -->
             <Border x:Name="UpdateBanner" Visibility="Collapsed" HorizontalAlignment="Center"
                     VerticalAlignment="Top" Margin="0,70,0,0"
-                    Background="{StaticResource PanelBrush}" BorderBrush="{StaticResource AccentBrush}"
+                    Background="{DynamicResource PanelBrush}" BorderBrush="{DynamicResource AccentBrush}"
                     BorderThickness="1" CornerRadius="14" Padding="16,10">
                 <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                     <TextBlock x:Name="UpdateBannerText" Text="নতুন version এসেছে"
-                               Foreground="{StaticResource TextBrush}" FontSize="13"
+                               Foreground="{DynamicResource TextBrush}" FontSize="13"
                                VerticalAlignment="Center"/>
                     <ProgressBar x:Name="UpdateProgress" Visibility="Collapsed" Width="160" Height="6"
                                  Margin="14,0,0,0" VerticalAlignment="Center"
-                                 Foreground="{StaticResource AccentBrush}"
-                                 Background="{StaticResource PanelAltBrush}"/>
+                                 Foreground="{DynamicResource AccentBrush}"
+                                 Background="{DynamicResource PanelAltBrush}"/>
                     <Button x:Name="UpdateNowBtn" Style="{StaticResource AccentButton}" Content="Update now"
                             Margin="14,0,0,0" Click="UpdateNow_Click"/>
                     <Button x:Name="UpdateCancelBtn" Style="{StaticResource LabelButton}" Content="Cancel"
@@ -564,11 +654,11 @@
             <!-- Document library (500+ files, path-only sessions) -->
             <Border x:Name="LibraryPanel" Visibility="Collapsed" HorizontalAlignment="Left"
                     VerticalAlignment="Stretch" Width="320" Margin="12,12,0,62"
-                    Background="{StaticResource PanelBrush}" BorderBrush="{StaticResource BorderBrush2}"
+                    Background="{DynamicResource PanelBrush}" BorderBrush="{DynamicResource BorderBrush2}"
                     BorderThickness="1" CornerRadius="14" Padding="14">
                 <DockPanel>
                     <Grid DockPanel.Dock="Top">
-                        <TextBlock x:Name="LibraryTitle" Text="Library" Foreground="{StaticResource TextBrush}"
+                        <TextBlock x:Name="LibraryTitle" Text="Library" Foreground="{DynamicResource TextBrush}"
                                    FontSize="15" FontWeight="Bold" VerticalAlignment="Center"/>
                         <Button Style="{StaticResource ToolButton}" Content="✕" HorizontalAlignment="Right"
                                 ToolTip="Close library" Click="Library_Click"/>
@@ -594,7 +684,7 @@
                         </Button>
                     </Grid>
                     <TextBlock x:Name="LibrarySelectedText" DockPanel.Dock="Top" Text=""
-                               Foreground="{StaticResource AccentSoftBrush}" FontSize="12.5"
+                               Foreground="{DynamicResource AccentBrush}" FontSize="12.5"
                                FontWeight="Bold" Margin="2,6,0,0"/>
                     <StackPanel DockPanel.Dock="Bottom" Margin="0,10,0,0">
                         <Grid>
@@ -608,7 +698,7 @@
                                     Margin="4,0,0,0" Click="ImportFolder_Click"/>
                         </Grid>
                         <CheckBox x:Name="RecursiveCheck" Content="Include subfolders"
-                                  Foreground="{StaticResource MutedBrush}" FontSize="12.5"
+                                  Foreground="{DynamicResource MutedBrush}" FontSize="12.5"
                                   Margin="2,9,0,0"/>
                         <Button x:Name="ExportAllBtn" Style="{StaticResource AccentButton}"
                                 Content="Export all annotated" Margin="0,10,0,0" Padding="12,9"
@@ -640,11 +730,11 @@
                                             </Border>
                                             <ControlTemplate.Triggers>
                                                 <Trigger Property="IsSelected" Value="True">
-                                                    <Setter TargetName="Bd" Property="BorderBrush" Value="{StaticResource AccentBrush}"/>
-                                                    <Setter TargetName="Bd" Property="Background" Value="{StaticResource HoverBrush}"/>
+                                                    <Setter TargetName="Bd" Property="BorderBrush" Value="{DynamicResource AccentBrush}"/>
+                                                    <Setter TargetName="Bd" Property="Background" Value="{DynamicResource HoverBrush}"/>
                                                 </Trigger>
                                                 <Trigger Property="IsMouseOver" Value="True">
-                                                    <Setter TargetName="Bd" Property="Background" Value="{StaticResource HoverBrush}"/>
+                                                    <Setter TargetName="Bd" Property="Background" Value="{DynamicResource HoverBrush}"/>
                                                 </Trigger>
                                             </ControlTemplate.Triggers>
                                         </ControlTemplate>
@@ -666,11 +756,11 @@
                                     <Grid Width="36" Height="36" Margin="0,0,8,0"
                                           VerticalAlignment="Center"
                                           Visibility="{Binding CheckAreaVisibility}">
-                                        <Border CornerRadius="18" Background="#33000000"
-                                                BorderBrush="White" BorderThickness="1.8"
+                                        <Border CornerRadius="18" Background="{DynamicResource SurfaceBrush}"
+                                                BorderBrush="{DynamicResource HairlineBrush}" BorderThickness="1"
                                                 Visibility="{Binding CheckCircleVisibility}"/>
-                                        <Border CornerRadius="18" Background="{StaticResource AccentBrush}"
-                                                BorderBrush="White" BorderThickness="1.8"
+                                        <Border CornerRadius="18" Background="{DynamicResource AccentBrush}"
+                                                BorderBrush="{DynamicResource HairlineBrush}" BorderThickness="1"
                                                 Visibility="{Binding CheckVisibility}">
                                             <TextBlock Text="✓" Foreground="White" FontSize="19"
                                                        FontWeight="Bold" HorizontalAlignment="Center"
@@ -678,13 +768,13 @@
                                         </Border>
                                     </Grid>
                                     <StackPanel Grid.Column="1">
-                                        <TextBlock Text="{Binding Name}" Foreground="{StaticResource TextBrush}"
+                                        <TextBlock Text="{Binding Name}" Foreground="{DynamicResource TextBrush}"
                                                    FontSize="13" FontWeight="SemiBold"
                                                    TextTrimming="CharacterEllipsis"/>
-                                        <TextBlock Text="{Binding Folder}" Foreground="{StaticResource MutedBrush}"
+                                        <TextBlock Text="{Binding Folder}" Foreground="{DynamicResource MutedBrush}"
                                                    FontSize="11" TextTrimming="CharacterEllipsis"/>
                                     </StackPanel>
-                                    <Border Grid.Column="2" Background="{StaticResource AccentBrush}"
+                                    <Border Grid.Column="2" Background="{DynamicResource AccentBrush}"
                                             CornerRadius="8" Padding="7,2" Margin="8,0,0,0"
                                             VerticalAlignment="Center"
                                             Visibility="{Binding BadgeVisibility}">
@@ -697,16 +787,16 @@
                                     <Button Grid.Column="3" Tag="{Binding Path, StringFormat=copy|{0}}"
                                             Style="{StaticResource ToolButton}" Width="38" Height="38"
                                             Margin="4,0,0,0" ToolTip="Copy file path">
-                                        <Path Data="{StaticResource IconDuplicate}" Width="17" Height="17" Stretch="Uniform"
+                                        <Path Data="{StaticResource IconDuplicate}" Width="20" Height="20" Stretch="Uniform"
                                               Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
-                                              StrokeThickness="1.9" StrokeLineJoin="Round" Fill="Transparent"/>
+                                              StrokeThickness="2.5" StrokeLineJoin="Round" Fill="Transparent"/>
                                     </Button>
                                     <Button Grid.Column="4" Tag="{Binding Path, StringFormat=loc|{0}}"
                                             Style="{StaticResource ToolButton}" Width="38" Height="38"
                                             Margin="2,0,0,0" ToolTip="Open file location (Explorer)">
-                                        <Path Data="{StaticResource IconOpen}" Width="17" Height="17" Stretch="Uniform"
+                                        <Path Data="{StaticResource IconOpen}" Width="20" Height="20" Stretch="Uniform"
                                               Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
-                                              StrokeThickness="1.9" StrokeLineJoin="Round" Fill="Transparent"/>
+                                              StrokeThickness="2.5" StrokeLineJoin="Round" Fill="Transparent"/>
                                     </Button>
                                     <Button Grid.Column="5" Content="✕" Tag="{Binding Path}"
                                             Style="{StaticResource ToolButton}" Width="38" Height="38"
@@ -726,14 +816,11 @@
                  existing geometry instruments below. -->
             <Border x:Name="ShapesPop" Visibility="Collapsed" HorizontalAlignment="Left"
                     VerticalAlignment="Bottom" Width="580" Margin="140,0,0,76"
-                    Background="{StaticResource PanelBrush}" BorderBrush="{StaticResource BorderBrush2}"
+                    Background="{DynamicResource PanelBrush}" BorderBrush="{DynamicResource BorderBrush2}"
                     BorderThickness="1" CornerRadius="14" Padding="14">
-                <Border.Effect>
-                    <DropShadowEffect BlurRadius="24" ShadowDepth="5" Opacity="0.5" Color="Black"/>
-                </Border.Effect>
                 <StackPanel>
                     <Grid>
-                        <TextBlock Text="Intelligent identification" Foreground="{StaticResource TextBrush}"
+                        <TextBlock Text="Intelligent identification" Foreground="{DynamicResource TextBrush}"
                                    FontSize="14" FontWeight="Bold" VerticalAlignment="Center"/>
                         <Button Style="{StaticResource ToolButton}" Width="34" Height="34"
                                 HorizontalAlignment="Right" Content="✕" FontSize="14"
@@ -763,7 +850,7 @@
                             <ColumnDefinition Width="140"/>
                         </Grid.ColumnDefinitions>
                         <StackPanel Margin="0,0,12,0">
-                            <TextBlock Text="Shape thickness" Foreground="{StaticResource TextBrush}"
+                            <TextBlock Text="Shape thickness" Foreground="{DynamicResource TextBrush}"
                                        FontSize="12.5" FontWeight="Bold" Margin="2,2,0,2"/>
                             <!-- Thickness slider + preview dot (top) -->
                             <Grid>
@@ -777,17 +864,54 @@
                                         ToolTip="Shape thickness — drag to change, works live"/>
                                 <Grid Grid.Column="1" Width="52" Height="52" Margin="10,0,0,0"
                                       ToolTip="Ink size preview">
-                                    <Ellipse Fill="#1E293B" Stroke="{StaticResource BorderBrush2}"
+                                    <Ellipse Fill="{DynamicResource SurfaceMutedBrush}" Stroke="{DynamicResource BorderBrush2}"
                                              StrokeThickness="1"/>
                                     <Ellipse x:Name="ShapePreviewDot" Width="9" Height="9"
                                              Fill="White" HorizontalAlignment="Center"
                                              VerticalAlignment="Center"/>
                                 </Grid>
                             </Grid>
-                            <TextBlock x:Name="ShapeThickValue" Foreground="{StaticResource MutedBrush}"
+                            <TextBlock x:Name="ShapeThickValue" Foreground="{DynamicResource MutedBrush}"
                                        FontSize="11.5" Margin="2,2,0,0"/>
+                            <!-- Stroke / Fill: checkbox beside each.
+                                 Tick = colour target + that part on.
+                                 Untick = stroke none / fill none. -->
+                            <Grid Margin="0,8,0,0">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="*"/>
+                                </Grid.ColumnDefinitions>
+                                <CheckBox x:Name="ShapeStrokeCheck" IsChecked="True"
+                                          VerticalAlignment="Center" Margin="2,0,4,0"
+                                          ToolTip="Stroke on/off — untick for fill-only shape"
+                                          Click="ShapeStrokeCheck_Click"/>
+                                <Button x:Name="ShapeStrokeTargetBtn" Grid.Column="1"
+                                        Style="{StaticResource LabelButton}"
+                                        Content="Stroke" MinHeight="44" FontSize="13" Margin="0,0,3,0"
+                                        ToolTip="Colour picks change the shape outline (stroke)"
+                                        Click="ShapeStrokeTarget_Click"/>
+                                <CheckBox x:Name="ShapeFillCheck" Grid.Column="2"
+                                          VerticalAlignment="Center" Margin="8,0,4,0"
+                                          ToolTip="Fill on/off — untick for no fill"
+                                          Click="ShapeFillCheck_Click"/>
+                                <Button x:Name="ShapeFillTargetBtn" Grid.Column="3"
+                                        Style="{StaticResource LabelButton}" MinHeight="44"
+                                        FontSize="13" Margin="3,0,0,0"
+                                        ToolTip="Colour picks change the shape fill (inside colour)"
+                                        Click="ShapeFillTarget_Click">
+                                    <StackPanel Orientation="Horizontal">
+                                        <Border x:Name="ShapeFillSwatch" Width="20" Height="20"
+                                                CornerRadius="5" Background="Transparent"
+                                                BorderBrush="{DynamicResource HairlineBrush}" BorderThickness="1"
+                                                VerticalAlignment="Center"/>
+                                        <TextBlock Text="Fill" Margin="7,0,0,0" VerticalAlignment="Center"/>
+                                    </StackPanel>
+                                </Button>
+                            </Grid>
                             <!-- Shape icon grid (bottom-left) -->
-                            <Border Background="#0A101F" BorderBrush="{StaticResource BorderBrush2}"
+                            <Border Background="{DynamicResource SurfaceMutedBrush}" BorderBrush="{DynamicResource BorderBrush2}"
                                     BorderThickness="1" CornerRadius="12" Padding="6"
                                     Margin="0,8,0,0">
                                 <UniformGrid x:Name="ShapePanel" Columns="5"/>
@@ -801,19 +925,19 @@
                             </Button>
                             <TextBlock x:Name="ShapeHintText"
                                        Text="Draw a rough shape freehand — it snaps perfect."
-                                       Foreground="{StaticResource MutedBrush}" FontSize="11.5"
+                                       Foreground="{DynamicResource MutedBrush}" FontSize="11.5"
                                        Margin="2,7,0,0" TextWrapping="Wrap"/>
                         </StackPanel>
                         <!-- Colour grid (right): 5 front slots + eyedropper -->
                         <StackPanel Grid.Column="1">
-                            <TextBlock Text="FRONT COLOURS" Foreground="{StaticResource MutedBrush}"
+                            <TextBlock Text="FRONT COLOURS" Foreground="{DynamicResource MutedBrush}"
                                        FontSize="10.5" FontWeight="Bold" Margin="0,8,0,0"/>
-                            <Border Background="#0A101F" BorderBrush="{StaticResource BorderBrush2}"
+                            <Border Background="{DynamicResource SurfaceMutedBrush}" BorderBrush="{DynamicResource BorderBrush2}"
                                     BorderThickness="1" CornerRadius="12" Padding="7" Margin="0,5,0,0">
                                 <UniformGrid x:Name="ShapeSlotPanel" Columns="3"/>
                             </Border>
                             <TextBlock Text="Eyedropper picks a custom colour. Pencil badge edits a front colour."
-                                       Foreground="{StaticResource MutedBrush}" FontSize="10.5"
+                                       Foreground="{DynamicResource MutedBrush}" FontSize="10.5"
                                        TextWrapping="Wrap" Margin="2,7,0,0"/>
                             <!-- Geometry colour wheel + hex: edits the
                                  selected front slot, same as pen. The
@@ -833,7 +957,7 @@
                                 </Grid.ColumnDefinitions>
                                 <Border x:Name="ShapeCurrentColorPreview" Width="30"
                                         Height="28" CornerRadius="7"
-                                        BorderBrush="{StaticResource BorderBrush2}"
+                                        BorderBrush="{DynamicResource BorderBrush2}"
                                         BorderThickness="1" Background="White"/>
                                 <TextBox x:Name="ShapeHexBox" Grid.Column="1"
                                          Margin="7,0,0,0" FontSize="12.5"
@@ -842,8 +966,24 @@
                             </Grid>
                         </StackPanel>
                     </Grid>
-                    <Border Style="{StaticResource Divider}" Width="Auto" Height="1" Margin="0,11,0,11"/>
-                    <TextBlock Text="GEOMETRY BOX" Foreground="{StaticResource MutedBrush}"
+                </StackPanel>
+            </Border>
+
+            <!-- Geometry popover: separate section/button from
+                 Shapes (Gemini trial). Same instruments/handlers. -->
+            <Border x:Name="GeometryPop" Visibility="Collapsed" HorizontalAlignment="Left"
+                    VerticalAlignment="Bottom" Width="560" Margin="180,0,0,76"
+                    Background="{DynamicResource PanelBrush}" BorderBrush="{DynamicResource BorderBrush2}"
+                    BorderThickness="1" CornerRadius="14" Padding="14">
+                <StackPanel>
+                    <Grid>
+                        <TextBlock Text="Geometry tools" Foreground="{DynamicResource TextBrush}"
+                                   FontSize="14" FontWeight="Bold" VerticalAlignment="Center"/>
+                        <Button Style="{StaticResource ToolButton}" Width="34" Height="34"
+                                HorizontalAlignment="Right" Content="✕" FontSize="14"
+                                ToolTip="Close" Click="ClosePopovers_Click"/>
+                    </Grid>
+                    <TextBlock Text="GEOMETRY" Foreground="{DynamicResource MutedBrush}"
                                FontSize="11" FontWeight="Bold" Margin="0,0,0,9"/>
                     <!-- Geometry box: icons only, name in tooltip -->
                     <UniformGrid Columns="8">
@@ -901,7 +1041,7 @@
                                   StrokeEndLineCap="Round" Fill="Transparent"/>
                         </Button>
                         <Button x:Name="ProtractorBtn" Style="{StaticResource LabelButton}" MinHeight="52"
-                                Margin="3" ToolTip="Protractor overlay (drag centre hub)"
+                                Margin="3" ToolTip="Protractor overlay (drag hub to move, ⟳ handle to rotate)"
                                 Click="Protractor_Click">
                             <Path Data="{StaticResource IconProtractor}" Width="26" Height="26" Stretch="Uniform"
                                   Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
@@ -910,7 +1050,7 @@
                         </Button>
                     </UniformGrid>
                     <TextBlock Text="Compass is one-shot: release finishes and returns to pen. Other instruments: Esc dismisses."
-                               Foreground="{StaticResource MutedBrush}" FontSize="11.5" Margin="0,9,0,0"
+                               Foreground="{DynamicResource MutedBrush}" FontSize="11.5" Margin="0,9,0,0"
                                TextWrapping="Wrap"/>
                 </StackPanel>
             </Border>
@@ -918,16 +1058,16 @@
             <!-- Batch export progress -->
             <Border x:Name="BatchOverlay" Visibility="Collapsed" HorizontalAlignment="Center"
                     VerticalAlignment="Center" Width="420"
-                    Background="{StaticResource PanelBrush}" BorderBrush="{StaticResource BorderBrush2}"
+                    Background="{DynamicResource PanelBrush}" BorderBrush="{DynamicResource BorderBrush2}"
                     BorderThickness="1" CornerRadius="16" Padding="28,22">
                 <StackPanel>
-                    <TextBlock Text="Exporting annotated files" Foreground="{StaticResource TextBrush}"
+                    <TextBlock Text="Exporting annotated files" Foreground="{DynamicResource TextBrush}"
                                FontSize="15" FontWeight="Bold"/>
-                    <TextBlock x:Name="BatchText" Text="" Foreground="{StaticResource MutedBrush}"
+                    <TextBlock x:Name="BatchText" Text="" Foreground="{DynamicResource MutedBrush}"
                                FontSize="12.5" Margin="0,8,0,0" TextTrimming="CharacterEllipsis"/>
                     <ProgressBar x:Name="BatchBar" Height="8" Margin="0,14,0,0" Minimum="0" Maximum="100"
-                                 Foreground="{StaticResource AccentBrush}"
-                                 Background="{StaticResource PanelAltBrush}"/>
+                                 Foreground="{DynamicResource AccentBrush}"
+                                 Background="{DynamicResource PanelAltBrush}"/>
                     <Button Style="{StaticResource LabelButton}" Content="Cancel"
                             HorizontalAlignment="Right" Margin="0,16,0,0" Click="BatchCancel_Click"/>
                 </StackPanel>
@@ -938,23 +1078,20 @@
                  Windows touch keyboard; physical digits also work. -->
             <Border x:Name="GoToOverlay" Visibility="Collapsed" HorizontalAlignment="Center"
                     VerticalAlignment="Center" Width="330"
-                    Background="{StaticResource PanelBrush}" BorderBrush="{StaticResource BorderBrush2}"
+                    Background="{DynamicResource PanelBrush}" BorderBrush="{DynamicResource BorderBrush2}"
                     BorderThickness="1" CornerRadius="16" Padding="20,16">
-                <Border.Effect>
-                    <DropShadowEffect BlurRadius="24" ShadowDepth="5" Opacity="0.5" Color="Black"/>
-                </Border.Effect>
                 <StackPanel>
                     <Grid>
-                        <TextBlock x:Name="GoToLabel" Text="Go to slide" Foreground="{StaticResource TextBrush}"
+                        <TextBlock x:Name="GoToLabel" Text="Go to slide" Foreground="{DynamicResource TextBrush}"
                                    FontSize="15" FontWeight="Bold" VerticalAlignment="Center"/>
                         <Button Style="{StaticResource ToolButton}" Width="38" Height="38"
                                 HorizontalAlignment="Right" Content="✕" FontSize="15"
                                 ToolTip="Close keypad" Click="GoToCancel_Click"/>
                     </Grid>
-                    <Border Background="#0A101F" BorderBrush="{StaticResource BorderBrush2}"
+                    <Border Background="{DynamicResource SurfaceMutedBrush}" BorderBrush="{DynamicResource BorderBrush2}"
                             BorderThickness="1" CornerRadius="10" Padding="12,8" Margin="0,10,0,0">
                         <TextBlock x:Name="GoToDisplay" Text="1" FontSize="26" FontWeight="Bold"
-                                   Foreground="{StaticResource TextBrush}" TextAlignment="Center"/>
+                                   Foreground="{DynamicResource TextBrush}" TextAlignment="Center"/>
                     </Border>
                     <UniformGrid x:Name="KeypadPanel" Columns="3" Margin="0,10,0,0"/>
                     <Grid Margin="0,10,0,0">
@@ -979,14 +1116,11 @@
                  selected slot. No PRO badges, everything usable. -->
             <Border x:Name="PenPop" Visibility="Collapsed" HorizontalAlignment="Left"
                     VerticalAlignment="Bottom" Width="580" Margin="90,0,0,72"
-                    Background="{StaticResource PanelBrush}" BorderBrush="{StaticResource BorderBrush2}"
+                    Background="{DynamicResource PanelBrush}" BorderBrush="{DynamicResource BorderBrush2}"
                     BorderThickness="1" CornerRadius="14" Padding="14">
-                <Border.Effect>
-                    <DropShadowEffect BlurRadius="24" ShadowDepth="5" Opacity="0.5" Color="Black"/>
-                </Border.Effect>
                 <StackPanel>
                     <Grid>
-                        <TextBlock Text="PEN" Foreground="{StaticResource MutedBrush}"
+                        <TextBlock Text="PEN" Foreground="{DynamicResource MutedBrush}"
                                    FontSize="11" FontWeight="Bold" VerticalAlignment="Center"/>
                         <Button Style="{StaticResource ToolButton}" Width="34" Height="34"
                                 HorizontalAlignment="Right" Content="✕" FontSize="14"
@@ -998,7 +1132,7 @@
                             <ColumnDefinition Width="140"/>
                         </Grid.ColumnDefinitions>
                         <StackPanel Margin="0,0,12,0">
-                            <TextBlock Text="Pen thickness" Foreground="{StaticResource TextBrush}"
+                            <TextBlock Text="Pen thickness" Foreground="{DynamicResource TextBrush}"
                                        FontSize="12.5" FontWeight="Bold" Margin="2,2,0,2"/>
                             <!-- Thickness slider + preview dot (top) -->
                             <Grid>
@@ -1012,17 +1146,17 @@
                                         ToolTip="Pen thickness"/>
                                 <Grid Grid.Column="1" Width="52" Height="52" Margin="10,0,0,0"
                                       ToolTip="Ink size preview">
-                                    <Ellipse Fill="#1E293B" Stroke="{StaticResource BorderBrush2}"
+                                    <Ellipse Fill="{DynamicResource SurfaceMutedBrush}" Stroke="{DynamicResource BorderBrush2}"
                                              StrokeThickness="1"/>
                                     <Ellipse x:Name="PenPreviewDot" Width="9" Height="9"
                                              Fill="White" HorizontalAlignment="Center"
                                              VerticalAlignment="Center"/>
                                 </Grid>
                             </Grid>
-                            <TextBlock x:Name="PenThickValue" Foreground="{StaticResource MutedBrush}"
+                            <TextBlock x:Name="PenThickValue" Foreground="{DynamicResource MutedBrush}"
                                        FontSize="11.5" Margin="2,2,0,0"/>
                             <!-- Pen tray (bottom-left) -->
-                            <Border Background="#0A101F" BorderBrush="{StaticResource BorderBrush2}"
+                            <Border Background="{DynamicResource SurfaceMutedBrush}" BorderBrush="{DynamicResource BorderBrush2}"
                                     BorderThickness="1" CornerRadius="12" Padding="6,8,6,4"
                                     Margin="0,8,0,0">
                                 <UniformGrid x:Name="PenTypePanel" Columns="4"/>
@@ -1030,15 +1164,15 @@
                             <!-- Stamp icons (replace Marker): tap one,
                                  then tap the slide to place it. -->
                             <Border x:Name="StampPanelBorder" Visibility="Collapsed"
-                                    Background="#0A101F" BorderBrush="{StaticResource BorderBrush2}"
+                                    Background="{DynamicResource SurfaceMutedBrush}" BorderBrush="{DynamicResource BorderBrush2}"
                                     BorderThickness="1" CornerRadius="12" Padding="6"
                                     Margin="0,8,0,0">
                                 <StackPanel>
                                     <TextBlock Text="STAMP — tap the slide to place it"
-                                               Foreground="{StaticResource MutedBrush}"
+                                               Foreground="{DynamicResource MutedBrush}"
                                                FontSize="10.5" FontWeight="Bold" Margin="4,2,0,6"/>
                                     <UniformGrid x:Name="StampPanel" Columns="4"/>
-                                    <TextBlock Text="Stamp size" Foreground="{StaticResource TextBrush}"
+                                    <TextBlock Text="Stamp size" Foreground="{DynamicResource TextBrush}"
                                                FontSize="12.5" FontWeight="Bold" Margin="4,8,0,2"/>
                                     <Slider x:Name="StampSizeSlider" Minimum="4" Maximum="72"
                                             SmallChange="1" LargeChange="5"
@@ -1050,7 +1184,7 @@
                         <!-- Colour grid (right): 5 front slots + eyedropper -->
                         <StackPanel Grid.Column="1">
                             <Grid>
-                                <TextBlock Text="FRONT COLOURS" Foreground="{StaticResource MutedBrush}"
+                                <TextBlock Text="FRONT COLOURS" Foreground="{DynamicResource MutedBrush}"
                                            FontSize="10.5" FontWeight="Bold" VerticalAlignment="Center"/>
                                 <Button x:Name="PenResetColoursBtn" Style="{StaticResource ToolButton}"
                                         Width="32" Height="32" HorizontalAlignment="Right"
@@ -1059,12 +1193,12 @@
                                     <Path Data="{StaticResource IconRefresh}" Width="16" Height="16" Stretch="Uniform" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="2" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Fill="Transparent"/>
                                 </Button>
                             </Grid>
-                            <Border Background="#0A101F" BorderBrush="{StaticResource BorderBrush2}"
+                            <Border Background="{DynamicResource SurfaceMutedBrush}" BorderBrush="{DynamicResource BorderBrush2}"
                                     BorderThickness="1" CornerRadius="12" Padding="7" Margin="0,5,0,0">
                                 <UniformGrid x:Name="PenSlotPanel" Columns="3"/>
                             </Border>
                             <TextBlock Text="Wheel / hex / eyedropper = custom colour. Pencil badge on a slot edits that front colour."
-                                       Foreground="{StaticResource MutedBrush}" FontSize="10.5"
+                                       Foreground="{DynamicResource MutedBrush}" FontSize="10.5"
                                        TextWrapping="Wrap" Margin="2,7,0,0"/>
                         </StackPanel>
                     </Grid>
@@ -1077,10 +1211,10 @@
                         <controls:ColorWheel x:Name="ColorWheelControl" Width="176" Height="176"
                                              ToolTip="Tap a colour segment — dark outside, light inside (front five unchanged)"/>
                         <StackPanel Grid.Column="1" Margin="14,0,0,0">
-                            <TextBlock Text="COLOUR WHEEL" Foreground="{StaticResource MutedBrush}"
+                            <TextBlock Text="COLOUR WHEEL" Foreground="{DynamicResource MutedBrush}"
                                        FontSize="11" FontWeight="Bold"/>
                             <Grid Margin="0,7,0,2">
-                                <Path Data="{StaticResource IconSun}" Width="17" Height="17" Stretch="Uniform" Stroke="{StaticResource TextBrush}" StrokeThickness="2.2" StrokeStartLineCap="Round" StrokeEndLineCap="Round" ToolTip="Brightness"/>
+                                <Path Data="{StaticResource IconSun}" Width="20" Height="20" Stretch="Uniform" Stroke="{DynamicResource TextBrush}" StrokeThickness="2.2" StrokeStartLineCap="Round" StrokeEndLineCap="Round" ToolTip="Brightness"/>
                             </Grid>
                             <Slider x:Name="BrightnessSlider" Minimum="0.02" Maximum="1" Value="1" SmallChange="0.02" LargeChange="0.1"
                                     ToolTip="Colour brightness"/>
@@ -1090,12 +1224,12 @@
                                     <ColumnDefinition Width="*"/>
                                 </Grid.ColumnDefinitions>
                                 <Border x:Name="CurrentColorPreview" Width="34" Height="30" CornerRadius="8"
-                                        BorderBrush="{StaticResource BorderBrush2}" BorderThickness="1"
+                                        BorderBrush="{DynamicResource BorderBrush2}" BorderThickness="1"
                                         Background="White"/>
                                 <TextBox x:Name="HexBox" Grid.Column="1" Margin="8,0,0,0" FontSize="13"
                                          Padding="8,5" ToolTip="Hex colour, e.g. #2563EB — press Enter"/>
                             </Grid>
-                            <TextBlock x:Name="RecentLabel" Text="RECENT" Foreground="{StaticResource MutedBrush}"
+                            <TextBlock x:Name="RecentLabel" Text="RECENT" Foreground="{DynamicResource MutedBrush}"
                                        FontSize="11" FontWeight="Bold" Margin="0,11,0,4"
                                        Visibility="Collapsed"/>
                             <WrapPanel x:Name="RecentPanel"/>
@@ -1109,14 +1243,11 @@
                  + laser), same five front colour slots on the right. -->
             <Border x:Name="HighlighterPop" Visibility="Collapsed" HorizontalAlignment="Left"
                     VerticalAlignment="Bottom" Width="470" Margin="150,0,0,72"
-                    Background="{StaticResource PanelBrush}" BorderBrush="{StaticResource BorderBrush2}"
+                    Background="{DynamicResource PanelBrush}" BorderBrush="{DynamicResource BorderBrush2}"
                     BorderThickness="1" CornerRadius="14" Padding="14">
-                <Border.Effect>
-                    <DropShadowEffect BlurRadius="24" ShadowDepth="5" Opacity="0.5" Color="Black"/>
-                </Border.Effect>
                 <StackPanel>
                     <Grid>
-                        <TextBlock Text="HIGHLIGHTER" Foreground="{StaticResource MutedBrush}"
+                        <TextBlock Text="HIGHLIGHTER" Foreground="{DynamicResource MutedBrush}"
                                    FontSize="11" FontWeight="Bold" VerticalAlignment="Center"/>
                         <Button Style="{StaticResource ToolButton}" Width="34" Height="34"
                                 HorizontalAlignment="Right" Content="✕" FontSize="14"
@@ -1139,16 +1270,16 @@
                                         ToolTip="Highlighter thickness"/>
                                 <Grid Grid.Column="1" Width="52" Height="52" Margin="10,0,0,0"
                                       ToolTip="Ink size preview">
-                                    <Ellipse Fill="#1E293B" Stroke="{StaticResource BorderBrush2}"
+                                    <Ellipse Fill="{DynamicResource SurfaceMutedBrush}" Stroke="{DynamicResource BorderBrush2}"
                                              StrokeThickness="1"/>
                                     <Ellipse x:Name="HlPreviewDot" Width="38" Height="38"
                                              Fill="#73FACC15" HorizontalAlignment="Center"
                                              VerticalAlignment="Center"/>
                                 </Grid>
                             </Grid>
-                            <TextBlock x:Name="HlThickValue" Foreground="{StaticResource MutedBrush}"
+                            <TextBlock x:Name="HlThickValue" Foreground="{DynamicResource MutedBrush}"
                                        FontSize="11.5" Margin="2,2,0,0"/>
-                            <Border Background="#0A101F" BorderBrush="{StaticResource BorderBrush2}"
+                            <Border Background="{DynamicResource SurfaceMutedBrush}" BorderBrush="{DynamicResource BorderBrush2}"
                                     BorderThickness="1" CornerRadius="12" Padding="6,8,6,4"
                                     Margin="0,8,0,0">
                                 <UniformGrid x:Name="HlTrayPanel" Columns="2"/>
@@ -1156,7 +1287,7 @@
                         </StackPanel>
                         <StackPanel Grid.Column="1">
                             <Grid>
-                                <TextBlock Text="FRONT COLOURS" Foreground="{StaticResource MutedBrush}"
+                                <TextBlock Text="FRONT COLOURS" Foreground="{DynamicResource MutedBrush}"
                                            FontSize="10.5" FontWeight="Bold" VerticalAlignment="Center"/>
                                 <Button x:Name="HlResetColoursBtn" Style="{StaticResource ToolButton}"
                                         Width="32" Height="32" HorizontalAlignment="Right"
@@ -1165,12 +1296,12 @@
                                     <Path Data="{StaticResource IconRefresh}" Width="16" Height="16" Stretch="Uniform" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="2" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Fill="Transparent"/>
                                 </Button>
                             </Grid>
-                            <Border Background="#0A101F" BorderBrush="{StaticResource BorderBrush2}"
+                            <Border Background="{DynamicResource SurfaceMutedBrush}" BorderBrush="{DynamicResource BorderBrush2}"
                                     BorderThickness="1" CornerRadius="12" Padding="7" Margin="0,5,0,0">
                                 <UniformGrid x:Name="HlSlotPanel" Columns="3"/>
                             </Border>
                             <TextBlock Text="Wheel / hex / eyedropper = custom colour. Pencil badge on a slot edits that front colour."
-                                       Foreground="{StaticResource MutedBrush}" FontSize="10.5"
+                                       Foreground="{DynamicResource MutedBrush}" FontSize="10.5"
                                        TextWrapping="Wrap" Margin="2,7,0,0"/>
                         </StackPanel>
                     </Grid>
@@ -1183,10 +1314,10 @@
                         <controls:ColorWheel x:Name="HlColorWheelControl" Width="176" Height="176"
                                              ToolTip="Tap a colour segment — dark outside, light inside (front five unchanged)"/>
                         <StackPanel Grid.Column="1" Margin="14,0,0,0">
-                            <TextBlock Text="COLOUR WHEEL" Foreground="{StaticResource MutedBrush}"
+                            <TextBlock Text="COLOUR WHEEL" Foreground="{DynamicResource MutedBrush}"
                                        FontSize="11" FontWeight="Bold"/>
                             <Grid Margin="0,7,0,2">
-                                <Path Data="{StaticResource IconSun}" Width="17" Height="17" Stretch="Uniform" Stroke="{StaticResource TextBrush}" StrokeThickness="2.2" StrokeStartLineCap="Round" StrokeEndLineCap="Round" ToolTip="Brightness"/>
+                                <Path Data="{StaticResource IconSun}" Width="20" Height="20" Stretch="Uniform" Stroke="{DynamicResource TextBrush}" StrokeThickness="2.2" StrokeStartLineCap="Round" StrokeEndLineCap="Round" ToolTip="Brightness"/>
                             </Grid>
                             <Slider x:Name="HlBrightnessSlider" Minimum="0.02" Maximum="1" Value="1" SmallChange="0.02" LargeChange="0.1"
                                     ToolTip="Colour brightness"/>
@@ -1196,12 +1327,12 @@
                                     <ColumnDefinition Width="*"/>
                                 </Grid.ColumnDefinitions>
                                 <Border x:Name="HlCurrentColorPreview" Width="34" Height="30" CornerRadius="8"
-                                        BorderBrush="{StaticResource BorderBrush2}" BorderThickness="1"
+                                        BorderBrush="{DynamicResource BorderBrush2}" BorderThickness="1"
                                         Background="#FACC15"/>
                                 <TextBox x:Name="HlHexBox" Grid.Column="1" Margin="8,0,0,0" FontSize="13"
                                          Padding="8,5" ToolTip="Hex colour, e.g. #FACC15 — press Enter"/>
                             </Grid>
-                            <TextBlock x:Name="HlRecentLabel" Text="RECENT" Foreground="{StaticResource MutedBrush}"
+                            <TextBlock x:Name="HlRecentLabel" Text="RECENT" Foreground="{DynamicResource MutedBrush}"
                                        FontSize="11" FontWeight="Bold" Margin="0,11,0,4"
                                        Visibility="Collapsed"/>
                             <WrapPanel x:Name="HlRecentPanel"/>
@@ -1214,20 +1345,17 @@
                  what it does (teacher request). -->
             <Border x:Name="EraserPop" Visibility="Collapsed" HorizontalAlignment="Left"
                     VerticalAlignment="Bottom" Width="340" Margin="230,0,0,72"
-                    Background="{StaticResource PanelBrush}" BorderBrush="{StaticResource BorderBrush2}"
+                    Background="{DynamicResource PanelBrush}" BorderBrush="{DynamicResource BorderBrush2}"
                     BorderThickness="1" CornerRadius="14" Padding="14">
-                <Border.Effect>
-                    <DropShadowEffect BlurRadius="24" ShadowDepth="5" Opacity="0.5" Color="Black"/>
-                </Border.Effect>
                 <StackPanel>
-                    <TextBlock Text="ERASER" Foreground="{StaticResource MutedBrush}" FontSize="11"
+                    <TextBlock Text="ERASER" Foreground="{DynamicResource MutedBrush}" FontSize="11"
                                FontWeight="Bold" Margin="0,0,0,9"/>
                     <Button x:Name="EraserPartialBtn" Style="{StaticResource LabelButton}"
                             MinHeight="58" Margin="0,0,0,7" HorizontalContentAlignment="Left"
                             ToolTip="Partial erase: only the part you touch is erased, the rest of the stroke stays"
                             Click="EraserPartial_Click">
                         <StackPanel Orientation="Horizontal">
-                            <Path Data="{StaticResource IconEraserPartial}" Width="26" Height="26" Stretch="Uniform" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="1.9" StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Fill="Transparent" VerticalAlignment="Center"/>
+                            <Path Data="{StaticResource IconEraserPartial}" Width="26" Height="26" Stretch="Uniform" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="2.5" StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Fill="Transparent" VerticalAlignment="Center"/>
                             <StackPanel Margin="12,0,0,0" VerticalAlignment="Center">
                                 <TextBlock Text="Partial" FontWeight="Bold" FontSize="13.5"/>
                                 <TextBlock Text="Only the touched part is erased" FontSize="11.5" Opacity="0.75"/>
@@ -1239,7 +1367,7 @@
                             ToolTip="Stroke erase: touching a stroke removes the whole stroke"
                             Click="EraserStroke_Click">
                         <StackPanel Orientation="Horizontal">
-                            <Path Data="{StaticResource IconEraserStroke}" Width="26" Height="26" Stretch="Uniform" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="1.9" StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Fill="Transparent" VerticalAlignment="Center"/>
+                            <Path Data="{StaticResource IconEraserStroke}" Width="26" Height="26" Stretch="Uniform" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="2.5" StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Fill="Transparent" VerticalAlignment="Center"/>
                             <StackPanel Margin="12,0,0,0" VerticalAlignment="Center">
                                 <TextBlock Text="Whole stroke" FontWeight="Bold" FontSize="13.5"/>
                                 <TextBlock Text="Touch a stroke to remove it all" FontSize="11.5" Opacity="0.75"/>
@@ -1251,7 +1379,7 @@
                             ToolTip="Clear all: one tap clears all ink on this page (Ctrl+Z brings it back)"
                             Click="EraserClear_Click">
                         <StackPanel Orientation="Horizontal">
-                            <Path Data="{StaticResource IconEraserClear}" Width="26" Height="26" Stretch="Uniform" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="1.9" StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Fill="Transparent" VerticalAlignment="Center"/>
+                            <Path Data="{StaticResource IconEraserClear}" Width="26" Height="26" Stretch="Uniform" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="2.5" StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Fill="Transparent" VerticalAlignment="Center"/>
                             <StackPanel Margin="12,0,0,0" VerticalAlignment="Center">
                                 <TextBlock Text="Clear all" FontWeight="Bold" FontSize="13.5"/>
                                 <TextBlock Text="One tap clears the whole page" FontSize="11.5" Opacity="0.75"/>
@@ -1263,7 +1391,7 @@
                             ToolTip="Clear whole annotation: removes annotation from every page of the document (asks twice, Ctrl+Z brings it back)"
                             Click="EraserClearWhole_Click">
                         <StackPanel Orientation="Horizontal">
-                            <Path Data="{StaticResource IconEraserClearWhole}" Width="26" Height="26" Stretch="Uniform" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="1.9" StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Fill="Transparent" VerticalAlignment="Center"/>
+                            <Path Data="{StaticResource IconEraserClearWhole}" Width="26" Height="26" Stretch="Uniform" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="2.5" StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Fill="Transparent" VerticalAlignment="Center"/>
                             <StackPanel Margin="12,0,0,0" VerticalAlignment="Center">
                                 <TextBlock Text="Clear whole annotation" FontWeight="Bold" FontSize="13.5"/>
                                 <TextBlock Text="Every page of the document" FontSize="11.5" Opacity="0.75"/>
@@ -1277,20 +1405,17 @@
                  inside — one toolbar button for both. -->
             <Border x:Name="SelectPop" Visibility="Collapsed" HorizontalAlignment="Left"
                     VerticalAlignment="Bottom" Width="320" Margin="330,0,0,72"
-                    Background="{StaticResource PanelBrush}" BorderBrush="{StaticResource BorderBrush2}"
+                    Background="{DynamicResource PanelBrush}" BorderBrush="{DynamicResource BorderBrush2}"
                     BorderThickness="1" CornerRadius="14" Padding="14">
-                <Border.Effect>
-                    <DropShadowEffect BlurRadius="24" ShadowDepth="5" Opacity="0.5" Color="Black"/>
-                </Border.Effect>
                 <StackPanel>
-                    <TextBlock Text="SELECT" Foreground="{StaticResource MutedBrush}" FontSize="11"
+                    <TextBlock Text="SELECT" Foreground="{DynamicResource MutedBrush}" FontSize="11"
                                FontWeight="Bold" Margin="0,0,0,9"/>
                     <Button x:Name="SelectLassoBtn" Style="{StaticResource LabelButton}"
                             MinHeight="58" Margin="0,0,0,7" HorizontalContentAlignment="Left"
                             ToolTip="Lasso (Q): draw a loop around annotations to select them"
                             Click="SelectLasso_Click">
                         <StackPanel Orientation="Horizontal">
-                            <Path Data="{StaticResource IconLasso}" Width="26" Height="26" Stretch="Uniform" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="1.9" StrokeLineJoin="Round" StrokeDashArray="3 2" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Fill="Transparent" VerticalAlignment="Center"/>
+                            <Path Data="{StaticResource IconLasso}" Width="26" Height="26" Stretch="Uniform" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="2.5" StrokeLineJoin="Round" StrokeDashArray="3 2" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Fill="Transparent" VerticalAlignment="Center"/>
                             <StackPanel Margin="12,0,0,0" VerticalAlignment="Center">
                                 <TextBlock Text="Lasso" FontWeight="Bold" FontSize="13.5"/>
                                 <TextBlock Text="Draw a loop around the ink" FontSize="11.5" Opacity="0.75"/>
@@ -1302,7 +1427,7 @@
                             ToolTip="Rectangle (S): drag a box to select annotations"
                             Click="SelectRect_Click">
                         <StackPanel Orientation="Horizontal">
-                            <Path Data="{StaticResource IconSelect}" Width="26" Height="26" Stretch="Uniform" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="1.9" StrokeLineJoin="Round" StrokeDashArray="3 2" Fill="Transparent" VerticalAlignment="Center"/>
+                            <Path Data="{StaticResource IconSelect}" Width="26" Height="26" Stretch="Uniform" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="2.5" StrokeLineJoin="Round" StrokeDashArray="3 2" Fill="Transparent" VerticalAlignment="Center"/>
                             <StackPanel Margin="12,0,0,0" VerticalAlignment="Center">
                                 <TextBlock Text="Rectangle" FontWeight="Bold" FontSize="13.5"/>
                                 <TextBlock Text="Drag a box around the ink" FontSize="11.5" Opacity="0.75"/>
@@ -1313,119 +1438,161 @@
             </Border>
 
             <!-- About -->
-            <!-- Settings: teacher/PC on-off choices, persisted -->
+            <!-- Settings: category rail + search, every control wired.
+                 Rows carry Tag keywords for search filtering. -->
             <Border x:Name="SettingsOverlay" Visibility="Collapsed" HorizontalAlignment="Center"
-                    VerticalAlignment="Center" Width="440"
-                    Background="{StaticResource PanelBrush}" BorderBrush="{StaticResource BorderBrush2}"
-                    BorderThickness="1" CornerRadius="18" Padding="26,22">
-                <Border.Effect>
-                    <DropShadowEffect BlurRadius="30" ShadowDepth="7" Opacity="0.55" Color="Black"/>
-                </Border.Effect>
-                <StackPanel>
-                    <TextBlock Text="Settings" Foreground="{StaticResource TextBrush}"
-                               FontSize="19" FontWeight="Bold"/>
-                    <TextBlock Text="Turn things on or off for your need and this PC. Choices are saved."
-                               Foreground="{StaticResource MutedBrush}" FontSize="12.5"
-                               TextWrapping="Wrap" Margin="0,5,0,6"/>
-                        <Button Style="{StaticResource LabelButton}" MinHeight="52" Margin="0,6,0,0"
-                                HorizontalContentAlignment="Left" Padding="16,8"
-                                ToolTip="One large thumb/finger rub erases. Off by default." Click="SettingThumb_Click">
-                            <TextBlock x:Name="SetThumbText" Text="Thumb eraser: Off" FontWeight="Bold" FontSize="14"/>
-                        </Button>
-                        <Button Style="{StaticResource LabelButton}" MinHeight="52" Margin="0,6,0,0"
-                                HorizontalContentAlignment="Left" Padding="16,8"
-                                ToolTip="Two-finger rub / palm duster while pen is selected." Click="SettingPalm_Click">
-                            <TextBlock x:Name="SetPalmText" Text="Palm erase (two fingers): On" FontWeight="Bold" FontSize="14"/>
-                        </Button>
-                        <Button Style="{StaticResource LabelButton}" MinHeight="52" Margin="0,6,0,0"
-                                HorizontalContentAlignment="Left" Padding="16,8"
-                                ToolTip="Time at top-right, also in fullscreen." Click="SettingClock_Click">
-                            <TextBlock x:Name="SetClockText" Text="Clock: On" FontWeight="Bold" FontSize="14"/>
-                        </Button>
-                        <Button Style="{StaticResource LabelButton}" MinHeight="52" Margin="0,6,0,0"
-                                HorizontalContentAlignment="Left" Padding="16,8"
-                                ToolTip="Rough freehand shapes snap to perfect shapes." Click="SettingIntelligent_Click">
-                            <TextBlock x:Name="SetIntelligentText" Text="Intelligent shapes: On" FontWeight="Bold" FontSize="14"/>
-                        </Button>
-                        <Button Style="{StaticResource LabelButton}" MinHeight="52" Margin="0,6,0,0"
-                                HorizontalContentAlignment="Left" Padding="16,8"
-                                ToolTip="Mirror the bottom toolbar left-right." Click="SettingFlip_Click">
-                            <TextBlock x:Name="SetFlipText" Text="Toolbar flipped: Off" FontWeight="Bold" FontSize="14"/>
-                        </Button>
-                        <Button Style="{StaticResource LabelButton}" MinHeight="52" Margin="0,6,0,0"
-                                HorizontalContentAlignment="Left" Padding="16,8"
-                                ToolTip="Prepare neighbouring pages ahead. Off saves RAM/CPU on weak PCs." Click="SettingPrefetch_Click">
-                            <TextBlock x:Name="SetPrefetchText" Text="Next-page prefetch: On" FontWeight="Bold" FontSize="14"/>
-                        </Button>
-                        <Button Style="{StaticResource LabelButton}" MinHeight="52" Margin="0,6,0,0"
-                                HorizontalContentAlignment="Left" Padding="16,8"
-                                ToolTip="Sharpen committed ink while idle. Off keeps plain vector ink." Click="SettingPolish_Click">
-                            <TextBlock x:Name="SetPolishText" Text="Ink polish (idle): On" FontWeight="Bold" FontSize="14"/>
-                        </Button>
-                        <Button Style="{StaticResource LabelButton}" MinHeight="52" Margin="0,6,0,0"
-                                HorizontalContentAlignment="Left" Padding="16,8"
-                                ToolTip="Save problem data to send for support." Click="SettingDiagnostics_Click">
-                            <TextBlock x:Name="SetDiagnosticsText" Text="Diagnostics log: On" FontWeight="Bold" FontSize="14"/>
-                        </Button>
-                    <Button Style="{StaticResource AccentButton}" Content="Close"
-                            MinHeight="52" Margin="0,14,0,0" Click="SettingsClose_Click"/>
-                </StackPanel>
+                    VerticalAlignment="Center" Width="780"
+                    Background="{DynamicResource PanelBrush}" BorderBrush="{DynamicResource BorderBrush2}"
+                    BorderThickness="1" CornerRadius="18" Padding="0">
+                <Grid>
+                    <Grid.ColumnDefinitions><ColumnDefinition Width="210"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                    <Border Grid.Column="0" Background="{DynamicResource SurfaceMutedBrush}" CornerRadius="18,0,0,18" Padding="18,20">
+                        <StackPanel>
+                            <TextBlock Text="Settings" Foreground="{DynamicResource TextBrush}" FontSize="20" FontWeight="Bold"/>
+                            <TextBox x:Name="SettingsSearchBox" Margin="0,14,0,10" MinHeight="42"
+                                     FontSize="13.5" Padding="10,8"
+                                     ToolTip="Search settings"
+                                     TextChanged="SettingsSearch_TextChanged"/>
+                            <Button x:Name="SetCatGeneral" Style="{StaticResource LabelButton}" Content="General" Tag="General"
+                                    ClickMode="Press" MinHeight="46" Margin="0,2" HorizontalContentAlignment="Left" Padding="14,8" Click="SettingsCategory_Click"/>
+                            <Button x:Name="SetCatPen" Style="{StaticResource LabelButton}" Content="Pen &amp; Tools" Tag="Pen"
+                                    ClickMode="Press" MinHeight="46" Margin="0,2" HorizontalContentAlignment="Left" Padding="14,8" Click="SettingsCategory_Click"/>
+                            <Button x:Name="SetCatPerformance" Style="{StaticResource LabelButton}" Content="Performance" Tag="Performance"
+                                    ClickMode="Press" MinHeight="46" Margin="0,2" HorizontalContentAlignment="Left" Padding="14,8" Click="SettingsCategory_Click"/>
+                            <Button x:Name="SetCatDisplay" Style="{StaticResource LabelButton}" Content="Display" Tag="Display"
+                                    ClickMode="Press" MinHeight="46" Margin="0,2" HorizontalContentAlignment="Left" Padding="14,8" Click="SettingsCategory_Click"/>
+                            <Button x:Name="SetCatSaving" Style="{StaticResource LabelButton}" Content="Saving &amp; Export" Tag="Saving"
+                                    ClickMode="Press" MinHeight="46" Margin="0,2" HorizontalContentAlignment="Left" Padding="14,8" Click="SettingsCategory_Click"/>
+                            <Button x:Name="SetCatDiagnostics" Style="{StaticResource LabelButton}" Content="Diagnostics" Tag="Diagnostics"
+                                    ClickMode="Press" MinHeight="46" Margin="0,2" HorizontalContentAlignment="Left" Padding="14,8" Click="SettingsCategory_Click"/>
+                            <TextBlock Text="Choices are saved for this PC." Foreground="{DynamicResource MutedBrush}" FontSize="11.5" TextWrapping="Wrap" Margin="0,18,0,0"/>
+                        </StackPanel>
+                    </Border>
+                    <ScrollViewer x:Name="SettingsScroll" Grid.Column="1" VerticalScrollBarVisibility="Auto" Padding="24,20">
+                        <StackPanel x:Name="SettingsSections">
+                            <StackPanel x:Name="SecGeneral" Tag="General">
+                                <TextBlock Text="General" Foreground="{DynamicResource TextBrush}" FontSize="16" FontWeight="Bold"/>
+                                <Button Style="{StaticResource LabelButton}" MinHeight="50" Margin="0,8,0,0" HorizontalContentAlignment="Left" Padding="16,8"
+                                        Tag="set for this pc pdf default files icon windows"
+                                        ToolTip="Open Windows Default apps and choose AnyInk for .pdf" Click="SetPdfDefault_Click">
+                                    <TextBlock Text="Set for this PC — AnyInk for PDF files" FontWeight="Bold" FontSize="14"/></Button>
+                                <Button Style="{StaticResource LabelButton}" MinHeight="50" Margin="0,5,0,0" HorizontalContentAlignment="Left" Padding="16,8"
+                                        Tag="desktop shortcut open with"
+                                        ToolTip="Desktop shortcut + PDF Open with entry" Click="Shortcut_Click">
+                                    <TextBlock Text="Create Desktop shortcut" FontWeight="Bold" FontSize="14"/></Button>
+                                <Button Style="{StaticResource LabelButton}" MinHeight="50" Margin="0,5,0,0" HorizontalContentAlignment="Left" Padding="16,8"
+                                        Tag="update version check github"
+                                        ToolTip="Check GitHub for a newer AnyInk version" Click="CheckUpdates_Click">
+                                    <TextBlock Text="Check for updates" FontWeight="Bold" FontSize="14"/></Button>
+                                <Button Style="{StaticResource LabelButton}" MinHeight="50" Margin="0,5,0,0" HorizontalContentAlignment="Left" Padding="16,8"
+                                        Tag="about version credits"
+                                        ToolTip="Version, graphics, credits" Click="SettingsAbout_Click">
+                                    <TextBlock Text="About AnyInk" FontWeight="Bold" FontSize="14"/></Button>
+                            </StackPanel>
+                            <StackPanel x:Name="SecPen" Tag="Pen">
+                                <TextBlock Text="Pen &amp; Tools" Foreground="{DynamicResource TextBrush}" FontSize="16" FontWeight="Bold" Margin="0,20,0,2"/>
+                                <Button Style="{StaticResource LabelButton}" MinHeight="50" Margin="0,5,0,0" HorizontalContentAlignment="Left" Padding="16,8" Tag="thumb eraser finger rub" ToolTip="One large thumb/finger rub erases. Off by default." Click="SettingThumb_Click"><TextBlock x:Name="SetThumbText" Text="Thumb eraser: Off" FontWeight="Bold" FontSize="14"/></Button>
+                                <Button Style="{StaticResource LabelButton}" MinHeight="50" Margin="0,5,0,0" HorizontalContentAlignment="Left" Padding="16,8" Tag="palm erase two fingers duster" ToolTip="Two-finger rub / palm duster while pen is selected." Click="SettingPalm_Click"><TextBlock x:Name="SetPalmText" Text="Palm erase (two fingers): On" FontWeight="Bold" FontSize="14"/></Button>
+                                <Button Style="{StaticResource LabelButton}" MinHeight="50" Margin="0,5,0,0" HorizontalContentAlignment="Left" Padding="16,8" Tag="intelligent shapes snap freehand" ToolTip="Rough freehand shapes snap to perfect shapes." Click="SettingIntelligent_Click"><TextBlock x:Name="SetIntelligentText" Text="Intelligent shapes: On" FontWeight="Bold" FontSize="14"/></Button>
+                            </StackPanel>
+                            <StackPanel x:Name="SecPerformance" Tag="Performance">
+                                <TextBlock Text="Performance" Foreground="{DynamicResource TextBrush}" FontSize="16" FontWeight="Bold" Margin="0,20,0,2"/>
+                                <Button Style="{StaticResource LabelButton}" MinHeight="50" Margin="0,5,0,0" HorizontalContentAlignment="Left" Padding="16,8" Tag="prefetch next page weak ram cpu speed" ToolTip="Prepare neighbouring pages ahead. Off saves RAM/CPU on weak PCs." Click="SettingPrefetch_Click"><TextBlock x:Name="SetPrefetchText" Text="Next-page prefetch: On" FontWeight="Bold" FontSize="14"/></Button>
+                                <Button Style="{StaticResource LabelButton}" MinHeight="50" Margin="0,5,0,0" HorizontalContentAlignment="Left" Padding="16,8" Tag="ink polish idle sharpen smooth" ToolTip="Sharpen committed ink while idle. Off keeps plain vector ink." Click="SettingPolish_Click"><TextBlock x:Name="SetPolishText" Text="Ink polish (idle): On" FontWeight="Bold" FontSize="14"/></Button>
+                            </StackPanel>
+                            <StackPanel x:Name="SecDisplay" Tag="Display">
+                                <TextBlock Text="Display" Foreground="{DynamicResource TextBrush}" FontSize="16" FontWeight="Bold" Margin="0,20,0,2"/>
+                                <TextBlock Text="Theme" Foreground="{DynamicResource MutedBrush}" FontSize="12.5" Margin="0,8,0,6"/>
+                                <StackPanel Orientation="Horizontal" Tag="theme light dark system colour mode">
+                                    <Button x:Name="ThemeLightBtn" Style="{StaticResource LabelButton}" Content="Light" MinWidth="112" MinHeight="48" Margin="0,0,8,0" ClickMode="Press" Click="ThemeLight_Click"/>
+                                    <Button x:Name="ThemeDarkBtn" Style="{StaticResource LabelButton}" Content="Dark" MinWidth="112" MinHeight="48" Margin="0,0,8,0" ClickMode="Press" Click="ThemeDark_Click"/>
+                                    <Button x:Name="ThemeSystemBtn" Style="{StaticResource LabelButton}" Content="Use System" MinWidth="132" MinHeight="48" ClickMode="Press" Click="ThemeSystem_Click" ToolTip="Follow Windows light/dark setting"/>
+                                </StackPanel>
+                                <Button Style="{StaticResource LabelButton}" MinHeight="50" Margin="0,8,0,0" HorizontalContentAlignment="Left" Padding="16,8" Tag="clock time fullscreen" ToolTip="Time at top-right, also in fullscreen." Click="SettingClock_Click"><TextBlock x:Name="SetClockText" Text="Clock: On" FontWeight="Bold" FontSize="14"/></Button>
+                                <Button Style="{StaticResource LabelButton}" MinHeight="50" Margin="0,5,0,0" HorizontalContentAlignment="Left" Padding="16,8" Tag="toolbar flipped mirror left right" ToolTip="Mirror the bottom toolbar left-right." Click="SettingFlip_Click"><TextBlock x:Name="SetFlipText" Text="Toolbar flipped: Off" FontWeight="Bold" FontSize="14"/></Button>
+                            </StackPanel>
+                            <StackPanel x:Name="SecSaving" Tag="Saving">
+                                <TextBlock Text="Saving &amp; Export" Foreground="{DynamicResource TextBrush}" FontSize="16" FontWeight="Bold" Margin="0,20,0,2"/>
+                                <TextBlock Text="Writing auto-saves on this PC as you go. Export makes a new file; the original is never changed."
+                                           Foreground="{DynamicResource MutedBrush}" FontSize="12.5" TextWrapping="Wrap" Margin="0,6,0,4"/>
+                                <Button Style="{StaticResource LabelButton}" MinHeight="50" Margin="0,5,0,0" HorizontalContentAlignment="Left" Padding="16,8"
+                                        Tag="save ink project editable" ToolTip="Save an editable .ink project" Click="SaveProject_Click">
+                                    <TextBlock Text="Save .ink project" FontWeight="Bold" FontSize="14"/></Button>
+                                <Button Style="{StaticResource LabelButton}" MinHeight="50" Margin="0,5,0,0" HorizontalContentAlignment="Left" Padding="16,8"
+                                        Tag="export pdf annotated" ToolTip="Export annotated PDF" Click="ExportPdf_Click">
+                                    <TextBlock Text="Export annotated PDF" FontWeight="Bold" FontSize="14"/></Button>
+                                <Button Style="{StaticResource LabelButton}" MinHeight="50" Margin="0,5,0,0" HorizontalContentAlignment="Left" Padding="16,8"
+                                        Tag="export png image page" ToolTip="Export page as PNG" Click="ExportPng_Click">
+                                    <TextBlock Text="Export page PNG" FontWeight="Bold" FontSize="14"/></Button>
+                            </StackPanel>
+                            <StackPanel x:Name="SecDiagnostics" Tag="Diagnostics">
+                                <TextBlock Text="Diagnostics" Foreground="{DynamicResource TextBrush}" FontSize="16" FontWeight="Bold" Margin="0,20,0,2"/>
+                                <Button Style="{StaticResource LabelButton}" MinHeight="50" Margin="0,5,0,0" HorizontalContentAlignment="Left" Padding="16,8" Tag="diagnostics log problem support" ToolTip="Save problem data to send for support." Click="SettingDiagnostics_Click"><TextBlock x:Name="SetDiagnosticsText" Text="Diagnostics log: On" FontWeight="Bold" FontSize="14"/></Button>
+                                <Button Style="{StaticResource LabelButton}" MinHeight="50" Margin="0,5,0,0" HorizontalContentAlignment="Left" Padding="16,8"
+                                        Tag="diagnostics summary open file folder send"
+                                        ToolTip="Open the diagnostics summary file to send for support" Click="SettingsDiagnosticsOpen_Click">
+                                    <TextBlock Text="Open diagnostics summary" FontWeight="Bold" FontSize="14"/></Button>
+                                <TextBlock x:Name="SetDiagnosticsPath" Text="" Foreground="{DynamicResource MutedBrush}" FontSize="11.5" TextWrapping="Wrap" Margin="0,8,0,0"/>
+                            </StackPanel>
+                            <TextBlock x:Name="SettingsNoMatch" Text="No setting matches your search." Visibility="Collapsed"
+                                       Foreground="{DynamicResource MutedBrush}" FontSize="13" Margin="0,16,0,0"/>
+                            <Button Style="{StaticResource AccentButton}" Content="Close" MinHeight="50" Margin="0,20,0,0" Click="SettingsClose_Click"/>
+                        </StackPanel>
+                    </ScrollViewer>
+                </Grid>
             </Border>
 
             <Border x:Name="AboutOverlay" Visibility="Collapsed" HorizontalAlignment="Center"
                     VerticalAlignment="Center" Width="430"
-                    Background="{StaticResource PanelBrush}" BorderBrush="{StaticResource BorderBrush2}"
+                    Background="{DynamicResource PanelBrush}" BorderBrush="{DynamicResource BorderBrush2}"
                     BorderThickness="1" CornerRadius="18" Padding="34,28">
-                <Border.Effect>
-                    <DropShadowEffect BlurRadius="30" ShadowDepth="7" Opacity="0.55" Color="Black"/>
-                </Border.Effect>
                 <StackPanel HorizontalAlignment="Center">
-                    <Image Source="Assets/logo.png" Width="240"
+                    <Image x:Name="LogoAbout" Source="Assets/logo.png" Width="260"
                            HorizontalAlignment="Center"
                            RenderOptions.BitmapScalingMode="HighQuality"/>
                     <TextBlock Text="Your page. Your zoom. Your ink."
-                               Foreground="{StaticResource AccentSoftBrush}" FontSize="13"
+                               Foreground="{DynamicResource AccentBrush}" FontSize="13"
                                HorizontalAlignment="Center" Margin="0,4,0,0"/>
                     <TextBlock x:Name="AboutVersionText" Text="Version 0.6.0"
-                               Foreground="{StaticResource MutedBrush}" FontSize="12"
+                               Foreground="{DynamicResource MutedBrush}" FontSize="12"
                                HorizontalAlignment="Center" Margin="0,6,0,0"/>
                     <TextBlock x:Name="AboutGraphicsText" Text="Graphics: -"
-                               Foreground="{StaticResource MutedBrush}" FontSize="12"
+                               Foreground="{DynamicResource MutedBrush}" FontSize="12"
                                HorizontalAlignment="Center" Margin="0,3,0,0"/>
                     <Ellipse Width="104" Height="104" HorizontalAlignment="Center" Margin="0,16,0,0"
-                             Stroke="{StaticResource AccentSoftBrush}" StrokeThickness="2.5"
+                             Stroke="{DynamicResource AccentBrush}" StrokeThickness="2.5"
                              RenderOptions.BitmapScalingMode="HighQuality">
                         <Ellipse.Fill>
                             <ImageBrush ImageSource="Assets/creator.jpg" Stretch="UniformToFill"/>
                         </Ellipse.Fill>
                     </Ellipse>
                     <TextBlock Text="Created by AhsAn (Ahsanul Haque)"
-                               Foreground="{StaticResource TextBrush}" FontSize="14.5"
+                               Foreground="{DynamicResource TextBrush}" FontSize="14.5"
                                FontWeight="SemiBold" HorizontalAlignment="Center" Margin="0,10,0,0"/>
                     <TextBlock Text="Annotating A4 PDFs in the browser was painful: pages shrank small on a wide monitor and writing on them was a struggle. AnyInk was made to solve that problem, free for every teacher and student."
-                               Foreground="{StaticResource MutedBrush}" FontSize="12.5"
+                               Foreground="{DynamicResource MutedBrush}" FontSize="12.5"
                                TextWrapping="Wrap" TextAlignment="Center" Margin="0,10,0,0"/>
                     <TextBlock Text="Editable project files use the short .ink extension."
-                               Foreground="{StaticResource MutedBrush}" FontSize="12"
+                               Foreground="{DynamicResource MutedBrush}" FontSize="12"
                                TextWrapping="Wrap" TextAlignment="Center" Margin="0,10,0,0"/>
-                    <Border Background="#1A2878F0" BorderBrush="{StaticResource BorderBrush2}"
+                    <Border Background="#1A2878F0" BorderBrush="{DynamicResource BorderBrush2}"
                             BorderThickness="1" CornerRadius="12" Padding="16,11"
                             Margin="0,14,0,0">
                         <StackPanel>
                             <TextBlock Text="Acknowledgements"
-                                       Foreground="{StaticResource TextBrush}" FontSize="13"
+                                       Foreground="{DynamicResource TextBrush}" FontSize="13"
                                        FontWeight="SemiBold" TextAlignment="Center"/>
                             <TextBlock Text="Motasim Billah, Tariquzzaman Tonoy, Tanvir Shak, Md. Shahin Alam, Md Mohan Hossen, Md. Rifat Hossain Redhoy, Md. Foisal Azam Sojib, Md. Nahid Hasan"
-                                       Foreground="{StaticResource TextBrush}" FontSize="12.5"
+                                       Foreground="{DynamicResource TextBrush}" FontSize="12.5"
                                        LineHeight="19" TextWrapping="Wrap"
                                        TextAlignment="Center" Margin="0,5,0,0"/>
                         </StackPanel>
                     </Border>
                     <TextBlock Text="Free and open source · MIT License"
-                               Foreground="{StaticResource MutedBrush}" FontSize="12"
+                               Foreground="{DynamicResource MutedBrush}" FontSize="12"
                                HorizontalAlignment="Center" Margin="0,14,0,0"/>
                     <TextBlock Text="Built with PDFtoImage (PDFium/SkiaSharp) and PdfSharpCore. Thank you to their authors."
-                               Foreground="{StaticResource MutedBrush}" FontSize="11"
+                               Foreground="{DynamicResource MutedBrush}" FontSize="11"
                                TextWrapping="Wrap" TextAlignment="Center" Margin="0,6,0,0"/>
                     <Button x:Name="AboutCheckUpdatesBtn" Style="{StaticResource LabelButton}"
                             Content="Check for updates"
@@ -1433,7 +1600,7 @@
                             Click="CheckUpdates_Click"
                             ToolTip="Check GitHub for a newer AnyInk version"/>
                     <TextBlock x:Name="AboutUpdateStatus" Text=""
-                               Foreground="{StaticResource MutedBrush}" FontSize="12"
+                               Foreground="{DynamicResource MutedBrush}" FontSize="12"
                                TextWrapping="Wrap" TextAlignment="Center" Margin="0,8,0,0"/>
                     <Button Style="{StaticResource AccentButton}"
                             Content="Set AnyInk for PDF files"
@@ -1453,22 +1620,19 @@
             <!-- Page colour popover (sticky new-page colour) -->
             <Border x:Name="PageColourPop" Visibility="Collapsed" HorizontalAlignment="Left"
                     VerticalAlignment="Top" Width="286" Margin="256,12,0,0"
-                    Background="{StaticResource PanelBrush}" BorderBrush="{StaticResource BorderBrush2}"
+                    Background="{DynamicResource PanelBrush}" BorderBrush="{DynamicResource BorderBrush2}"
                     BorderThickness="1" CornerRadius="14" Padding="14">
-                <Border.Effect>
-                    <DropShadowEffect BlurRadius="24" ShadowDepth="5" Opacity="0.5" Color="Black"/>
-                </Border.Effect>
                 <StackPanel>
-                    <TextBlock Text="PAGE COLOUR" Foreground="{StaticResource MutedBrush}"
+                    <TextBlock Text="PAGE COLOUR" Foreground="{DynamicResource MutedBrush}"
                                FontSize="11" FontWeight="Bold"/>
-                    <TextBlock x:Name="PageColourHint" Foreground="{StaticResource TextBrush}"
+                    <TextBlock x:Name="PageColourHint" Foreground="{DynamicResource TextBrush}"
                                FontSize="12.5" TextWrapping="Wrap" Margin="0,7,0,0"
                                Text="New pages will use this colour until you change it."/>
                     <controls:ColorWheel x:Name="PageColourWheel" Width="196" Height="196"
                                          HorizontalAlignment="Center" Margin="0,10,0,0"
                                          ToolTip="Tap a colour segment — dark outside, light inside, white centre"/>
                     <Grid Margin="0,8,0,2">
-                        <Path Data="{StaticResource IconSun}" Width="17" Height="17" Stretch="Uniform" Stroke="{StaticResource TextBrush}" StrokeThickness="2.2" StrokeStartLineCap="Round" StrokeEndLineCap="Round" ToolTip="Brightness"/>
+                        <Path Data="{StaticResource IconSun}" Width="20" Height="20" Stretch="Uniform" Stroke="{DynamicResource TextBrush}" StrokeThickness="2.2" StrokeStartLineCap="Round" StrokeEndLineCap="Round" ToolTip="Brightness"/>
                     </Grid>
                     <Slider x:Name="PageBrightnessSlider" Minimum="0.02" Maximum="1" Value="1" SmallChange="0.02" LargeChange="0.1"
                             ToolTip="Page colour brightness"/>
@@ -1481,7 +1645,7 @@
                             <ColumnDefinition Width="Auto"/>
                         </Grid.ColumnDefinitions>
                         <Border x:Name="PageColourPreview" Width="44" Height="44" CornerRadius="9"
-                                BorderBrush="{StaticResource BorderBrush2}" BorderThickness="1"
+                                BorderBrush="{DynamicResource BorderBrush2}" BorderThickness="1"
                                 Background="White" ToolTip="Current page colour"/>
                         <TextBox x:Name="PageColourHexBox" Grid.Column="1" Margin="8,0,0,0"
                                  FontSize="14" Padding="8,9" VerticalAlignment="Center"
@@ -1492,12 +1656,10 @@
                                 ToolTip="Eyedropper: tap, then tap any part of the slide to use its exact colour">
                             <Path Data="{StaticResource IconEyedropper}" Width="22" Height="22" Stretch="Uniform"
                                   Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
-                                  StrokeThickness="1.9" StrokeLineJoin="Round" StrokeStartLineCap="Round"
+                                  StrokeThickness="2.5" StrokeLineJoin="Round" StrokeStartLineCap="Round"
                                   StrokeEndLineCap="Round" Fill="Transparent"/>
                         </Button>
                     </Grid>
-                    <Button Style="{StaticResource AccentButton}" Content="Done"
-                            MinHeight="46" Margin="0,12,0,0" Click="PageColourDone_Click"/>
                 </StackPanel>
             </Border>
 
@@ -1516,9 +1678,8 @@
                             ToolTip="Copy to clipboard (Ctrl+C)"
                             Click="CopySelection_Click">
                         <Path Data="{StaticResource IconCopy}" Width="21" Height="21" Stretch="Uniform"
-                              Stroke="#2563EB" StrokeThickness="2.2" StrokeLineJoin="Round"
+                              Stroke="{DynamicResource AccentBrush}" StrokeThickness="2.2" StrokeLineJoin="Round"
                               StrokeStartLineCap="Round" StrokeEndLineCap="Round" Fill="Transparent">
-                            <Path.Effect><DropShadowEffect BlurRadius="3" ShadowDepth="1" Opacity="0.55" Color="White"/></Path.Effect>
                         </Path>
                     </Button>
                     <Button x:Name="SelFlipLeftBtn" Style="{StaticResource IconOnlyButton}" Width="34" Height="34"
@@ -1536,9 +1697,8 @@
                     <Button x:Name="DeleteSelectionBtn" Style="{StaticResource IconOnlyButton}" Width="34" Height="34"
                             ToolTip="Delete selected ink (Delete key)" Click="DeleteSelection_Click">
                         <Path Data="{StaticResource IconTrash}" Width="21" Height="21" Stretch="Uniform"
-                              Stroke="#DC2626" StrokeThickness="2.2" StrokeLineJoin="Round"
+                              Stroke="#C81E1E" StrokeThickness="2.2" StrokeLineJoin="Round"
                               StrokeStartLineCap="Round" StrokeEndLineCap="Round" Fill="Transparent">
-                            <Path.Effect><DropShadowEffect BlurRadius="3" ShadowDepth="1" Opacity="0.55" Color="White"/></Path.Effect>
                         </Path>
                     </Button>
                 </StackPanel>
@@ -1589,7 +1749,7 @@
                  Background, so the padding never blocks writing.
                  Bottom padding 0 keeps the glass flush with the
                  bottom edge exactly as before. -->
-            <Border x:Name="Toolbar" HorizontalAlignment="Center" VerticalAlignment="Bottom"
+            <Border x:Name="Toolbar" Visibility="Collapsed" HorizontalAlignment="Center" VerticalAlignment="Bottom"
                     Margin="0" Padding="44,44,44,0">
             <Border x:Name="ToolbarGlass"
                     BorderBrush="#B8FFFFFF" BorderThickness="1"
@@ -1605,8 +1765,6 @@
                     <DropShadowEffect BlurRadius="30" ShadowDepth="7" Opacity="0.62" Color="Black"/>
                 </Border.Effect>
                 <Grid>
-                <!-- Inner glass highlight + soft top reflection (no blur:
-                     gradients only, cached with the dock). -->
                 <Border CornerRadius="18" Height="20" VerticalAlignment="Top"
                         Margin="-4,-4,-4,0" IsHitTestVisible="False">
                     <Border.Background>
@@ -1664,13 +1822,29 @@
                     </Button>
 
                     <Button x:Name="ShapesBtn" Style="{StaticResource ToolButton}" ClickMode="Press" Tag="Shapes"
-                            ToolTip="Shapes (T): line, arrow, rectangle, circle, triangle, axes, ruler"
+                            ToolTip="Shapes (T): line, arrow, rectangle, circle, triangle, axes, table"
                             Click="Tool_Click">
                         <Path Data="{StaticResource IconShapes}" Width="18" Height="18" Stretch="Uniform"
                               Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
                               StrokeThickness="1.9" StrokeLineJoin="Round" Fill="Transparent"/>
                     </Button>
-                    <Button x:Name="ScreenToolbarBtn" Style="{StaticResource ToolButton}" Foreground="#86EFAC"
+                    <Button x:Name="GeometryBtn" Style="{StaticResource ToolButton}" ClickMode="Press" Tag="Geometry"
+                            ToolTip="Geometry: compass, divider, set squares, drafter, roller ruler, protractor"
+                            Click="Geometry_Click">
+                        <Path Data="{StaticResource IconGeometry}" Width="18" Height="18" Stretch="Uniform"
+                              Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
+                              StrokeThickness="1.9" StrokeLineJoin="Round" StrokeStartLineCap="Round"
+                              StrokeEndLineCap="Round" Fill="Transparent"/>
+                    </Button>
+                    <Button x:Name="TextBtn" Style="{StaticResource ToolButton}" ClickMode="Press" Tag="Text"
+                            ToolTip="Text (X): tap the page to add text, tap text to edit"
+                            Click="Tool_Click">
+                        <Path Data="{StaticResource IconText}" Width="18" Height="18" Stretch="Uniform"
+                              Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
+                              StrokeThickness="2.1" StrokeLineJoin="Round" StrokeStartLineCap="Round"
+                              StrokeEndLineCap="Round" Fill="Transparent"/>
+                    </Button>
+                    <Button x:Name="ScreenToolbarBtn" Style="{StaticResource ToolButton}" ClickMode="Press" Width="46" Height="44" Foreground="White"
                             ToolTip="Screen annotate: bubble over browser / any app, tap bubble to write on it"
                             Click="ScreenAnnotate_Click">
                         <Path Data="{StaticResource IconScreen}" Width="18" Height="18" Stretch="Uniform"
@@ -1695,14 +1869,14 @@
                     <StackPanel x:Name="ThicknessPanel" Orientation="Horizontal" VerticalAlignment="Center"/>
                     <Border Style="{StaticResource Divider}"/>
 
-                    <Button x:Name="UndoBtn" Style="{StaticResource ToolButton}" Foreground="#93C5FD" ToolTip="Undo (Ctrl+Z)" Click="Undo_Click">
-                        <Path Data="{StaticResource IconUndo}" Width="17" Height="17" Stretch="Uniform"
+                    <Button x:Name="UndoBtn" Style="{StaticResource ToolButton}" Foreground="White" ToolTip="Undo (Ctrl+Z)" Click="Undo_Click">
+                        <Path Data="{StaticResource IconUndo}" Width="20" Height="20" Stretch="Uniform"
                               Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
                               StrokeThickness="1.9" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
                               StrokeLineJoin="Round" Fill="Transparent"/>
                     </Button>
-                    <Button x:Name="RedoBtn" Style="{StaticResource ToolButton}" Foreground="#5EEAD4" ToolTip="Redo (Ctrl+Y)" Click="Redo_Click">
-                        <Path Data="{StaticResource IconRedo}" Width="17" Height="17" Stretch="Uniform"
+                    <Button x:Name="RedoBtn" Style="{StaticResource ToolButton}" Foreground="White" ToolTip="Redo (Ctrl+Y)" Click="Redo_Click">
+                        <Path Data="{StaticResource IconRedo}" Width="20" Height="20" Stretch="Uniform"
                               Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
                               StrokeThickness="1.9" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
                               StrokeLineJoin="Round" Fill="Transparent"/>
@@ -1710,8 +1884,7 @@
 
                     <Border Style="{StaticResource Divider}"/>
 
-                    <Button x:Name="ToolbarFitBtn" Style="{StaticResource ToolButton}" Width="48"
-                            Visibility="Collapsed"
+                    <Button x:Name="ToolbarFitBtn" Style="{StaticResource ToolButton}" Width="52"
                             ToolTip="Fit: tap for Fit Width, tap again for Fit Page"
                             Click="ToolbarFit_Click">
                         <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
@@ -1723,16 +1896,16 @@
                                        Margin="4,0,0,0" VerticalAlignment="Center"/>
                         </StackPanel>
                     </Button>
-                    <Button x:Name="ZoomOutBtn" Style="{StaticResource ToolButton}" Content="−" FontSize="17" FontWeight="Bold" Foreground="#67E8F9"
+                    <Button x:Name="ZoomOutBtn" Style="{StaticResource ToolButton}" Content="−" FontSize="17" FontWeight="Bold" Foreground="White"
                             ToolTip="Zoom out 1% — press and hold for fast zoom" Click="ZoomOut_Click"/>
-                    <TextBlock x:Name="ZoomLabel" Text="100%" Foreground="{StaticResource AccentSoftBrush}"
+                    <TextBlock x:Name="ZoomLabel" Text="100%" Foreground="#BAE6FD"
                                FontWeight="Bold" FontSize="12.5" Width="46" TextAlignment="Center"
                                VerticalAlignment="Center"/>
-                    <Button x:Name="ZoomInBtn" Style="{StaticResource ToolButton}" Content="+" FontSize="16" FontWeight="Bold" Foreground="#67E8F9"
+                    <Button x:Name="ZoomInBtn" Style="{StaticResource ToolButton}" Content="+" FontSize="16" FontWeight="Bold" Foreground="White"
                             ToolTip="Zoom in 1% — press and hold for fast zoom" Click="ZoomIn_Click"/>
                     <!-- Fullscreen tab switch (⏪/⏩): beside zoom, only in
                          fullscreen; wraps around, never exits fullscreen. -->
-                    <Button x:Name="PrevTabBtn" Style="{StaticResource ToolButton}" Foreground="#A5B4FC"
+                    <Button x:Name="PrevTabBtn" Style="{StaticResource ToolButton}" Foreground="White"
                             Width="44" Height="44" Visibility="Collapsed" IsEnabled="False"
                             ToolTip="Previous tab (wraps to the last tab)"
                             Click="PrevTab_Click">
@@ -1741,7 +1914,7 @@
                               StrokeThickness="2.4" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
                               StrokeLineJoin="Round" Fill="Transparent"/>
                     </Button>
-                    <Button x:Name="NextTabBtn" Style="{StaticResource ToolButton}" Foreground="#A5B4FC"
+                    <Button x:Name="NextTabBtn" Style="{StaticResource ToolButton}" Foreground="White"
                             Width="44" Height="44" Visibility="Collapsed" IsEnabled="False"
                             ToolTip="Next tab (wraps to the first tab)"
                             Click="NextTab_Click">
@@ -1753,22 +1926,22 @@
 
                     <Border Style="{StaticResource Divider}"/>
 
-                    <Button x:Name="PrevPageBtn" Style="{StaticResource ToolButton}" Foreground="#93C5FD" ToolTip="Previous page (PageUp)" Click="PrevPage_Click">
-                        <Path Data="{StaticResource IconPrev}" Width="17" Height="17" Stretch="Uniform"
+                    <Button x:Name="PrevPageBtn" Style="{StaticResource ToolButton}" Foreground="White" ToolTip="Previous page (PageUp)" Click="PrevPage_Click">
+                        <Path Data="{StaticResource IconPrev}" Width="20" Height="20" Stretch="Uniform"
                               Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
                               StrokeThickness="2.4" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
                               StrokeLineJoin="Round" Fill="Transparent"/>
                     </Button>
-                    <Button x:Name="CountBtn" Style="{StaticResource ToolButton}" Width="62" Foreground="#E0E7FF"
+                    <Button x:Name="CountBtn" Style="{StaticResource ToolButton}" Width="62" Foreground="White"
                             Content="– / –" FontWeight="Bold" FontSize="12.5"
                             ToolTip="Slide list on/off" Click="Count_Click"/>
-                    <Button x:Name="NextPageBtn" Style="{StaticResource ToolButton}" Foreground="#93C5FD" ToolTip="Next page (PageDown)" Click="NextPage_Click">
-                        <Path Data="{StaticResource IconNext}" Width="17" Height="17" Stretch="Uniform"
+                    <Button x:Name="NextPageBtn" Style="{StaticResource ToolButton}" Foreground="White" ToolTip="Next page (PageDown)" Click="NextPage_Click">
+                        <Path Data="{StaticResource IconNext}" Width="20" Height="20" Stretch="Uniform"
                               Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
                               StrokeThickness="2.4" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
                               StrokeLineJoin="Round" Fill="Transparent"/>
                     </Button>
-                    <Button x:Name="AddPageToolbarBtn" Style="{StaticResource ToolButton}" Foreground="#86EFAC" FontWeight="Bold"
+                    <Button x:Name="AddPageToolbarBtn" Style="{StaticResource ToolButton}" Foreground="White" FontWeight="Bold"
                             Content="+" FontSize="15" IsEnabled="False"
                             ToolTip="Add blank page after this one, matching slide colour (Ctrl+Shift+N)"
                             Click="AddPage_Click"/>
@@ -1798,20 +1971,20 @@
                              Opacity="0">
                         <Ellipse.Fill>
                             <RadialGradientBrush>
-                                <GradientStop Color="#99FFFFFF" Offset="0"/>
+                                <GradientStop Color="#331A56DB" Offset="0"/>
                                 <GradientStop Color="#00FFFFFF" Offset="1"/>
                             </RadialGradientBrush>
                         </Ellipse.Fill>
                     </Ellipse>
                     <Ellipse x:Name="DockActiveDot" Width="6" Height="6"
-                             Fill="White" Opacity="0.95" Visibility="Collapsed"/>
+                             Fill="{DynamicResource AccentBrush}" Opacity="0.95" Visibility="Collapsed"/>
                     <Border x:Name="DockLabel" CornerRadius="12"
                             Padding="12,5" Opacity="0" Visibility="Collapsed"
-                            Background="#E6111826" BorderBrush="#59FFFFFF"
+                            Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource HairlineBrush}"
                             BorderThickness="1">
                         <TextBlock x:Name="DockLabelText" Text="Pen" TextAlignment="Center"
                                    HorizontalAlignment="Center"
-                                   Foreground="White" FontSize="12.5"
+                                   Foreground="{DynamicResource TextBrush}" FontSize="12.5"
                                    FontWeight="SemiBold"/>
                     </Border>
                 </Canvas>
@@ -1826,21 +1999,17 @@
                     Width="56" Height="56"
                     HorizontalAlignment="Left" VerticalAlignment="Top"
                     CornerRadius="28" Cursor="Hand"
-                    BorderBrush="#40FFFFFF" BorderThickness="1"
+                    BorderBrush="{DynamicResource HairlineBrush}" BorderThickness="1"
                     ToolTip="Tap to show the toolbar · drag to move it (Ctrl+H)">
                 <Border.Background>
-                    <RadialGradientBrush Center="0.35,0.3" GradientOrigin="0.35,0.3" RadiusX="0.85" RadiusY="0.85">
-                        <GradientStop Color="#818CF8" Offset="0"/>
-                        <GradientStop Color="#4F46E5" Offset="0.55"/>
-                        <GradientStop Color="#312E81" Offset="1"/>
-                    </RadialGradientBrush>
+                    <SolidColorBrush Color="#FFFFFF"/>
                 </Border.Background>
                 <Grid>
                     <Ellipse Width="44" Height="44" HorizontalAlignment="Center" VerticalAlignment="Center"
-                             Stroke="#66FFFFFF" StrokeThickness="1.2" Fill="#1AFFFFFF"/>
+                             Stroke="{DynamicResource HairlineBrush}" StrokeThickness="1" Fill="{DynamicResource ActivePillBrush}"/>
                     <Path Data="{StaticResource IconPen}" Width="24" Height="24" Stretch="Uniform"
                           HorizontalAlignment="Center" VerticalAlignment="Center"
-                          Stroke="White" StrokeThickness="2" StrokeLineJoin="Round"
+                          Stroke="{DynamicResource AccentBrush}" StrokeThickness="2" StrokeLineJoin="Round"
                           StrokeStartLineCap="Round" StrokeEndLineCap="Round" Fill="Transparent"/>
                     <Ellipse Width="9" Height="9" HorizontalAlignment="Right" VerticalAlignment="Bottom"
                              Margin="0,0,7,7" Fill="#DC2626" Stroke="White" StrokeThickness="1.5"/>

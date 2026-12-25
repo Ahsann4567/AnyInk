@@ -4,25 +4,14 @@ using Avalonia.Media;
 
 namespace AnyInk.Cross;
 
-/// <summary>Filled glossy 3D toolbar icons, same shapes/colours as
-/// Windows v0.7.18: solid gradient body, gloss highlight, soft
-/// shadow, no thin stroke outlines.</summary>
+/// <summary>Gemini minimal flat toolbar icons: one solid colour per
+/// tool, no gradient/gloss/shadow, silhouettes preserved.</summary>
 public sealed class ToolIcon : Control
 {
     public string Kind { get; set; } = "pen";
     public ToolIcon(string kind) { Kind = kind; Width = 40; Height = 40; IsHitTestVisible = false; }
 
-    private static IBrush Gloss(string top, string bottom) =>
-        new LinearGradientBrush
-        {
-            StartPoint = new RelativePoint(0, 0, RelativeUnit.Relative),
-            EndPoint = new RelativePoint(0, 1, RelativeUnit.Relative),
-            GradientStops =
-            {
-                new GradientStop(Color.Parse(top), 0),
-                new GradientStop(Color.Parse(bottom), 1),
-            },
-        };
+    private static IBrush Gloss(string top, string bottom) => Solid(bottom);
     private static IBrush Solid(string hex) => new SolidColorBrush(Color.Parse(hex));
 
     private static StreamGeometry Poly(params (double, double)[] pts)
@@ -39,12 +28,9 @@ public sealed class ToolIcon : Control
     {
         base.Render(ctx);
         using var _ = ctx.PushTransform(Matrix.CreateScale(Bounds.Width / 26, Bounds.Height / 26));
-        // soft ground shadow
-        ctx.DrawEllipse(Solid("#55000000"), null, new Point(13, 23.5), 9, 2.5);
         void P(IBrush fill, string edge, params (double, double)[] pts) =>
             ctx.DrawGeometry(fill, new Pen(Solid(edge), 1), Poly(pts));
-        void GlossStripe(double x, double y, double w) =>
-            ctx.DrawEllipse(Solid("#88FFFFFF"), null, new Point(x + w / 2, y + 2), w / 2, 2);
+        void GlossStripe(double x, double y, double w) { }
         void RRect(IBrush fill, string edge, double x, double y, double w, double h, double r) =>
             ctx.DrawRectangle(fill, new Pen(Solid(edge), 1), new RoundedRect(new Rect(x, y, w, h), r));
 

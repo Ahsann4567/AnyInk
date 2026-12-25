@@ -154,14 +154,45 @@ public sealed partial class PageCanvas
     /// <summary>One shape's outline in screen coordinates
     /// (ellipse/circle as ellipse, everything else as its
     /// defining segments: rectangle, triangle, table grid...).</summary>
+    private Brush? ShapeFillBrush(Stroke stroke)
+    {
+        if (stroke.FillColor == null ||
+            !AxesGridFillModule.IsFillable(stroke.Kind)) return null;
+        var (a, r, g, b) = ExportService.ParseColor(stroke.FillColor);
+        var brush = new SolidColorBrush(Color.FromArgb(a, r, g, b));
+        brush.Freeze();
+        return brush;
+    }
+
+    private void DrawAxesLabels(DrawingContext dc, Stroke stroke, Pen pen)
+    {
+        if (stroke.Kind != ShapeKind.Axes || stroke.Points.Count < 2) return;
+        var b = ShapeGeometry.Bounds(stroke);
+        double size = Math.Clamp(13 * ViewScale, 9, 30);
+        var typeface = new Typeface(new FontFamily("Segoe UI"),
+            FontStyles.Italic, FontWeights.Bold, FontStretches.Normal);
+        void Label(string text, double xPt, double yPt)
+        {
+            var ft = new FormattedText(text,
+                System.Globalization.CultureInfo.InvariantCulture,
+                FlowDirection.LeftToRight, typeface, size, pen.Brush, 1.0);
+            var at = PageToScreen(xPt, yPt);
+            dc.DrawText(ft, new Point(at.X - ft.Width / 2, at.Y - ft.Height / 2));
+        }
+        Label("X", b.MaxX + 12, b.MaxY);
+        Label("Y", b.MinX, b.MinY - 12);
+        Label("O", b.MinX - 11, b.MaxY + 11);
+    }
+
     private void DrawShapeScreen(
         DrawingContext dc, Stroke stroke, Pen pen)
     {
+        var fill = ShapeFillBrush(stroke);
         if (stroke.Kind is ShapeKind.Ellipse or ShapeKind.Circle)
         {
             var (cx, cy, rx, ry) = ShapeGeometry.EllipseParams(stroke);
             if (rx > 0 && ry > 0)
-                dc.DrawEllipse(null, pen, PageToScreen(cx, cy),
+                dc.DrawEllipse(fill, stroke.NoStroke ? null : pen, PageToScreen(cx, cy),
                                rx * ViewScale, ry * ViewScale);
             else if (stroke.Points.Count > 0)
             {
@@ -181,9 +212,29 @@ public sealed partial class PageCanvas
                              stroke.Points[0].Y), r, r);
             return;
         }
-        foreach (var seg in segs)
-            dc.DrawLine(pen, PageToScreen(seg.X1, seg.Y1),
-                        PageToScreen(seg.X2, seg.Y2));
+        if (fill != null)
+        {
+            var poly = AxesGridFillModule.FillPolygon(stroke);
+            if (poly.Count >= 3)
+            {
+                var geo = new StreamGeometry();
+                using (var ctx = geo.Open())
+                {
+                    ctx.BeginFigure(PageToScreen(poly[0].X, poly[0].Y), true, true);
+                    ctx.PolyLineTo(poly.Skip(1)
+                        .Select(q => PageToScreen(q.X, q.Y)).ToList(), true, false);
+                }
+                geo.Freeze();
+                dc.DrawGeometry(fill, null, geo);
+            }
+        }
+        if (!stroke.NoStroke)
+        {
+            foreach (var seg in segs)
+                dc.DrawLine(pen, PageToScreen(seg.X1, seg.Y1),
+                            PageToScreen(seg.X2, seg.Y2));
+            DrawAxesLabels(dc, stroke, pen);
+        }
     }
 
     /// <summary>Page-to-screen transform for live ink visuals.</summary>
@@ -412,8 +463,11 @@ public sealed partial class PageCanvas
     private void EmitPendingPrefix()
     {
         var stroke = _liveStroke;
-        if (stroke == null || _livePending.Count == 0 ||
-            _liveTipCenter == null) return;
+        // Highlighter: never emit translucent chunks. Chunk joints
+        // showed as gaps/darker dashes inside the stroke; whole live
+        // stroke redraws as ONE geometry in DrawLiveTip.
+        if (stroke == null || stroke.IsHighlighterInk ||
+            _livePending.Count == 0 || _liveTipCenter == null) return;
         double taper = stroke.PressureSensitive
             ? InkGeometry.TaperLength(stroke.Width, stroke.Profile)
             : 0;
@@ -558,6 +612,26 @@ public sealed partial class PageCanvas
             var brush = LiveBrush(LiveOpacity());
             var centre = new Point(pts[0].X, pts[0].Y);
             ShowTipVisual(dc => dc.DrawEllipse(brush, null, centre, r, r));
+            return;
+        }
+        if (stroke.IsHighlighterInk)
+        {
+            var predictedH = _liveSuppressPrediction ? null : InkSmoothing.PredictPoint(pts);
+            int remH = Math.Min(pts.Count, Math.Max(1, _liveCurveIndex));
+            var remainingH = pts.GetRange(remH, pts.Count - remH);
+            var tipStartH = _liveFinalSamples.Count > 0 ? _liveFinalSamples[^1] : pts[0];
+            _liveSampleBuffer.Reset();
+            InkCore.WriteLiveTipSamples(tipStartH, remainingH, predictedH, _liveSampleBuffer);
+            var centresH = new List<InkPoint> { pts[0] };
+            centresH.AddRange(_liveFinalSamples);
+            for (int i = 0; i < _liveSampleBuffer.Count; i++) centresH.Add(_liveSampleBuffer[i].ToPoint());
+            centresH = HighlighterModule.Decimate(centresH, stroke.Width);
+            if (centresH.Count < 2) return;
+            var sectionsH = InkGeometry.Sections(centresH, stroke.Width, stroke.Profile, 0, null, stroke.PressureSensitive);
+            var leftsH = sectionsH.Select(s => s.Left).ToList();
+            var rightsH = sectionsH.Select(s => s.Right).ToList();
+            var brushH = LiveBrush(LiveOpacity());
+            ShowTipVisual(dc => DrawRibbonPolygon(dc, brushH, leftsH, rightsH));
             return;
         }
         int remStart = Math.Min(pts.Count, Math.Max(1, _liveCurveIndex));

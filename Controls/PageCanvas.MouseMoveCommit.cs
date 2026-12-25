@@ -115,7 +115,13 @@ public sealed partial class PageCanvas
                 InvalidateVisual();
                 return;
             case DragMode.ProtractorMove:
-                _protractorCenter = new Point(pos.X - _protractorGrabOffset.X, pos.Y - _protractorCenter.Y);
+                // Y must use grab offset, not centre.Y (that fed the
+                // centre back into itself: kapa-kapi shaking).
+                if (!_touchEditing) _protractorCenter = new Point(pos.X - _protractorGrabOffset.X, pos.Y - _protractorGrabOffset.Y);
+                InvalidateVisual();
+                return;
+            case DragMode.ProtractorRotate:
+                if (!_touchEditing) _protractorAngleDeg = ProtractorModule.AngleFromHandle(_protractorCenter.X, _protractorCenter.Y, pos.X, pos.Y);
                 InvalidateVisual();
                 return;
             case DragMode.Laser:
@@ -271,7 +277,9 @@ public sealed partial class PageCanvas
         bool bigEnough = stroke.Kind == ShapeKind.Freehand
             ? stroke.Points.Count > 0
             : ShapeGeometry.Bounds(stroke) is var b &&
-              (b.MaxX - b.MinX > 2 || b.MaxY - b.MinY > 2);
+              (stroke.Kind == ShapeKind.Axes
+                ? AxesGridFillModule.AxesBoxBigEnough(b.MaxX-b.MinX,b.MaxY-b.MinY)
+                : b.MaxX - b.MinX > 2 || b.MaxY - b.MinY > 2);
         if (bigEnough)
         {
             if (_drag == DragMode.Shape && IntelligentShapes)
@@ -281,6 +289,10 @@ public sealed partial class PageCanvas
                 if (ShapeRecognition.Recognize(stroke.Points) is { } rec)
                 {
                     stroke.Kind = rec.Kind;
+                    stroke.FillColor = AxesGridFillModule.FillForNew(
+                        rec.Kind, ShapeFillColor);
+                    stroke.NoStroke = LineToolModule.NoStrokeForNew(
+                        rec.Kind, ShapeStrokeEnabled, false);
                     stroke.Points = new List<InkPoint> { rec.A, rec.B };
                 }
                 else
@@ -325,12 +337,24 @@ public sealed partial class PageCanvas
                         : stroke.Pen.ToString(),
                     stroke.Width, effSum / n, pSum / n, pMin, n);
             }
+            if (stroke.Kind == ShapeKind.Axes)
+                DiagnosticsLog.Artefact(ToolArtefact.AxesShapeCreated,
+                    $"box={ShapeGeometry.Bounds(stroke)}");
+            if (stroke.Kind == ShapeKind.Line)
+                DiagnosticsLog.ArtefactCount(
+                    ToolArtefact.LineShapeCommitted);
             StrokeCompleted?.Invoke(stroke);
             // Shape stays selected until unselect: colour/thickness/
             // move/resize from the shape tool right away (priority).
             if (_drag == DragMode.Shape && stroke.IsShape)
                 SetSelection(new[] { stroke });
         }
+        if (!bigEnough && stroke.Kind == ShapeKind.Axes)
+            DiagnosticsLog.Artefact(ToolArtefact.AxesShapeDiscarded,
+                $"box={ShapeGeometry.Bounds(stroke)} min={AxesGridFillModule.AxesMinBoxPt}");
+        if (!bigEnough && stroke.Kind == ShapeKind.Line)
+            DiagnosticsLog.ArtefactCount(
+                ToolArtefact.LineShapeDiscarded);
         InvalidateVisual();
     }
 

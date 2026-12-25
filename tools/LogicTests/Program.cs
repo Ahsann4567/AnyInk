@@ -465,12 +465,12 @@ Check(DockLogic.LabelLeft(890, 110, 900) == 790,
     }
     var hl = new Stroke { Opacity = 0.45, IsHighlighter = true,
                           PressureSensitive = false };
-    Check(hl.IsHighlighterInk && hl.EffectiveOpacity == 0.45,
+    Check(hl.IsHighlighterInk && hl.EffectiveOpacity == HighlighterModule.Opacity,
           "highlighter remains translucent");
     var legacyHl = new Stroke { Opacity = 0.45,
                                 PressureSensitive = false };
     Check(legacyHl.IsHighlighterInk &&
-          legacyHl.EffectiveOpacity == 0.45,
+          legacyHl.EffectiveOpacity == HighlighterModule.Opacity,
           "legacy highlighter (no flag) remains translucent");
     var legacyPencil = new Stroke { Pen = PenType.Pencil,
         Opacity = 0.75, PressureSensitive = true };
@@ -731,7 +731,8 @@ Check(FingerLogic.Decide(ToolKind.Laser, 1, false, false) ==
     Check(ShellLogic.OldestLegacyProjectOpenWithKey.EndsWith(@".ahsa\OpenWithProgids"),
           "legacy ahsa open-with registry key");
     Check(ShellLogic.ProgId == "AnyInk.PDF" &&
-          ShellLogic.PdfIconFileName == "pdf-v2.ico" &&
+          ShellLogic.PdfIconFileName == "pdf-v3.ico" &&
+          ShellLogic.ProjectIconFileName == "project-v2.ico" &&
           ShellLogic.IconFileValue(@"C:\Icons\pdf.ico") ==
               "\"C:\\Icons\\pdf.ico\",0",
           "PDF ProgId + PDF icon value");
@@ -3037,9 +3038,10 @@ Check(PerfPolicy.RawPointerMayStartInk(true, true, false, false, false, false, f
       "raw pointer starts ink only sole touch ink tool");
 Check(PerfPolicy.DockIconScale(true, true, true) == 1.0
       && PerfPolicy.DockIconScale(false, true, false) == 1.0
-      && PerfPolicy.DockIconRise(true, false, false) < 0
+      && PerfPolicy.DockIconRise(true, false, false) == -6.0
+      && PerfPolicy.DockIconRise(true, false, false) > -13.0
       && PerfPolicy.DockIconRise(false, true, true) == 0.0,
-      "dock icons fixed, only selected rises");
+      "dock icons fixed, selected rises slightly inside shade");
 Check(PerfPolicy.ClearWholeConfirmed(true, true)
       && !PerfPolicy.ClearWholeConfirmed(true, false)
       && !PerfPolicy.ClearWholeConfirmed(false, true),
@@ -6040,6 +6042,317 @@ Check(new InkSettings { ThumbEraserEnabled = true,
                   ToolKind.Shapes, true, modal)
               && GeometryToolPolicy.BlocksInkAt(modal, false),
               $"geometry hardened: {modal} never intelligent alongside");
+}
+
+// Axes / math grid / shape fill
+{
+    var axes = new Stroke { Kind = ShapeKind.Axes, Width = 2,
+        Points = { new InkPoint(100, 100), new InkPoint(460, 460) } };
+    var segs = ShapeGeometry.Segments(axes);
+    Check(segs.Count > 10, "axes: ticks + origin segments present");
+    Check(AxesGridFillModule.AxisTicks(360).Count == 9, "axes: tick count");
+    Check(AxesGridFillModule.IsFillable(ShapeKind.Rectangle)
+          && AxesGridFillModule.IsFillable(ShapeKind.Table)
+          && !AxesGridFillModule.IsFillable(ShapeKind.Axes)
+          && !AxesGridFillModule.IsFillable(ShapeKind.Line),
+          "fill: closed kinds only");
+    Check(AxesGridFillModule.FillForNew(ShapeKind.Axes, "#FF00FF00") == null
+          && AxesGridFillModule.FillForNew(ShapeKind.Circle, "#FF00FF00") == "#FF00FF00",
+          "fill: new shape routing");
+    var rect = new Stroke { Kind = ShapeKind.Rectangle, FillColor = "#FF00FF00",
+        Points = { new InkPoint(0, 0), new InkPoint(100, 80) } };
+    Check(AxesGridFillModule.FillPolygon(rect).Count >= 4, "fill: rect polygon");
+    Check(rect.Clone().FillColor == "#FF00FF00"
+          && rect.CloneShell().FillColor == "#FF00FF00", "fill: clone keeps");
+    var grid = AxesGridFillModule.GridLines(960, 540, true);
+    Check(grid.Any(l => l.Kind == AxesGridFillModule.GridLineKind.Axis)
+          && grid.Any(l => l.Kind == AxesGridFillModule.GridLineKind.Major)
+          && grid.Any(l => l.Kind == AxesGridFillModule.GridLineKind.Minor),
+          "grid: minor/major/axis lines");
+    Check(!AxesGridFillModule.GridLines(960, 540, false)
+              .Any(l => l.Kind == AxesGridFillModule.GridLineKind.Axis),
+          "grid: axes optional off");
+    var page = PageEntry.MathGridPage(960, 540, "#FFFFFFFF", true);
+    Check(page.MathGrid && page.MathGridAxes && page.Clone().MathGrid,
+          "grid: page entry clone");
+    Check(!LineToolModule.NoStrokeForNew(ShapeKind.Line, false, false)
+          && !LineToolModule.NoStrokeForNew(ShapeKind.Arrow, false, false)
+          && LineToolModule.NoStrokeForNew(ShapeKind.Rectangle, false, false),
+          "line: fill-only state never hides open shape");
+    Check(!LineToolModule.ShapesPressEditsExisting(false, false)
+          && LineToolModule.ShapesPressEditsExisting(true, false)
+          && LineToolModule.ShapesPressEditsExisting(false, true),
+          "line: empty bounds press creates, hit/handle edits");
+    Check(AxesGridFillModule.GridColour("#FFFFFFFF",
+              AxesGridFillModule.GridLineKind.Minor).B > 200
+          && AxesGridFillModule.GridColour("#FF000000",
+              AxesGridFillModule.GridLineKind.Minor).B < 120,
+          "grid: colour adapts to page fill");
+}
+
+// ---- PPTX separate DLL contract + slide speed (2026-12-24) ----
+{
+    Check(PptxDllPolicy.ShouldLoadForPath(@"C:\Decks\A.PPTX")
+          && !PptxDllPolicy.ShouldLoadForPath(@"C:\Docs\A.pdf")
+          && !PptxDllPolicy.ShouldLoadForPath(null),
+          "pptxdll: lazy load only for .pptx");
+    Check(PptxDllPolicy.IsVersionCompatible(
+              new Version(1,0,13,0), new Version(1,0,13,0))
+          && !PptxDllPolicy.IsVersionCompatible(
+              new Version(1,0,13,0), new Version(1,0,12,0))
+          && !PptxDllPolicy.IsVersionCompatible(
+              new Version(1,0,13,0), null),
+          "pptxdll: version guard exact major.minor.patch");
+    Check(PptxDllPolicy.IsContractCompatible(1)
+          && !PptxDllPolicy.IsContractCompatible(2)
+          && PptxService.ContractVersion == PptxDllPolicy.ContractVersion,
+          "pptxdll: contract version matches service");
+    Check(SlideSpeedPolicy.IsInstant(50)
+          && !SlideSpeedPolicy.IsInstant(51)
+          && SlideSpeedPolicy.PrefetchDelayMs(true) == 0
+          && SlideSpeedPolicy.PrefetchDelayMs(false) == 0,
+          "slidespeed: instant target + zero-delay background prefetch");
+    Check(SlideSpeedPolicy.PrefetchOrder(true)
+              .SequenceEqual(new[]{1,-1,2,-2})
+          && SlideSpeedPolicy.PrefetchOrder(false)
+              .SequenceEqual(new[]{1,-1}),
+          "slidespeed: prefetch order landscape/portrait");
+    Check(SlideSpeedPolicy.ShouldPrefetchDistance(2, true, true, 8_000_000)
+          && !SlideSpeedPolicy.ShouldPrefetchDistance(2, true, true, 20_000_000)
+          && !SlideSpeedPolicy.ShouldPrefetchDistance(2, false, false, 1)
+          && SlideSpeedPolicy.ShouldPrefetchDistance(1, false, true, 99_000_000),
+          "slidespeed: weak +-2 bitmap budget");
+    Check(ThumbnailDragPolicy.LongPressMs == 450
+          && ThumbnailDragPolicy.Decide(449, 0, false)
+             == ThumbnailDragPolicy.Decision.Pending
+          && ThumbnailDragPolicy.Decide(450, 8, false)
+             == ThumbnailDragPolicy.Decision.ReorderArmed
+          && ThumbnailDragPolicy.Decide(100, 9, false)
+             == ThumbnailDragPolicy.Decision.Scroll
+          && ThumbnailDragPolicy.Decide(5000, 0, true)
+             == ThumbnailDragPolicy.Decision.Scroll
+          && ThumbnailDragPolicy.IsScrollStart(4)
+          && !ThumbnailDragPolicy.IsScrollStart(3.9)
+          && ThumbnailDragPolicy.ClampVelocity(99999) == 4200
+          && ThumbnailDragPolicy.DecayVelocity(1000, 180) == 500
+          && ThumbnailDragPolicy.InertiaAlive(24)
+          && !ThumbnailDragPolicy.InertiaAlive(23),
+          "thumbnail: 450ms/8DIP long-press reorder only, 4DIP direct scroll + inertia");
+    var wheel = new WheelSlideAccumulator();
+    Check(wheel.Add(-120, 0) == 1, "wheel: one notch next");
+    Check(wheel.Add(-120, 50) == 0, "wheel: cooldown holds carry");
+    Check(wheel.Add(-1, 100) == 1, "wheel: carry flips after cooldown");
+    var track = new WheelSlideAccumulator();
+    Check(track.Add(-40, 0) == 0 && track.Add(-40, 30) == 0
+          && track.Add(-40, 60) == 1,
+          "wheel: trackpad deltas accumulate");
+    var rev = new WheelSlideAccumulator();
+    Check(rev.Add(-100, 0) == 0 && rev.Add(120, 30) == -1,
+          "wheel: reversal resets carry");
+    var stale = new WheelSlideAccumulator();
+    Check(stale.Add(-100, 0) == 0 && stale.Add(-100, 1000) == 0,
+          "wheel: stale carry resets");
+}
+
+// ---- Gemini minimal UI + Text tool (2026-12-24 trial) ----
+{
+    Check(GeminiUiModule.Canvas == "#E8EAED"
+          && GeminiUiModule.Surface == "#FFFFFF"
+          && GeminiUiModule.Hairline == "#CFD4DC"
+          && GeminiUiModule.Accent == "#1A56DB"
+          && GeminiUiModule.ActivePill == "#E8F0FE"
+          && GeminiUiModule.Text == "#111318"
+          && GeminiUiModule.TextMuted == "#4F5663",
+          "gemini: exact theme tokens");
+    Check(GeminiUiModule.LightDefault && GeminiUiModule.FlatIcons
+          && !GeminiUiModule.GlossChrome && !GeminiUiModule.RainbowChrome,
+          "gemini: light flat, no gloss/rainbow chrome");
+    Check(!GeminiUiModule.ChromeEffectsEnabled(0, true)
+          && !GeminiUiModule.ChromeEffectsEnabled(2, false)
+          && !GeminiUiModule.ChromeAnimationEnabled(0, false, true)
+          && !GeminiUiModule.ChromeAnimationEnabled(2, true, true)
+          && !GeminiUiModule.ChromeAnimationEnabled(2, false, false)
+          && GeminiUiModule.ChromeAnimationEnabled(1, false, true),
+          "gemini: Tier0/weak no shadow-blur-animation");
+    Check(ThemeModule.Parse("Dark") == ThemeMode.Dark
+          && ThemeModule.Parse("system") == ThemeMode.System
+          && ThemeModule.Parse("junk") == ThemeMode.Light
+          && !ThemeModule.IsDark(ThemeMode.Light, true)
+          && ThemeModule.IsDark(ThemeMode.Dark, false)
+          && ThemeModule.IsDark(ThemeMode.System, true)
+          && !ThemeModule.IsDark(ThemeMode.System, false)
+          && ThemeModule.Palette(false)["TextBrush"] == "#1B2430"
+          && ThemeModule.Palette(true)["TextBrush"] == "#FFFFFF"
+          && ThemeModule.Palette(true)["IconBorderBrush"] == "#9FB0C6",
+          "theme: Light/Dark/System parse, resolve, contrast palettes");
+    Check(SettingsModule.Categories.Length == 6
+          && SettingsModule.IsCategory("Display")
+          && !SettingsModule.IsCategory("Nope")
+          && SettingsModule.Matches("", "anything")
+          && SettingsModule.Matches("dark", "theme light dark system")
+          && SettingsModule.Matches("set pc", "set for this pc pdf")
+          && !SettingsModule.Matches("dark pdf", "theme light dark"),
+          "settings: 6 categories, search keyword match");
+    Check(InkPalette.SlotCount == 5
+          && InkPalette.DefaultFrontColors.Length == 5,
+          "colour: five separate front options restored");
+    Check(ThemeModule.Palette(false)["SurfaceBrush"] != "#FFFFFF"
+          && ThemeModule.Palette(false)["CanvasBrush"] == "#D9DEE6",
+          "light theme: eye-comfort, no pure-white glare");
+    Check(HighlighterModule.Opacity >= 0.55
+          && HighlighterModule.VisibleColour("#FFFFFFFF") == "#FFF59E0B"
+          && HighlighterModule.VisibleColour("#FFFACC15") != "#FFFACC15",
+          "highlighter: visible opacity, white->amber, yellow deepened");
+    Check(GeminiUiModule.FullscreenOnlyInDock
+          && !GeminiUiModule.TopBarFullscreenDuplicate
+          && GeminiUiModule.GeometrySeparateFromShapes,
+          "gemini: fullscreen dock-only, geometry separate");
+    string[] mustKeep =
+    {
+        "Start recent grid", "Blank page", "Open files", "Screen annotate",
+        "Thumbnail rail", "Thumbnail multi-select", "Page number",
+        "Zoom percent", "Manual zoom +/-", "Fit Width", "Fit Page",
+        "Fullscreen bottom dock only", "Exit fullscreen in dock",
+        "Fullscreen slide swipe", "Tabs", "Geometry separate", "Compass",
+        "Divider", "Protractor", "Shapes separate", "Intelligent shapes",
+        "Table +/-", "X-Y axes", "Math grid page", "Text tool",
+        "Pointer swipe/pan/pinch", "Pen fountain/brush/pencil/marker",
+        "Stamp", "Highlighter", "Laser pointer", "Palm erase",
+        "Lasso select", "Rectangle select", "Selection copy/paste",
+        "Selection flip", "Selection delete", "Hide bubble collapse",
+        "Flip toolbar |< >| ends", "Colour dots",
+        "Thickness presets 1/2/3", "Colour wheel/hex/recent", "Eyedropper",
+        "Undo", "Redo", "Library", "Export PDF", "Export PNG",
+        "Save .ink project", "Settings", "Theme Light/Dark/System", "Clock", "About",
+    };
+    Check(mustKeep.All(GeminiUiModule.ChecklistHas)
+          && GeminiUiModule.FeatureChecklist.Length >= 60
+          && GeminiUiModule.FeatureChecklist.Distinct().Count()
+             == GeminiUiModule.FeatureChecklist.Length,
+          "gemini: feature checklist complete, no duplicates");
+
+    // Enum append compatibility: old persisted values unchanged.
+    Check((int)ToolKind.Pointer == 0 && (int)ToolKind.Stamp == 8
+          && (int)ToolKind.Text == 9
+          && (int)ShapeKind.Freehand == 0 && (int)ShapeKind.Table == 15
+          && (int)ShapeKind.Text == 16,
+          "text: enum values appended, old files still load");
+
+    Check(TextAnnotationModule.Normalize("  a\r\nb  ") == "a\nb"
+          && TextAnnotationModule.Normalize("   ") == ""
+          && TextAnnotationModule.Normalize(null) == ""
+          && TextAnnotationModule.Normalize(new string('x', 3000)).Length
+             == TextAnnotationModule.MaxChars,
+          "text: normalize/cap");
+    Check(TextAnnotationModule.ClampSize(1) == TextAnnotationModule.MinSize
+          && TextAnnotationModule.ClampSize(999) == TextAnnotationModule.MaxSize
+          && TextAnnotationModule.ClampSize(double.NaN)
+             == TextAnnotationModule.DefaultSize,
+          "text: size clamp");
+    var txt = TextAnnotationModule.Create("Hello\nWorld", 900, 500, 28,
+                                         "#FF1A56DB", 2, 960, 540);
+    Check(txt != null && TextAnnotationModule.IsText(txt)
+          && txt.Kind == ShapeKind.Text && txt.Page == 2
+          && txt.Points.Count == 4
+          && txt.Points.Max(q => q.X) <= 960
+          && txt.Points.Max(q => q.Y) <= 540,
+          "text: create clamped inside page");
+    Check(TextAnnotationModule.Create("   ", 0, 0, 28, "", 0) == null,
+          "text: empty creates nothing");
+    var clone = txt!.Clone();
+    Check(clone.Text == txt.Text && clone.TextSize == txt.TextSize
+          && clone.Kind == ShapeKind.Text,
+          "text: clone keeps text/size (.ink/autosave)");
+    double oldW = txt.Points.Max(q => q.X) - txt.Points.Min(q => q.X);
+    Check(TextAnnotationModule.ApplyEdit(txt, "Hi", 40)
+          && txt.Text == "Hi" && txt.TextSize == 40
+          && txt.Points.Max(q => q.X) - txt.Points.Min(q => q.X) >= oldW - 0.001
+          && !TextAnnotationModule.ApplyEdit(txt, "  ", 40),
+          "text: edit keeps anchor/width, empty rejected");
+
+    double cx = txt.Points.Average(q => q.X);
+    double cy = txt.Points.Average(q => q.Y);
+    Check(ShapeGeometry.HitTest(txt, cx, cy, 2),
+          "text: interior hit-test");
+    var loop = new List<InkPoint>
+    {
+        new(txt.Points.Min(q => q.X) - 5, txt.Points.Min(q => q.Y) - 5),
+        new(txt.Points.Max(q => q.X) + 5, txt.Points.Min(q => q.Y) - 5),
+        new(txt.Points.Max(q => q.X) + 5, txt.Points.Max(q => q.Y) + 5),
+        new(txt.Points.Min(q => q.X) - 5, txt.Points.Max(q => q.Y) + 5),
+    };
+    Check(LassoGeometry.IsStrokeInside(txt, loop)
+          && LassoGeometry.RectSelects(txt,
+              txt.Points.Min(q => q.X) - 1, txt.Points.Min(q => q.Y) - 1,
+              txt.Points.Max(q => q.X) + 1, txt.Points.Max(q => q.Y) + 1),
+          "text: lasso + rectangle select");
+    var cut = EraserGeometry.SplitStroke(txt, cx, cy, 10);
+    Check(cut != null && cut.Count == 0,
+          "text: eraser removes whole annotation");
+    Check(SelectionBarModule.IsEligible(new[] { txt }, ToolKind.Text)
+          && SelectToolModule.KeepsSelection(ToolKind.Text),
+          "text: selection bar + keeps selection");
+    Check(FingerLogic.Decide(ToolKind.Text, 1, false, false)
+              == FingerAction.Ink
+          && FingerLogic.Decide(ToolKind.Text, 1, false, true)
+              == FingerAction.TrackOnly,
+          "text: finger tap, page-swap guard");
+    Check(DockLogic.ToolLabel(ToolKind.Text) == "Text",
+          "text: dock label");
+}
+
+{
+    // Full-check regressions (2026-12-24 night audit).
+    var dense = new Stroke { Kind = ShapeKind.Table, TableRows = 50, TableCols = 2,
+        Points = { new InkPoint(0,0), new InkPoint(300,0), new InkPoint(300,100), new InkPoint(0,100) } };
+    ShapeGeometry.MoveTableLine(dense, true, 50, 150, 200);
+    ShapeGeometry.MoveTableLine(dense, true, 25, 150, 120);
+    Check(dense.TableRowPositions[25] > dense.TableRowPositions[24]
+          && dense.TableRowPositions[25] < dense.TableRowPositions[26],
+          "fullcheck: dense table interior drag never crashes");
+    var crafted = new Stroke { Width = 1e9, TextSize = double.NaN,
+        TableRowPositions = null!, TableColPositions = null!,
+        Points = { new InkPoint(double.NaN, 1e12, 5) } };
+    var clean = AhsAnnotate.Services.AnnotationStore.Sanitize(
+        new[] { crafted });
+    Check(clean[0].Width <= 200 && clean[0].TableRowPositions != null
+          && clean[0].Points[0].X == 0 && clean[0].Points[0].P == 1,
+          "fullcheck: crafted stroke sanitized/clamped");
+    string tmpFile = Path.Combine(Path.GetTempPath(),
+        "anyink-id-" + Guid.NewGuid().ToString("N") + ".pdf");
+    File.WriteAllText(tmpFile, "x");
+    string stable1 = AhsAnnotate.Services.AnnotationStore.PathIdentity(tmpFile);
+    File.AppendAllText(tmpFile, "y");
+    Check(stable1 == AhsAnnotate.Services.AnnotationStore.PathIdentity(tmpFile),
+          "fullcheck: path identity survives file change");
+    File.Delete(tmpFile);
+    var session = new SessionData
+    {
+        ActiveTabIndex = 2,
+        Tabs = new()
+        {
+            new SessionTab { Kind = SessionTab.KindLibrary, Path = "C:\\a.pdf" },
+            new SessionTab { Kind = SessionTab.KindLibrary, Path = "C:\\A.PDF" },
+            new SessionTab { Kind = SessionTab.KindProject, Path = "C:\\b.ink" },
+        },
+    };
+    var normalized = SessionStore.Normalize(session);
+    Check(normalized.Tabs.Count == 2 && normalized.ActiveTabIndex == 1,
+          "fullcheck: session active tab remapped after dedupe");
+}
+
+{
+    var h=ProtractorModule.RotateHandle(100,100,0);
+    Check(Math.Abs(h.X-100)<0.01 && Math.Abs(h.Y-(100-ProtractorModule.RotateHandleOffsetDip))<0.01,"protractor: rotate handle above arc");
+    Check(Math.Abs(ProtractorModule.AngleFromHandle(100,100,100,0))<0.01,"protractor: top handle angle 0");
+    Check(Math.Abs(ProtractorModule.AngleFromHandle(100,100,200,100)-90)<0.01,"protractor: right handle angle 90");
+    Check(ProtractorModule.NearHub(0,0,20,20) && !ProtractorModule.NearHub(0,0,40,0),"protractor: hub hit 30 DIP");
+    var cb=FullscreenTransitionModule.ClampBounds(182,182,1936,1048,0,0,1920,1080);
+    Check(cb.L>=0 && cb.T>=0 && cb.L+cb.W<=1920 && cb.T+cb.H<=1080,"fullscreen: exit bounds clamped on-screen");
+    var hlPts=Enumerable.Range(0,101).Select(i=>new InkPoint(i,0)).ToList();
+    var hlDec=HighlighterModule.Decimate(hlPts,20);
+    Check(hlDec.Count<40 && hlDec[0].X==0 && hlDec[^1].X==100,"highlighter: adaptive decimation keeps endpoints, one smooth geometry");
+    Check(!AxesGridFillModule.AxesBoxBigEnough(200,6) && AxesGridFillModule.AxesBoxBigEnough(200,80),"axes: flat box rejected, real box accepted");
 }
 
 Console.WriteLine(failures == 0 ? "ALL PASS" : $"{failures} FAILURES");

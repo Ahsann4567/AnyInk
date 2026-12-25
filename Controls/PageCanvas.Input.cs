@@ -169,10 +169,12 @@ public sealed partial class PageCanvas
                 break;
             case DragMode.SelectRect:
                 CancelOverlayPaint();
-                break; // cancel: selection unchanged
+                DiagnosticsLog.Artefact(ToolArtefact.SelectCancelled, "kind=Rectangle reason=secondFinger");
+                break;
             case DragMode.SelectLasso:
                 CancelOverlayPaint();
-                _lassoPoints.Clear(); // cancel: selection unchanged
+                _lassoPoints.Clear();
+                DiagnosticsLog.Artefact(ToolArtefact.SelectCancelled, "kind=Lasso reason=secondFinger");
                 break;
             case DragMode.Shape:
                 _liveStroke = null; // cancel the half-drawn shape
@@ -671,6 +673,15 @@ public sealed partial class PageCanvas
         {
             FinishTransformDrag();
             _drag = DragMode.None;
+        }
+        if (_drag is DragMode.SelectRect or DragMode.SelectLasso)
+        {
+            DiagnosticsLog.Artefact(ToolArtefact.SelectCancelled,
+                $"kind={_drag} reason=reset");
+            CancelOverlayPaint();
+            _lassoPoints.Clear();
+            _drag = DragMode.None;
+            InvalidateVisual();
         }
         _touchSuspended = false;
         _touchResumeGap = false;

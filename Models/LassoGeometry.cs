@@ -217,6 +217,7 @@ public static class LassoGeometry
             case ShapeKind.Rectangle:
             case ShapeKind.Square:
             case ShapeKind.Stamp:
+            case ShapeKind.Text:
             {
                 var b = ShapeGeometry.Bounds(s);
                 return PointInRect(x, y, b.MinX, b.MinY, b.MaxX, b.MaxY);

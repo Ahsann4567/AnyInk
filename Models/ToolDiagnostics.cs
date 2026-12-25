@@ -83,7 +83,33 @@ public enum ToolArtefact
     GeometryCaptureReleased,
     StaleGeoOwnerCleared,
     GeometryRepaintCoalesced,
-    PopupShadowStripped
+    PopupShadowStripped,
+    AxesShapeCreated,
+    MathGridPageAdded,
+    ShapeFillApplied,
+    ShapeFillTargetChanged,
+    PptxDllLoaded,
+    PptxDllVersionMismatch,
+    SlideChangeInstant,
+    SlideChangeWaited,
+    // Gemini UI trial (appended): theme applied once at startup,
+    // Text tool lifecycle, separate Geometry panel, recent grid.
+    GeminiUiApplied,
+    TextToolUsed,
+    TextAnnotationCreated,
+    TextAnnotationEdited,
+    TextAnnotationDeleted,
+    GeometryPanelOpened,
+    RecentFileOpened,
+    LineShapeStarted,
+    LineShapeCommitted,
+    LineShapeDiscarded,
+    ShapePressCreatedNew,
+    ProtractorShown,
+    ProtractorRotated,
+    ProtractorMoved,
+    SelectCancelled,
+    AxesShapeDiscarded
 }
 
 public sealed class ToolArtefactCounters

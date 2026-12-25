@@ -35,8 +35,12 @@ public sealed class PptxConversion
     /// <summary>False for blank/failed conversions: the caller must
     /// not cache them, so the next open reconverts instead of
     /// serving a white deck forever.</summary>
-    public bool Cacheable => OpenSpeedLogic.PptxCacheable(
-        SlideCount, FailedSlides, BlankSlides)
+    // Same rule as OpenSpeedLogic.PptxCacheable in the main app,
+    // inlined so this assembly needs no main-app reference and
+    // no duplicate type crosses the DLL boundary.
+    public bool Cacheable =>
+        SlideCount > 0 && FailedSlides == 0
+        && BlankSlides < SlideCount
         && !(ShapesTotal > 0 && ShapesFailed * 10 > ShapesTotal);
     public int ShapesTotal => Slides.Sum(s => s.ShapesTotal);
     public int ShapesDrawn => Slides.Sum(s => s.ShapesDrawn);
@@ -840,6 +844,11 @@ internal static class PptxAnimationLogic
 /// </summary>
 public static class PptxService
 {
+    /// <summary>Stable contract with the main app loader
+    /// (Models/PptxContracts.cs in AnyInk): bump on both sides
+    /// if the ConvertToPdf surface changes.</summary>
+    public const int ContractVersion = 1;
+
     // Zip safety caps: generous for real decks, fatal for zip bombs.
     private const int MaxEntries = 2000;
     private const long MaxTotalUncompressed = 512L * 1024 * 1024;

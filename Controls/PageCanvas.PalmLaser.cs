@@ -217,9 +217,9 @@ public sealed partial class PageCanvas
         {
             return new Stroke
             {
-                Color = HighlighterColor,
+                Color = HighlighterModule.VisibleColour(HighlighterColor),
                 Width = InkPalette.ClampHighlighterThickness(HighlighterThickness),
-                Opacity = 0.45,
+                Opacity = HighlighterModule.Opacity,
                 IsHighlighter = true,
                 PressureSensitive = false,
                 Points = { new InkPoint(p.X, p.Y, pressure) }

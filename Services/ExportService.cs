@@ -179,6 +179,7 @@ public static class ExportService
                 using var gfx = XGraphics.FromPdfPage(page);
                 gfx.DrawRectangle(new XSolidBrush(XColor.FromArgb(255, r, g, b)),
                     0, 0, entry.WidthPt, entry.HeightPt);
+                if (entry.MathGrid) DrawMathGridPdf(gfx, entry);
                 DrawStrokes(gfx, pageStrokes);
                 continue;
             }
@@ -191,6 +192,21 @@ public static class ExportService
         string tmpPdf = outputPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
         try { output.Save(tmpPdf); File.Move(tmpPdf, outputPath, overwrite: true); }
         finally { try { if (File.Exists(tmpPdf)) File.Delete(tmpPdf); } catch { } }
+    }
+
+    /// <summary>Math grid background in exported PDF: minor/major
+    /// lines + optional centre axes, under the ink.</summary>
+    private static void DrawMathGridPdf(XGraphics gfx, PageEntry entry)
+    {
+        foreach (var line in AxesGridFillModule.GridLines(
+                     entry.WidthPt, entry.HeightPt, entry.MathGridAxes))
+        {
+            var (r, g, b) = AxesGridFillModule.GridColour(
+                entry.FillColor, line.Kind);
+            var pen = new XPen(XColor.FromArgb(255, r, g, b),
+                AxesGridFillModule.GridLineWidthPt(line.Kind));
+            gfx.DrawLine(pen, line.X1, line.Y1, line.X2, line.Y2);
+        }
     }
 
     private static void DrawStrokes(XGraphics gfx, IEnumerable<Stroke> strokes)
@@ -245,9 +261,101 @@ public static class ExportService
         }
     }
 
+
+    /// <summary>Text annotation on screen/PNG: glyphs only (box
+    /// outline is hit-test geometry, never drawn). Rotation from
+    /// the TL->TR edge so selection rotate keeps working. Font
+    /// stack includes Bangla-capable Windows fonts.</summary>
+    private static void DrawTextWpf(DrawingContext dc, Stroke stroke,
+                                    Brush brush, double scale)
+    {
+        if (string.IsNullOrEmpty(stroke.Text) ||
+            stroke.Points.Count < 4) return;
+        var tl = stroke.Points[0];
+        var tr = stroke.Points[1];
+        double boxW = Math.Max(10, Math.Sqrt(
+            Math.Pow(tr.X - tl.X, 2) + Math.Pow(tr.Y - tl.Y, 2)));
+        double angle = Math.Atan2(tr.Y - tl.Y, tr.X - tl.X) *
+                       180 / Math.PI;
+        double size = TextAnnotationModule.ClampSize(stroke.TextSize)
+                      * scale;
+        var typeface = new Typeface(
+            new FontFamily("Segoe UI, Nirmala UI, Hind Siliguri, " +
+                           "Noto Sans Bengali, Arial"),
+            FontStyles.Normal, FontWeights.SemiBold,
+            FontStretches.Normal);
+        var ft = new FormattedText(stroke.Text,
+            System.Globalization.CultureInfo.CurrentCulture,
+            FlowDirection.LeftToRight, typeface, size, brush, 1.0)
+        {
+            MaxTextWidth = boxW * scale,
+            LineHeight = size * 1.32,
+        };
+        dc.PushTransform(new RotateTransform(angle,
+            tl.X * scale, tl.Y * scale));
+        try { dc.DrawText(ft, new Point(tl.X * scale, tl.Y * scale)); }
+        finally { dc.Pop(); }
+    }
+
+    /// <summary>Text annotation in PDF export: wrapped lines,
+    /// rotation preserved. Segoe UI when the system resolver has
+    /// it (Bangla-capable via fallback on Windows), else Helvetica
+    /// so Latin text never silently disappears.</summary>
+    private static void DrawTextPdf(XGraphics gfx, Stroke shape,
+                                    XColor color)
+    {
+        if (string.IsNullOrEmpty(shape.Text) ||
+            shape.Points.Count < 4) return;
+        var tl = shape.Points[0];
+        var tr = shape.Points[1];
+        double boxW = Math.Max(10, Math.Sqrt(
+            Math.Pow(tr.X - tl.X, 2) + Math.Pow(tr.Y - tl.Y, 2)));
+        double angle = Math.Atan2(tr.Y - tl.Y, tr.X - tl.X) *
+                       180 / Math.PI;
+        double size = TextAnnotationModule.ClampSize(shape.TextSize);
+        XFont font;
+        try { font = new XFont("Segoe UI", size, XFontStyle.Bold); }
+        catch { font = new XFont("Helvetica", size, XFontStyle.Bold); }
+        var brush = new XSolidBrush(color);
+        var state = gfx.Save();
+        try
+        {
+            if (Math.Abs(angle) > 0.01)
+                gfx.RotateAtTransform(angle, new XPoint(tl.X, tl.Y));
+            double y = tl.Y;
+            foreach (string rawLine in shape.Text.Split('\n'))
+            {
+                string line = "";
+                foreach (string word in rawLine.Split(' '))
+                {
+                    string trial = line.Length == 0 ? word
+                        : line + " " + word;
+                    if (line.Length > 0 &&
+                        gfx.MeasureString(trial, font).Width > boxW)
+                    {
+                        gfx.DrawString(line, font, brush, tl.X, y,
+                            XStringFormats.TopLeft);
+                        y += size * 1.32;
+                        line = word;
+                    }
+                    else line = trial;
+                }
+                gfx.DrawString(line, font, brush, tl.X, y,
+                    XStringFormats.TopLeft);
+                y += size * 1.32;
+            }
+        }
+        finally { gfx.Restore(state); }
+    }
+
     /// <summary>Vector shape drawing for PDF export (line/arrow/rect/ellipse/triangle/axes).</summary>
     private static void DrawShapePdf(XGraphics gfx, Stroke shape, XColor color)
     {
+        if (shape.Kind == ShapeKind.Text)
+        {
+            DrawTextPdf(gfx, shape, color);
+            return;
+        }
         if (shape.Kind == ShapeKind.Stamp)
         {
             var brush = new XSolidBrush(color);
@@ -268,15 +376,51 @@ public static class ExportService
             return;
         }
         var pen = MakePen(color, shape.Width);
+        XSolidBrush? fillBrush = null;
+        if (shape.FillColor != null &&
+            AxesGridFillModule.IsFillable(shape.Kind))
+        {
+            var (fa, fr, fg, fb) = ParseColor(shape.FillColor);
+            fillBrush = new XSolidBrush(XColor.FromArgb(fa, fr, fg, fb));
+        }
         if (shape.Kind is ShapeKind.Ellipse or ShapeKind.Circle)
         {
             var (cx, cy, rx, ry) = ShapeGeometry.EllipseParams(shape);
             if (rx > 0 && ry > 0)
-                gfx.DrawEllipse(pen, cx - rx, cy - ry, rx * 2, ry * 2);
+            {
+                if (fillBrush != null)
+                    gfx.DrawEllipse(fillBrush, cx - rx, cy - ry, rx * 2, ry * 2);
+                if (!shape.NoStroke)
+                    gfx.DrawEllipse(pen, cx - rx, cy - ry, rx * 2, ry * 2);
+            }
             return;
         }
-        foreach (var seg in ShapeGeometry.Segments(shape))
-            gfx.DrawLine(pen, seg.X1, seg.Y1, seg.X2, seg.Y2);
+        if (fillBrush != null)
+        {
+            var poly = AxesGridFillModule.FillPolygon(shape);
+            if (poly.Count >= 3)
+                gfx.DrawPolygon(fillBrush,
+                    poly.Select(q => new XPoint(q.X, q.Y)).ToArray(),
+                    XFillMode.Winding);
+        }
+        if (!shape.NoStroke)
+            foreach (var seg in ShapeGeometry.Segments(shape))
+                gfx.DrawLine(pen, seg.X1, seg.Y1, seg.X2, seg.Y2);
+        if (!shape.NoStroke && shape.Kind == ShapeKind.Axes)
+        {
+            var bb = ShapeGeometry.Bounds(shape);
+            var font = new XFont("Helvetica", 13,
+                XFontStyle.Bold | XFontStyle.Italic);
+            var brush2 = new XSolidBrush(color);
+            var fmt = new XStringFormat
+            {
+                Alignment = XStringAlignment.Center,
+                LineAlignment = XLineAlignment.Center
+            };
+            gfx.DrawString("X", font, brush2, bb.MaxX + 12, bb.MaxY, fmt);
+            gfx.DrawString("Y", font, brush2, bb.MinX, bb.MinY - 12, fmt);
+            gfx.DrawString("O", font, brush2, bb.MinX - 11, bb.MaxY + 11, fmt);
+        }
     }
 
     private static XPen MakePen(XColor color, double width) =>
@@ -366,6 +510,11 @@ public static class ExportService
             }
             return;
         }
+        if (stroke.Kind == ShapeKind.Text)
+        {
+            DrawTextWpf(dc, stroke, brush, scale);
+            return;
+        }
         if (stroke.IsShape)
         {
             var shapePen = new Pen(brush, Math.Max(0.25, stroke.Width * scale))
@@ -375,17 +524,61 @@ public static class ExportService
                 LineJoin = PenLineJoin.Round
             };
             shapePen.Freeze();
+            Brush? fillBrush = null;
+            if (stroke.FillColor != null &&
+                AxesGridFillModule.IsFillable(stroke.Kind))
+            {
+                var (fa, fr, fg, fb) = ParseColor(stroke.FillColor);
+                fillBrush = new SolidColorBrush(
+                    Color.FromArgb(fa, fr, fg, fb));
+                fillBrush.Freeze();
+            }
             if (stroke.Kind is ShapeKind.Ellipse or ShapeKind.Circle)
             {
                 var (cx, cy, rx, ry) = ShapeGeometry.EllipseParams(stroke);
                 if (rx > 0 && ry > 0)
-                    dc.DrawEllipse(null, shapePen, new Point(cx * scale, cy * scale), rx * scale, ry * scale);
+                    dc.DrawEllipse(fillBrush, stroke.NoStroke ? null : shapePen, new Point(cx * scale, cy * scale), rx * scale, ry * scale);
             }
             else
             {
-                foreach (var seg in ShapeGeometry.Segments(stroke))
-                    dc.DrawLine(shapePen, new Point(seg.X1 * scale, seg.Y1 * scale),
-                                new Point(seg.X2 * scale, seg.Y2 * scale));
+                if (fillBrush != null)
+                {
+                    var poly = AxesGridFillModule.FillPolygon(stroke);
+                    if (poly.Count >= 3)
+                    {
+                        var geo = new StreamGeometry();
+                        using (var ctx = geo.Open())
+                        {
+                            ctx.BeginFigure(new Point(poly[0].X * scale, poly[0].Y * scale), true, true);
+                            ctx.PolyLineTo(poly.Skip(1).Select(q =>
+                                new Point(q.X * scale, q.Y * scale)).ToList(), true, false);
+                        }
+                        geo.Freeze();
+                        dc.DrawGeometry(fillBrush, null, geo);
+                    }
+                }
+                if (!stroke.NoStroke)
+                    foreach (var seg in ShapeGeometry.Segments(stroke))
+                        dc.DrawLine(shapePen, new Point(seg.X1 * scale, seg.Y1 * scale),
+                                    new Point(seg.X2 * scale, seg.Y2 * scale));
+                if (!stroke.NoStroke && stroke.Kind == ShapeKind.Axes)
+                {
+                    var bb2 = ShapeGeometry.Bounds(stroke);
+                    double size = Math.Clamp(13 * scale, 8, 60);
+                    var typeface = new Typeface(new FontFamily("Segoe UI"),
+                        FontStyles.Italic, FontWeights.Bold, FontStretches.Normal);
+                    void Label(string text, double xPt, double yPt)
+                    {
+                        var ft = new FormattedText(text,
+                            System.Globalization.CultureInfo.InvariantCulture,
+                            FlowDirection.LeftToRight, typeface, size, brush, 1.0);
+                        dc.DrawText(ft, new Point(xPt * scale - ft.Width / 2,
+                                                  yPt * scale - ft.Height / 2));
+                    }
+                    Label("X", bb2.MaxX + 12, bb2.MaxY);
+                    Label("Y", bb2.MinX, bb2.MinY - 12);
+                    Label("O", bb2.MinX - 11, bb2.MaxY + 11);
+                }
             }
             return;
         }

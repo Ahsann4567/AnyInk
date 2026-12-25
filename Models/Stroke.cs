@@ -15,7 +15,10 @@ public enum ToolKind
     /// their meaning in persisted settings).</summary>
     Lasso,
     /// <summary>Tap-to-place stamp (star/check/...), appended v0.6.0.</summary>
-    Stamp
+    Stamp,
+    /// <summary>Tap page, type a text annotation (Gemini trial,
+    /// appended: old values keep their meaning).</summary>
+    Text
 }
 
 /// <summary>How the eraser removes ink (persisted).</summary>
@@ -81,7 +84,11 @@ public enum ShapeKind
     Stamp,
     /// <summary>Table grid; Points are its four box corners
     /// (TL, TR, BR, BL), TableRows/TableCols on the stroke.</summary>
-    Table
+    Table,
+    /// <summary>Text annotation; Points are its four box corners
+    /// (TL, TR, BR, BL), Text/TextSize on the stroke. Appended
+    /// (Gemini trial): old autosaves/.ink load unchanged.</summary>
+    Text
 }
 
 /// <summary>Note-style pen types. FIXED decision (v0.7.4): every
@@ -149,6 +156,13 @@ public sealed class Stroke
     /// <summary>Colour as #AARRGGBB.</summary>
     public string Color { get; set; } = "#FFDC2626";
 
+    /// <summary>Shape fill colour #AARRGGBB, separate from stroke
+    /// Color. Null = no fill (default; old files load unfilled).</summary>
+    public string? FillColor { get; set; }
+    /// <summary>Shape outline off (Stroke checkbox unticked):
+    /// fill-only shape. Old files default false = stroke on.</summary>
+    public bool NoStroke { get; set; }
+
     /// <summary>Stroke width in PDF points (before pressure modulation).</summary>
     public double Width { get; set; } = 3;
 
@@ -184,6 +198,14 @@ public sealed class Stroke
     public List<double> TableRowPositions { get; set; } = new();
     public List<double> TableColPositions { get; set; } = new();
 
+    /// <summary>Text annotation body (only when Kind == Text;
+    /// null in every older file).</summary>
+    public string? Text { get; set; }
+
+    /// <summary>Text annotation font size in page points
+    /// (only when Kind == Text).</summary>
+    public double TextSize { get; set; } = 28;
+
     [JsonIgnore]
     public InkProfile Profile =>
         Pen == PenType.Brush ? InkProfile.Brush : InkProfile.Standard;
@@ -201,7 +223,7 @@ public sealed class Stroke
 
     [JsonIgnore]
     public double EffectiveOpacity => IsHighlighterInk
-        ? Math.Clamp(Opacity, 0.05, 1.0)
+        ? Math.Clamp(Math.Max(Opacity, HighlighterModule.Opacity), 0.05, 1.0)
         : 1.0;
 
     [JsonIgnore]
@@ -224,6 +246,8 @@ public sealed class Stroke
             PageId = PageId,
             Kind = Kind,
             Color = Color,
+            FillColor = FillColor,
+            NoStroke = NoStroke,
             Width = Width,
             Opacity = Opacity,
             IsHighlighter = IsHighlighter,
@@ -234,6 +258,8 @@ public sealed class Stroke
             TableCols = TableCols,
             TableRowPositions = new List<double>(TableRowPositions),
             TableColPositions = new List<double>(TableColPositions),
+            Text = Text,
+            TextSize = TextSize,
             Points = points
         };
     }
@@ -249,6 +275,7 @@ public sealed class Stroke
         PageId = PageId,
         Kind = Kind,
         Color = Color,
+        FillColor = FillColor,
         Width = Width,
         Opacity = Opacity,
         IsHighlighter = IsHighlighter,
@@ -259,6 +286,8 @@ public sealed class Stroke
         TableCols = TableCols,
         TableRowPositions = new List<double>(TableRowPositions),
         TableColPositions = new List<double>(TableColPositions),
+        Text = Text,
+        TextSize = TextSize,
         Points = new List<InkPoint>()
     };
 }

@@ -257,6 +257,14 @@ public sealed class EraseSessionEngine
         double r, EraserGeometry.StrokeSegmentIndex? index = null)
     {
         double r2 = r * r;
+        if (st.Kind == ShapeKind.Text)
+        {
+            var b = ShapeGeometry.Bounds(st);
+            return bx >= b.MinX - r && ax <= b.MaxX + r &&
+                   by >= b.MinY - r && ay <= b.MaxY + r ||
+                   ax >= b.MinX - r && bx <= b.MaxX + r &&
+                   ay >= b.MinY - r && by <= b.MaxY + r;
+        }
         if (st.Kind != ShapeKind.Freehand)
         {
             foreach (var seg in ShapeGeometry.Segments(st))

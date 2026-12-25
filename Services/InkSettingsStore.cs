@@ -88,6 +88,10 @@ public sealed class InkSettings
     /// <summary>Stamp half-size (own slider, wide range).</summary>
     public double StampSize { get; set; } = InkPalette.StampSizeDefault;
 
+    /// <summary>Text annotation default size (Gemini trial).</summary>
+    public double TextSize { get; set; } =
+        TextAnnotationModule.DefaultSize;
+
     /// <summary>Last selection flavour: Lasso (priority) or Rectangle.</summary>
     public bool SelectionLasso { get; set; } = true;
 
@@ -107,6 +111,8 @@ public sealed class InkSettings
     public bool DiagnosticsEnabled { get; set; } = true;
     public bool PrefetchEnabled { get; set; } = true;
     public bool InkPolishEnabled { get; set; } = true;
+    /// <summary>Theme: Light / Dark / System (follow Windows).</summary>
+    public string ThemeMode { get; set; } = "Light";
 
     /// <summary>Apply the one-time pen-default restore (see
     /// <see cref="PenThicknessDefaultRestored"/>). Only the exact
@@ -166,6 +172,8 @@ public sealed class InkSettings
         if (!Enum.IsDefined(EraserMode)) EraserMode = EraserMode.Partial;
         if (!Enum.IsDefined(Stamp)) Stamp = StampKind.Star;
         StampSize = InkPalette.ClampStampSize(StampSize);
+        TextSize = TextAnnotationModule.ClampSize(TextSize);
+        ThemeMode = ThemeModule.Parse(ThemeMode).ToString();
         return this;
     }
 }
@@ -179,9 +187,11 @@ public static class InkSettingsStore
     {
         try
         {
-            if (!File.Exists(FilePath)) return new InkSettings().Normalized();
+            string source = File.Exists(FilePath) ? FilePath
+                : FilePath + ".bak";
+            if (!File.Exists(source)) return new InkSettings().Normalized();
             var settings = JsonSerializer.Deserialize<InkSettings>(
-                File.ReadAllText(FilePath));
+                File.ReadAllText(source));
             return (settings ?? new InkSettings())
                 .ApplyPenDefaultRestore().Normalized();
         }
@@ -193,9 +203,22 @@ public static class InkSettingsStore
         try
         {
             Directory.CreateDirectory(AnnotationStore.AppDataDir);
-            string tmp = FilePath + ".tmp";
-            File.WriteAllText(tmp, JsonSerializer.Serialize(settings.Normalized()));
-            File.Move(tmp, FilePath, overwrite: true);
+            string tmp = FilePath + "." +
+                Guid.NewGuid().ToString("N") + ".tmp";
+            try
+            {
+                AnnotationStore.WriteTextDurable(tmp,
+                    JsonSerializer.Serialize(settings.Normalized()));
+                if (File.Exists(FilePath))
+                    File.Replace(tmp, FilePath, FilePath + ".bak");
+                else
+                    File.Move(tmp, FilePath);
+            }
+            finally
+            {
+                try { if (File.Exists(tmp)) File.Delete(tmp); }
+                catch { }
+            }
         }
         catch { /* best-effort: never crash over a settings write */ }
     }

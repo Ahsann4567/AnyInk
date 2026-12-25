@@ -77,7 +77,6 @@ public partial class MainWindow
             UpdateLayout();
             Canvas?.ShiftOffset(0, 0);
             _lastClockColourAt = DateTime.MinValue;
-            _lastGlassAt = DateTime.MinValue;
             UpdateClockColour();
             UpdateToolbarGlass();
             Canvas?.InvalidateVisual();

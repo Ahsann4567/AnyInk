@@ -28,7 +28,11 @@ public sealed partial class PageCanvas
             _rulerGrabOffset = new Point(pos.X - _rulerCenter.X, pos.Y - _rulerCenter.Y);
             return true;
         }
-        if (_protractorVisible && (pos - _protractorCenter).Length <= 30)
+        if (_protractorVisible && ProtractorModule.NearRotateHandle(
+                _protractorCenter.X, _protractorCenter.Y, _protractorAngleDeg, pos.X, pos.Y))
+        { _drag = DragMode.ProtractorRotate; return true; }
+        if (_protractorVisible && ProtractorModule.NearHub(
+                _protractorCenter.X, _protractorCenter.Y, pos.X, pos.Y))
         {
             _drag = DragMode.ProtractorMove;
             _protractorGrabOffset = new Point(pos.X - _protractorCenter.X, pos.Y - _protractorCenter.Y);
@@ -179,8 +183,10 @@ public sealed partial class PageCanvas
             { _rulerCenter = new Point(gp.X - _rulerGrabOffset.X, gp.Y - _rulerGrabOffset.Y); InvalidateVisual(); }
             else if (_drag == DragMode.RulerRotate)
             { _rulerAngleDeg = Math.Atan2(gp.Y - _rulerCenter.Y, gp.X - _rulerCenter.X) * 180 / Math.PI; InvalidateVisual(); }
-            else if (_drag == DragMode.ProtractorMove)
+            else if (_drag == DragMode.ProtractorMove && !_touchEditing)
             { _protractorCenter = new Point(gp.X - _protractorGrabOffset.X, gp.Y - _protractorGrabOffset.Y); InvalidateVisual(); }
+            else if (_drag == DragMode.ProtractorRotate && !_touchEditing)
+            { _protractorAngleDeg = ProtractorModule.AngleFromHandle(_protractorCenter.X, _protractorCenter.Y, gp.X, gp.Y); InvalidateVisual(); }
             e.Handled = true;
             return;
         }
@@ -290,7 +296,7 @@ public sealed partial class PageCanvas
             _geoStylusId = null;
             if (_geoDrag != GeoDrag.None) GeometryMouseUp(e.GetPosition(this));
             else if (_drag is DragMode.RulerMove or DragMode.RulerRotate
-                     or DragMode.ProtractorMove) _drag = DragMode.None;
+                     or DragMode.ProtractorMove or DragMode.ProtractorRotate) _drag = DragMode.None;
             e.Handled = true;
             return;
         }
@@ -370,6 +376,25 @@ public sealed partial class PageCanvas
             _pointerOwner.Release();
             _stylusDown = false;
         }
+        else if (!_releasingCapture &&
+            _drag is DragMode.SelectRect or DragMode.SelectLasso)
+        {
+            CancelOverlayPaint();
+            if (_drag == DragMode.SelectRect) FinishRect();
+            else FinishLasso();
+            _drag = DragMode.None;
+            _pointerOwner.Release();
+            _stylusDown = false;
+        }
+        else if (!_releasingCapture &&
+            _drag is DragMode.RulerMove or DragMode.RulerRotate
+                or DragMode.ProtractorMove or DragMode.ProtractorRotate or DragMode.Laser)
+        {
+            _drag = DragMode.None;
+            _pointerOwner.Release();
+            _stylusDown = false;
+            InvalidateVisual();
+        }
         else if (_drag == DragMode.None) _stylusDown = false;
         if (!_releasingCapture)
         {
@@ -429,7 +454,7 @@ public sealed partial class PageCanvas
         // mouse duplicate must not restart it or start another.
         if (_touchEditing
             || _drag is DragMode.RulerMove or DragMode.RulerRotate
-                or DragMode.ProtractorMove)
+                or DragMode.ProtractorMove or DragMode.ProtractorRotate)
         { e.Handled = true; return; }
         // Second finger (promoted mouse) landing far from the
         // current transform/select/shape drag: finish/cancel that
@@ -489,7 +514,7 @@ public sealed partial class PageCanvas
         // would steal the next toolbar/tab tap.
         if (PageSwapPending && Tool is ToolKind.Pen or ToolKind.Highlighter
                 or ToolKind.Shapes or ToolKind.Eraser or ToolKind.Select
-                or ToolKind.Lasso or ToolKind.Stamp)
+                or ToolKind.Lasso or ToolKind.Stamp or ToolKind.Text)
         {
             _drag = DragMode.None;
             e.Handled = true;
@@ -540,7 +565,12 @@ public sealed partial class PageCanvas
             _rulerGrabOffset = new Point(pos.X - _rulerCenter.X, pos.Y - _rulerCenter.Y);
         }
         else if (Tool != ToolKind.Laser && _protractorVisible &&
-                 (pos - _protractorCenter).Length <= 16)
+                 ProtractorModule.NearRotateHandle(_protractorCenter.X, _protractorCenter.Y, _protractorAngleDeg, pos.X, pos.Y))
+        {
+            _drag = DragMode.ProtractorRotate;
+        }
+        else if (Tool != ToolKind.Laser && _protractorVisible &&
+                 ProtractorModule.NearHub(_protractorCenter.X, _protractorCenter.Y, pos.X, pos.Y))
         {
             _drag = DragMode.ProtractorMove;
             _protractorGrabOffset = new Point(pos.X - _protractorCenter.X, pos.Y - _protractorCenter.Y);
@@ -549,7 +579,7 @@ public sealed partial class PageCanvas
         {
             if (Tool is ToolKind.Pen or ToolKind.Highlighter
                     or ToolKind.Shapes or ToolKind.Eraser or ToolKind.Lasso
-                    or ToolKind.Stamp)
+                    or ToolKind.Stamp or ToolKind.Text)
                 WritingStarted?.Invoke(this, EventArgs.Empty);
             switch (Tool)
             {
@@ -586,6 +616,9 @@ public sealed partial class PageCanvas
                 }
                 case ToolKind.Stamp:
                     PlaceStamp(pos);
+                    break;
+                case ToolKind.Text:
+                    RequestTextTap(pos);
                     break;
                 case ToolKind.Eraser:
                     _drag = DragMode.Erase;

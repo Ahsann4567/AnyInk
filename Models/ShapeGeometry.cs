@@ -51,6 +51,19 @@ public static class ShapeGeometry
             return StampGeometry.Segments(s);
         if (s.Kind == ShapeKind.Table)
             return TableSegments(s);
+        if (s.Kind == ShapeKind.Text && s.Points.Count >= 4)
+        {
+            // Box outline for hit/lasso/erase only; renderers draw
+            // the glyphs, never this outline.
+            var q = s.Points;
+            return new List<Seg>
+            {
+                new(q[0].X, q[0].Y, q[1].X, q[1].Y),
+                new(q[1].X, q[1].Y, q[2].X, q[2].Y),
+                new(q[2].X, q[2].Y, q[3].X, q[3].Y),
+                new(q[3].X, q[3].Y, q[0].X, q[0].Y),
+            };
+        }
         var a = s.Points[0];
         var b = s.Points[1];
         double minX = Math.Min(a.X, b.X), maxX = Math.Max(a.X, b.X);
@@ -130,6 +143,14 @@ public static class ShapeGeometry
                 segs.AddRange(ArrowHead(ox, oy, maxX, oy, HeadSize(s)));
                 segs.Add(new Seg(ox, oy, ox, minY));
                 segs.AddRange(ArrowHead(ox, oy, ox, minY, HeadSize(s)));
+                // Ticks every 36pt + origin cross (X-Y axis shape).
+                double tick = Math.Max(4, Math.Min(9, s.Width * 2.2));
+                foreach (double t in AxesGridFillModule.AxisTicks(maxX - ox))
+                    segs.Add(new Seg(ox + t, oy - tick / 2, ox + t, oy + tick / 2));
+                foreach (double t in AxesGridFillModule.AxisTicks(oy - minY))
+                    segs.Add(new Seg(ox - tick / 2, oy - t, ox + tick / 2, oy - t));
+                segs.Add(new Seg(ox - tick / 2, oy, ox + tick / 2, oy));
+                segs.Add(new Seg(ox, oy - tick / 2, ox, oy + tick / 2));
                 break;
             }
             case ShapeKind.Ellipse:
@@ -271,9 +292,10 @@ public static class ShapeGeometry
         const double minGap = 0.015;
         if (index > 0 && index < fractions.Count - 1)
         {
-            fractions[index] = Math.Clamp(target,
-                fractions[index - 1] + minGap,
-                fractions[index + 1] - minGap);
+            double lo = fractions[index - 1];
+            double hi = fractions[index + 1];
+            double gap = Math.Min(minGap, Math.Max(0, (hi - lo) / 2));
+            fractions[index] = Math.Clamp(target, lo + gap, hi - gap);
             return;
         }
         // Border: shift the two edge corners along the axis by the
@@ -436,7 +458,7 @@ public static class ShapeGeometry
         if (s.Kind is ShapeKind.Rectangle or ShapeKind.Square or ShapeKind.Trapezoid
                 or ShapeKind.Ellipse or ShapeKind.Circle
                 or ShapeKind.Triangle or ShapeKind.RightTriangle
-                or ShapeKind.Stamp)
+                or ShapeKind.Stamp or ShapeKind.Text)
         {
             var b = Bounds(s);
             return x >= b.MinX && x <= b.MaxX && y >= b.MinY && y <= b.MaxY;

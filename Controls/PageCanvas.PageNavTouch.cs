@@ -47,19 +47,19 @@ public sealed partial class PageCanvas
         }
         else if (shift)
         {
-            RequestWheelPageChange(e.Delta < 0 ? 1 : -1); // Shift+wheel = direct slide change
+            RequestWheelPageChange(e.Delta); // Shift+wheel = direct slide change
         }
         else
         {
             double pageH = PageSizePt.Height * ViewScale;
             if (LockMode == MoveLock.Locked)
             {
-                RequestWheelPageChange(e.Delta < 0 ? 1 : -1);
+                RequestWheelPageChange(e.Delta);
             }
             else if (pageH <= ActualHeight + 1)
             {
                 // Whole page fits: wheel changes the slide directly.
-                RequestWheelPageChange(e.Delta < 0 ? 1 : -1);
+                RequestWheelPageChange(e.Delta);
             }
             else
             {
@@ -71,29 +71,34 @@ public sealed partial class PageCanvas
                 double minY = ActualHeight - pageH;            // bottom edge flush
                 if (e.Delta < 0 && ViewOffset.Y <= minY + 0.5)
                 {
-                    RequestWheelPageChange(1);
+                    RequestWheelPageChange(e.Delta);
                 }
                 else if (e.Delta > 0 && ViewOffset.Y >= maxY - 0.5)
                 {
-                    RequestWheelPageChange(-1);
+                    RequestWheelPageChange(e.Delta);
                 }
                 else
                 {
                     double newY = Math.Clamp(ViewOffset.Y + e.Delta, minY, maxY);
                     ViewOffset = ClampedOffset(new Point(ViewOffset.X, newY));
-                    NotifyViewChanged();
+                    // Frame-coalesced: rapid wheel notches update
+                    // the offset every time but paint/notify once
+                    // per frame (weak-PC scroll hitch).
+                    RequestPanNotify();
                 }
             }
         }
         e.Handled = true;
     }
 
-    private void RequestWheelPageChange(int direction)
+    private void RequestWheelPageChange(int delta)
     {
-        // Cooldown so one flick does not skip many slides.
-        if ((DateTime.UtcNow - _lastWheelPageChange).TotalMilliseconds < 350) return;
-        _lastWheelPageChange = DateTime.UtcNow;
-        PageChangeRequested?.Invoke(direction);
+        // Delta accumulator + 90ms cooldown (SlideSpeedPolicy):
+        // one notch flips one slide, trackpad deltas add up, a
+        // fast flick flips again promptly instead of hitting
+        // the old flat 350ms ignore window.
+        int direction = _wheelSlides.Add(delta, NowMs);
+        if (direction != 0) PageChangeRequested?.Invoke(direction);
     }
 
     // ----- Touch: the selected tool decides what one finger does.
@@ -129,6 +134,13 @@ public sealed partial class PageCanvas
             _touchWriting = false;
             _touchWritingId = null;
             PlaceStamp(pos);
+            return;
+        }
+        if (Tool == ToolKind.Text)
+        {
+            _touchWriting = false;
+            _touchWritingId = null;
+            RequestTextTap(pos);
             return;
         }
         if (Tool == ToolKind.Eraser)
@@ -493,10 +505,13 @@ public sealed partial class PageCanvas
                 or DragMode.SelectLasso or DragMode.SelectMove
                 or DragMode.SelectScale or DragMode.SelectRotate
                 or DragMode.TableLine or DragMode.RulerMove
-                or DragMode.RulerRotate or DragMode.ProtractorMove)
+                or DragMode.RulerRotate or DragMode.ProtractorMove or DragMode.ProtractorRotate)
         {
             _touchEditing = true;
             _touchId = e.TouchDevice.Id;
+            if (_drag is DragMode.ProtractorMove or DragMode.ProtractorRotate
+                or DragMode.RulerMove or DragMode.RulerRotate)
+                _geoStylusId = null; // single owner, no kapa-kapi
             if (_drag == DragMode.Shape && _liveStroke != null)
                 ShapeDragTo(pos);
             return;
@@ -791,6 +806,8 @@ public sealed partial class PageCanvas
                 { _rulerAngleDeg = Math.Atan2(pos.Y - _rulerCenter.Y, pos.X - _rulerCenter.X) * 180 / Math.PI; InvalidateVisual(); }
                 else if (_drag == DragMode.ProtractorMove)
                 { _protractorCenter = new Point(pos.X - _protractorGrabOffset.X, pos.Y - _protractorGrabOffset.Y); InvalidateVisual(); }
+                else if (_drag == DragMode.ProtractorRotate)
+                { _protractorAngleDeg = ProtractorModule.AngleFromHandle(_protractorCenter.X, _protractorCenter.Y, pos.X, pos.Y); InvalidateVisual(); }
                 else SelectDragTo(pos);
             }
             return;
@@ -897,7 +914,8 @@ public sealed partial class PageCanvas
         _palm.Reset();
         var action = FingerLogic.Decide(Tool, 1, StylusWriting,
                                         PageSwapPending);
-        if (action == FingerAction.Ink && GeometryAllowsInkAt(contact.Pos))
+        if (action == FingerAction.Ink && Tool != ToolKind.Text &&
+            GeometryAllowsInkAt(contact.Pos))
         {
             LogInput($"touch resume remaining id={id}", force: true);
             BeginTouchInk(contact.Pos, contact.Size, id);
@@ -992,7 +1010,7 @@ public sealed partial class PageCanvas
             TrackTouchRemove(e.TouchDevice.Id);
             e.TouchDevice.Capture(null);
             if (_drag is DragMode.RulerMove or DragMode.RulerRotate
-                or DragMode.ProtractorMove)
+                or DragMode.ProtractorMove or DragMode.ProtractorRotate)
                 _drag = DragMode.None;
             else if (_drag == DragMode.Shape)
             {

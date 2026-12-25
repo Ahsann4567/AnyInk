@@ -217,6 +217,17 @@ public static class SessionStore
             .Take(MaxEntries)
             .ToList();
 
+        string? activeKey = data.ActiveTabIndex >= 0
+            && data.Tabs != null
+            && data.ActiveTabIndex < data.Tabs.Count
+            && data.Tabs[data.ActiveTabIndex] != null
+            && !string.IsNullOrWhiteSpace(data.Tabs[data.ActiveTabIndex].Path)
+            ? TabKey(new SessionTab
+              {
+                  Kind = NormalizeKind(data.Tabs[data.ActiveTabIndex].Kind),
+                  Path = data.Tabs[data.ActiveTabIndex].Path.Trim(),
+              })
+            : null;
         var seenTabs = new HashSet<string>(StringComparer.Ordinal);
         var tabs = new List<SessionTab>();
         foreach (var tab in data.Tabs ?? new List<SessionTab>())
@@ -248,6 +259,11 @@ public static class SessionStore
             if (tabs.Count >= MaxTabs) break;
         }
         data.Tabs = tabs;
+        if (activeKey != null)
+        {
+            data.ActiveTabIndex = tabs.FindIndex(
+                t => TabKey(t) == activeKey);
+        }
 
         if (data.ActiveTabIndex < 0 || data.ActiveTabIndex >= tabs.Count)
         {

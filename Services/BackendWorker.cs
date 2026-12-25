@@ -282,7 +282,7 @@ public static class BackendWorker
         catch { }
         using var server = new NamedPipeServerStream(pipeName,
             PipeDirection.InOut, 1, PipeTransmissionMode.Byte,
-            PipeOptions.Asynchronous);
+            PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
         server.WaitForConnection();
         while (true)
         {
@@ -362,10 +362,10 @@ public static class BackendWorker
                 // autosave/export stay BelowNormal.
                 try { Process.GetCurrentProcess().PriorityClass =
                           ProcessPriorityClass.Normal; } catch { }
-                PptxConversion converted;
+                Models.PptxConversionResult converted;
                 try
                 {
-                    converted = PptxService.ConvertToPdf(
+                    converted = PptxDllLoader.ConvertToPdf(
                         job.SourcePath, job.WeakPc);
                 }
                 finally
@@ -389,8 +389,8 @@ public static class BackendWorker
                 // info-log backlog guard).
                 ErrorLog.AppendInfo(
                     "PPTX conversion per-slide:\n" + string.Join(
-                        "\n", converted.Slides.Select(d => d.Summary())),
-                    "PptxService.ConvertToPdf (worker)");
+                        "\n", converted.SlideSummaries),
+                    "PptxDllLoader.ConvertToPdf (worker)");
                 return;
             }
             default:

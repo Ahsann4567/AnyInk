@@ -71,9 +71,14 @@ public static class PerfPolicy
         && !otherContactDown && !eyedropperArmed && !geometryActive;
 
     /// <summary>Dock icons never move on hover/press (teacher rule):
-    /// every icon fixed, only the selected one rises a little and
-    /// stays until another is selected.</summary>
-    public const double SelectedIconRiseDip = -4.0;
+    /// every icon fixed, only the selected one rises slightly above
+    /// the others while staying inside the toolbar shade. The dock
+    /// gives a 40 DIP button about 13 DIP of space above it (border,
+    /// top padding, centring and margin), so a 6 DIP rise puts it
+    /// near the top border without crossing it. It stays there until
+    /// another is selected. RenderTransform only, layout fixed,
+    /// Tier0: instant, no animation cost.</summary>
+    public const double SelectedIconRiseDip = -6.0;
     public static double DockIconScale(bool selected, bool hovered,
                                        bool pressed) => 1.0;
     public static double DockIconRise(bool selected, bool hovered,

@@ -61,6 +61,18 @@ public static class FullscreenTransitionModule
     /// <summary>DIP rect -> physical pixels for one SetWindowPos.
     /// Edges are rounded independently so a monitor rect maps to
     /// exactly rcMonitor with no 1px black seam at any DPI.</summary>
+    /// <summary>Clamp restored bounds inside monitor: exit must never
+    /// land partly off-screen (log: 182,182 1936x1048 on 1920x1080).</summary>
+    public static (double L,double T,double W,double H) ClampBounds(
+        double l,double t,double w,double h,
+        double ml,double mt,double mw,double mh)
+    {
+        if (mw<=0||mh<=0) return (l,t,Math.Max(320,w),Math.Max(240,h));
+        w=Math.Clamp(w,320,mw); h=Math.Clamp(h,240,mh);
+        l=Math.Clamp(l,ml,ml+mw-w); t=Math.Clamp(t,mt,mt+mh-h);
+        return (l,t,w,h);
+    }
+
     public static (int X, int Y, int Width, int Height) PhysicalBounds(
         double leftDip, double topDip, double widthDip, double heightDip,
         double dpiScaleX, double dpiScaleY)

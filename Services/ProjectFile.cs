@@ -206,8 +206,9 @@ public static class ProjectFile
         try
         {
             using (var stream = File.Create(tmp))
-            using (var zip = new ZipArchive(stream, ZipArchiveMode.Create))
             {
+              using (var zip = new ZipArchive(stream, ZipArchiveMode.Create, leaveOpen: true))
+              {
                 data.Manifest.Format = FormatName;
                 data.Manifest.Version = CurrentVersion;
                 // Never write metadata our own loader would reject.
@@ -233,6 +234,8 @@ public static class ProjectFile
                     if (bare.Length == 0 || bytes.Length == 0) continue;
                     WriteEntry(zip, PageImagesPrefix + bare, bytes);
                 }
+              }
+              stream.Flush(flushToDisk: true);
             }
             File.Move(tmp, full, overwrite: true);
         }
@@ -346,13 +349,16 @@ public static class ProjectFile
         string? annotationsJson =
             ReadEntry(zip, AnnotationsEntry, MaxAnnotationsBytes) is { } ab
                 ? Encoding.UTF8.GetString(ab) : null;
-        var loaded = AnnotationStore.ParseDocument(annotationsJson,
-                                                   originalSizes)
+        var parsedAnnotations = AnnotationStore.ParseDocument(
+            annotationsJson, originalSizes);
+        var loaded = parsedAnnotations
                      ?? new LoadedAnnotations(
                          PageSequence.Default(originalSizes),
                          new List<Stroke>());
         if (annotationsJson == null)
             warnings.Add("Annotations were missing; opened the document only.");
+        else if (parsedAnnotations == null)
+            warnings.Add("Annotations in this project are damaged and could not be read. The document opened without ink; saving will replace the damaged annotations.");
 
         var images = new Dictionary<string, byte[]>(
             StringComparer.OrdinalIgnoreCase);

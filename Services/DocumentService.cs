@@ -174,7 +174,7 @@ public static class DocumentService
         }
         else
         {
-            var local = PptxService.ConvertToPdf(path, weak);
+            var local = PptxDllLoader.ConvertToPdf(path, weak);
             pdfBytes = local.PdfBytes;
             cacheable = local.Cacheable;
             diagDetail =
@@ -188,7 +188,7 @@ public static class DocumentService
                 $"cacheable={local.Cacheable}";
             ErrorLog.AppendInfo(
                 "PPTX converted in " + diagDetail + "\nper-slide:\n" +
-                string.Join("\n", local.Slides.Select(d => d.Summary())),
+                string.Join("\n", local.SlideSummaries),
                 "DocumentService.OpenPptx");
         }
         DiagnosticsLog.PptxConversion(diagDetail);
@@ -383,6 +383,48 @@ public static class DocumentService
             for (int y = 0; y < heightPx; y++)
                 System.Runtime.InteropServices.Marshal.Copy(
                     row, 0, IntPtr.Add(buffer, y * stride), row.Length);
+            if (entry.MathGrid)
+            {
+                // Math grid background baked into the page bitmap:
+                // canvas, thumbnail and PNG export all show it,
+                // shapes/ink draw over it. Not ink, never erased.
+                double sx = widthPx / Math.Max(1, entry.WidthPt);
+                double sy = heightPx / Math.Max(1, entry.HeightPt);
+                {
+                    void Plot(int x, int y, byte pr, byte pg, byte pb)
+                    {
+                        if (x < 0 || y < 0 || x >= widthPx || y >= heightPx) return;
+                        IntPtr px = IntPtr.Add(buffer, y * stride + x * 4);
+                        System.Runtime.InteropServices.Marshal.WriteByte(px, 0, pb);
+                        System.Runtime.InteropServices.Marshal.WriteByte(px, 1, pg);
+                        System.Runtime.InteropServices.Marshal.WriteByte(px, 2, pr);
+                        System.Runtime.InteropServices.Marshal.WriteByte(px, 3, 255);
+                    }
+                    foreach (var line in Models.AxesGridFillModule.GridLines(
+                                 entry.WidthPt, entry.HeightPt, entry.MathGridAxes))
+                    {
+                        var (gr, gg, gb) = Models.AxesGridFillModule
+                            .GridColour(entry.FillColor, line.Kind);
+                        int thick = Math.Max(1, (int)Math.Round(
+                            Models.AxesGridFillModule
+                                .GridLineWidthPt(line.Kind) * sx));
+                        if (Math.Abs(line.X1 - line.X2) < 0.01)
+                        {
+                            int x = (int)Math.Round(line.X1 * sx);
+                            for (int y = 0; y < heightPx; y++)
+                                for (int t = 0; t < thick; t++)
+                                    Plot(x + t, y, gr, gg, gb);
+                        }
+                        else
+                        {
+                            int y = (int)Math.Round(line.Y1 * sy);
+                            for (int x = 0; x < widthPx; x++)
+                                for (int t = 0; t < thick; t++)
+                                    Plot(x, y + t, gr, gg, gb);
+                        }
+                    }
+                }
+            }
             bitmap.AddDirtyRect(new Int32Rect(0, 0, widthPx, heightPx));
         }
         finally { bitmap.Unlock(); }

@@ -205,26 +205,15 @@ public sealed partial class PageCanvas
         // semicircle and centre crosshair.
         var centre = _protractorCenter;
         double radius = ProtractorRadius;
+        // Single overlay only: no offset shadow copy (board report:
+        // double protractor) and rotation about the hub.
+        dc.PushTransform(new RotateTransform(_protractorAngleDeg, centre.X, centre.Y));
         var body = new LinearGradientBrush(
             Color.FromArgb(205, 253, 224, 71), Color.FromArgb(185, 250, 204, 21), 90);
         body.Freeze();
         var edge = new Pen(new SolidColorBrush(Color.FromArgb(240, 202, 138, 4)), 1.8);
         edge.Freeze();
 
-        StreamGeometry Semicircle(double r)
-        {
-            var geo = new StreamGeometry { FillRule = FillRule.EvenOdd };
-            using var ctx = geo.Open();
-            ctx.BeginFigure(new Point(centre.X - r, centre.Y), true, true);
-            ctx.ArcTo(new Point(centre.X + r, centre.Y), new Size(r, r), 0, false,
-                SweepDirection.Clockwise, true, false);
-            geo.Freeze();
-            return geo;
-        }
-
-        dc.PushTransform(new TranslateTransform(3, 6));
-        dc.DrawGeometry(new SolidColorBrush(Color.FromArgb(65, 0, 0, 0)), null, Semicircle(radius));
-        dc.Pop();
 
         // Body with inner cut-out (EvenOdd: outer + inner semicircle).
         var bodyGeo = new StreamGeometry { FillRule = FillRule.EvenOdd };
@@ -240,10 +229,6 @@ public sealed partial class PageCanvas
         }
         bodyGeo.Freeze();
         dc.DrawGeometry(body, edge, bodyGeo);
-        // Bevel highlight along the outer rim.
-        dc.DrawGeometry(null,
-            new Pen(new SolidColorBrush(Color.FromArgb(150, 255, 255, 255)), 2),
-            Semicircle(radius - 3));
 
         var tickPen = new Pen(new SolidColorBrush(Color.FromArgb(235, 113, 63, 18)), 1);
         tickPen.Freeze();
@@ -288,6 +273,14 @@ public sealed partial class PageCanvas
         dc.DrawEllipse(new SolidColorBrush(Color.FromRgb(202, 138, 4)), null, centre, 3, 3);
         DrawSmallText(dc, "PROTRACTOR", new Point(centre.X - 34, centre.Y - radius * 0.40),
             textBrush, 9.5);
+        // Rotate handle above arc, large touch target.
+        var handle = new Point(centre.X, centre.Y - ProtractorModule.RotateHandleOffsetDip);
+        dc.DrawLine(edge, new Point(centre.X, centre.Y - radius), handle);
+        dc.DrawEllipse(Brushes.White, edge, handle, 16, 16);
+        DrawSmallText(dc, "⟳", new Point(handle.X - 8, handle.Y - 11), textBrush, 16);
+        DrawSmallText(dc, $"{ProtractorModule.NormalizeAngle(_protractorAngleDeg):0}°",
+            new Point(handle.X + 20, handle.Y - 8), textBrush, 11);
+        dc.Pop();
     }
 
     private void DrawLaser(DrawingContext dc)

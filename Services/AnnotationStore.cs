@@ -158,6 +158,13 @@ public static class AnnotationStore
             catch { continue; }
             files.Add(file);
             files.Add(file + ".bak");
+            string stable = StablePathFor(dir, sourcePath);
+            if (!string.Equals(stable, file,
+                    StringComparison.OrdinalIgnoreCase))
+            {
+                files.Add(stable);
+                files.Add(stable + ".bak");
+            }
             try
             {
                 string journal = file + ".journal";
@@ -171,7 +178,36 @@ public static class AnnotationStore
             }
             catch { /* journal is best-effort recovery */ }
         }
-        return files;
+        if (!files.Any(File.Exists))
+        {
+            // Recovery: file touched/copied before stable identity
+            // existed -> old hash differs. Find by stored SourcePath.
+            foreach (string dir in CandidateDirs(annotationsDir))
+            {
+                try
+                {
+                    if (!Directory.Exists(dir)) continue;
+                    string wanted = Path.GetFullPath(sourcePath);
+                    foreach (string f in Directory.GetFiles(dir, "*.json"))
+                    {
+                        try
+                        {
+                            if (new FileInfo(f).Length > 64 * 1024 * 1024)
+                                continue;
+                            var doc = JsonSerializer.Deserialize<AnnotationDocument>(
+                                File.ReadAllText(f), JsonOptions);
+                            if (doc != null && string.Equals(
+                                    doc.SourcePath, wanted,
+                                    StringComparison.OrdinalIgnoreCase))
+                                files.Add(f);
+                        }
+                        catch { }
+                    }
+                }
+                catch { }
+            }
+        }
+        return files.Distinct(StringComparer.OrdinalIgnoreCase).ToList();
     }
 
     /// <summary>Folder holding added screenshot/image page PNGs for one
@@ -180,7 +216,7 @@ public static class AnnotationStore
         PageImagesDir(AnnotationsDir, sourcePath);
 
     public static string PageImagesDir(string annotationsDir, string sourcePath) =>
-        Path.Combine(annotationsDir, "page-images", FileIdentity(sourcePath));
+        Path.Combine(annotationsDir, "page-images", PathIdentity(sourcePath));
 
     /// <summary>Stores an added image page's PNG bytes; returns the bare
     /// file name to persist on the PageEntry.</summary>
@@ -220,8 +256,29 @@ public static class AnnotationStore
         if (string.IsNullOrWhiteSpace(entry.ImageFile)) return null;
         try
         {
-            return Path.Combine(PageImagesDir(sourcePath),
-                Path.GetFileName(entry.ImageFile));
+            string name = Path.GetFileName(entry.ImageFile);
+            string path = Path.Combine(PageImagesDir(sourcePath), name);
+            if (File.Exists(path)) return path;
+            // Legacy identity folders (pre stable path identity):
+            // find the uniquely-named image and migrate it across.
+            string root = Path.Combine(AnnotationsDir, "page-images");
+            if (Directory.Exists(root))
+            {
+                foreach (string dir in Directory.GetDirectories(root))
+                {
+                    string candidate = Path.Combine(dir, name);
+                    if (!File.Exists(candidate)) continue;
+                    try
+                    {
+                        Directory.CreateDirectory(
+                            PageImagesDir(sourcePath));
+                        File.Copy(candidate, path, overwrite: true);
+                        return path;
+                    }
+                    catch { return candidate; }
+                }
+            }
+            return path;
         }
         catch { return null; }
     }
@@ -238,6 +295,19 @@ public static class AnnotationStore
         byte[] hash = SHA256.HashData(Encoding.UTF8.GetBytes(raw));
         return Convert.ToHexString(hash)[..32].ToLowerInvariant();
     }
+
+    /// <summary>Stable path-only identity: survives touch/copy/
+    /// project re-save (length+mtime identity orphaned ink and
+    /// screenshot pages whenever the file changed).</summary>
+    public static string PathIdentity(string path)
+    {
+        string raw = "path|" + Path.GetFullPath(path).ToLowerInvariant();
+        byte[] hash = SHA256.HashData(Encoding.UTF8.GetBytes(raw));
+        return Convert.ToHexString(hash)[..32].ToLowerInvariant();
+    }
+
+    public static string StablePathFor(string annotationsDir, string sourcePath) =>
+        Path.Combine(annotationsDir, PathIdentity(sourcePath) + ".json");
 
     public static string PathFor(string sourcePath) => PathFor(AnnotationsDir, sourcePath);
 
@@ -300,8 +370,13 @@ public static class AnnotationStore
                         "AnnotationStore.LoadNewest:unparseable " + candidate);
                     continue;
                 }
-                long score = savedTicks > 0 ? savedTicks
-                    : File.GetLastWriteTimeUtc(candidate).Ticks;
+                long fileTicks =
+                    File.GetLastWriteTimeUtc(candidate).Ticks;
+                long nowTicks = DateTime.UtcNow.Ticks;
+                long score = savedTicks > 0
+                    ? Math.Min(savedTicks,
+                        Math.Max(fileTicks, nowTicks))
+                    : fileTicks;
                 if (score > bestScore) { bestScore = score; best = loaded; }
             }
             catch (Exception ex)
@@ -376,6 +451,25 @@ public static class AnnotationStore
             if (s == null) continue;
             s.Color = string.IsNullOrWhiteSpace(s.Color) ? "#FFDC2626" : s.Color;
             s.PageId ??= "";
+            s.TableRowPositions ??= new List<double>();
+            s.TableColPositions ??= new List<double>();
+            s.TableRowPositions = s.TableRowPositions
+                .Where(double.IsFinite).Select(v => Math.Clamp(v, 0, 1)).ToList();
+            s.TableColPositions = s.TableColPositions
+                .Where(double.IsFinite).Select(v => Math.Clamp(v, 0, 1)).ToList();
+            if (!Enum.IsDefined(s.Kind)) s.Kind = ShapeKind.Freehand;
+            if (!Enum.IsDefined(s.Pen)) s.Pen = PenType.Fountain;
+            if (!Enum.IsDefined(s.Stamp)) s.Stamp = StampKind.Star;
+            s.Width = double.IsFinite(s.Width)
+                ? Math.Clamp(s.Width, 0.1, 200) : 3;
+            s.Opacity = double.IsFinite(s.Opacity)
+                ? Math.Clamp(s.Opacity, 0, 1) : 1;
+            s.TextSize = double.IsFinite(s.TextSize)
+                ? Math.Clamp(s.TextSize, 6, 200) : 28;
+            s.TableRows = Math.Clamp(s.TableRows, 1, 50);
+            s.TableCols = Math.Clamp(s.TableCols, 1, 50);
+            if (s.Text is { Length: > 10000 })
+                s.Text = s.Text[..10000];
             var pts = s.Points;
             if (pts == null)
             {
@@ -389,8 +483,19 @@ public static class AnnotationStore
                 // instead of copying every point again on each save.
                 bool hasNull = false;
                 for (int i = 0; i < pts.Count; i++)
-                    if (pts[i] == null) { hasNull = true; break; }
+                {
+                    if (pts[i] == null) { hasNull = true; continue; }
+                    var pt = pts[i];
+                    pt.X = double.IsFinite(pt.X)
+                        ? Math.Clamp(pt.X, -100000, 100000) : 0;
+                    pt.Y = double.IsFinite(pt.Y)
+                        ? Math.Clamp(pt.Y, -100000, 100000) : 0;
+                    pt.P = double.IsFinite(pt.P)
+                        ? Math.Clamp(pt.P, 0, 1) : 0.5;
+                }
                 if (hasNull) s.Points = pts.Where(p => p != null).ToList();
+                if (s.Points.Count > 200000)
+                    s.Points = s.Points.Take(200000).ToList();
             }
             clean.Add(s);
         }
@@ -520,8 +625,21 @@ public static class AnnotationStore
     private static bool TrySaveToDir(
         string dir, string sourcePath, byte[] payload)
     {
+        // Dual-write stable path identity + legacy identity so a
+        // touched/re-saved file never orphans its ink, and older
+        // builds still find it. Success needs the stable copy;
+        // legacy is best-effort.
+        bool stableOk = TrySaveFile(
+            dir, StablePathFor(dir, sourcePath), payload);
+        try { TrySaveFile(dir, PathFor(dir, sourcePath), payload); }
+        catch { }
+        return stableOk;
+    }
+
+    private static bool TrySaveFile(
+        string dir, string file, byte[] payload)
+    {
         Directory.CreateDirectory(dir);
-        string file = PathFor(dir, sourcePath);
         string tmpName = Path.GetFileName(file) + "." +
             Guid.NewGuid().ToString("N") + ".tmp";
         string tmp = Path.Combine(dir, tmpName);

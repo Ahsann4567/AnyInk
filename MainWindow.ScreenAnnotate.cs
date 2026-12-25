@@ -57,12 +57,21 @@ public partial class MainWindow
     {
         if (_screenPressWired || ScreenToolbarBtn == null) return;
         _screenPressWired = true;
-        ScreenToolbarBtn.PreviewMouseLeftButtonDown += (_, e) =>
-        { EnterScreenAnnotateMode(); e.Handled = true; };
-        ScreenToolbarBtn.PreviewTouchDown += (_, e) =>
-        { EnterScreenAnnotateMode(); e.Handled = true; };
-        ScreenToolbarBtn.PreviewStylusDown += (_, e) =>
-        { EnterScreenAnnotateMode(); e.Handled = true; };
+        ScreenToolbarBtn.AddHandler(
+            UIElement.PreviewMouseLeftButtonDownEvent,
+            new System.Windows.Input.MouseButtonEventHandler((_, e) =>
+            { EnterScreenAnnotateMode(); e.Handled = true; }),
+            handledEventsToo: true);
+        ScreenToolbarBtn.AddHandler(
+            UIElement.PreviewTouchDownEvent,
+            new EventHandler<System.Windows.Input.TouchEventArgs>((_, e) =>
+            { EnterScreenAnnotateMode(); e.Handled = true; }),
+            handledEventsToo: true);
+        ScreenToolbarBtn.AddHandler(
+            UIElement.PreviewStylusDownEvent,
+            new System.Windows.Input.StylusDownEventHandler((_, e) =>
+            { EnterScreenAnnotateMode(); e.Handled = true; }),
+            handledEventsToo: true);
     }
 
     internal void EnterScreenAnnotateMode()

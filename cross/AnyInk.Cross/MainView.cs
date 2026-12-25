@@ -81,7 +81,7 @@ public sealed class MainView : UserControl
         void Sep() => bar.Children.Add(new Border
         {
             Width = 1, Margin = new Thickness(5, 9, 5, 9),
-            Background = Solid("#44FFFFFF"),
+            Background = Solid("#FFCFD4DC"),
         });
         Button ToolBtn(string icon, ToolKind tool, string tip, Action<Button>? again = null)
         {
@@ -103,7 +103,7 @@ public sealed class MainView : UserControl
         }
         TextBlock Label(string text, double size = 14)
         {
-            var t = new TextBlock { Text = text, Foreground = Brushes.White,
+            var t = new TextBlock { Text = text, Foreground = Solid("#FF111318"),
                 FontSize = size, FontWeight = FontWeight.SemiBold,
                 VerticalAlignment = VerticalAlignment.Center,
                 HorizontalAlignment = HorizontalAlignment.Center };
@@ -112,8 +112,8 @@ public sealed class MainView : UserControl
         Button TextBtn(string text, string tip, Action act, double w = 40)
         {
             var btn = new Button { Content = Label(text), Width = w, Height = 46,
-                Background = Solid("#33415580"), CornerRadius = new CornerRadius(11),
-                BorderBrush = Solid("#55FFFFFF"), BorderThickness = new Thickness(1),
+                Background = Brushes.White, CornerRadius = new CornerRadius(11),
+                BorderBrush = Solid("#FFCFD4DC"), BorderThickness = new Thickness(1),
                 Padding = new Thickness(2) };
             ToolTip.SetTip(btn, tip);
             btn.Click += (_, _) => act();
@@ -145,7 +145,7 @@ public sealed class MainView : UserControl
             {
                 Width = 30, Height = 30, CornerRadius = new CornerRadius(15),
                 Background = new SolidColorBrush(InkCanvas.Parse(hex)),
-                BorderBrush = Solid("#FF334155"), BorderThickness = new Thickness(1.5),
+                BorderBrush = Solid("#FFCFD4DC"), BorderThickness = new Thickness(1.5),
             };
             var chip = new Border { CornerRadius = new CornerRadius(4),
                 Padding = new Thickness(3), Child = dot,
@@ -168,13 +168,13 @@ public sealed class MainView : UserControl
             double captured = t;
             double d = t == 1.0 ? 9 : t == 2.0 ? 15 : 25;
             var dot = new Border { Width = d, Height = d,
-                CornerRadius = new CornerRadius(d / 2), Background = Solid("#FFBFEFFF"),
+                CornerRadius = new CornerRadius(d / 2), Background = Solid("#FF4F5663"),
                 HorizontalAlignment = HorizontalAlignment.Center,
                 VerticalAlignment = VerticalAlignment.Center };
             var chip = new Border { Width = 42, Height = 42,
                 CornerRadius = new CornerRadius(11), Child = dot,
-                Background = Solid("#FF155E75"),
-                BorderBrush = Solid("#6600B4D8"), BorderThickness = new Thickness(1) };
+                Background = Brushes.White,
+                BorderBrush = Solid("#FFCFD4DC"), BorderThickness = new Thickness(1) };
             var btn = new Button { Content = chip, Width = 46, Height = 46,
                 Background = Brushes.Transparent, BorderThickness = new Thickness(0),
                 Padding = new Thickness(1) };
@@ -188,8 +188,8 @@ public sealed class MainView : UserControl
         PlainBtn("redo", "Redo", Redo);
         Sep();
         var fitBtn = new Button { Content = Label("Fit"), Width = 48, Height = 46,
-            Background = Solid("#FF2563EB"), CornerRadius = new CornerRadius(11),
-            BorderBrush = Brushes.White, BorderThickness = new Thickness(1.5),
+            Background = Solid("#FFE8F0FE"), CornerRadius = new CornerRadius(11),
+            BorderBrush = Solid("#FF1A56DB"), BorderThickness = new Thickness(1.5),
             Padding = new Thickness(2) };
         ToolTip.SetTip(fitBtn, "Fit Width / Fit Page");
         fitBtn.Click += (_, _) =>
@@ -200,7 +200,7 @@ public sealed class MainView : UserControl
         };
         bar.Children.Add(fitBtn);
         TextBtn("−", "Zoom out", () => ZoomBy(0.85), 36);
-        _zoomLabel.Foreground = Solid("#FFC4B5FD"); _zoomLabel.FontSize = 14;
+        _zoomLabel.Foreground = Solid("#FF1A56DB"); _zoomLabel.FontSize = 14;
         _zoomLabel.FontWeight = FontWeight.SemiBold;
         _zoomLabel.VerticalAlignment = VerticalAlignment.Center;
         _zoomLabel.Width = 52; _zoomLabel.TextAlignment = TextAlignment.Center;
@@ -211,7 +211,7 @@ public sealed class MainView : UserControl
         PlainBtn("last", "Last page", () => Goto(_pages.Count - 1));
         Sep();
         PlainBtn("prev", "Previous page", () => Goto(_pageIndex - 1));
-        _pageLabel.Foreground = Brushes.White; _pageLabel.FontSize = 14;
+        _pageLabel.Foreground = Solid("#FF111318"); _pageLabel.FontSize = 14;
         _pageLabel.FontWeight = FontWeight.SemiBold;
         _pageLabel.VerticalAlignment = VerticalAlignment.Center;
         _pageLabel.Width = 48; _pageLabel.TextAlignment = TextAlignment.Center;
@@ -232,15 +232,15 @@ public sealed class MainView : UserControl
         {
             _canvas.LockMode = (_canvas.LockMode + 1) % 3;
             _lockChip.Background = _canvas.LockMode == 0
-                ? (IBrush)Brushes.Transparent : Solid("#FFF59E0B");
+                ? (IBrush)Brushes.Transparent : Solid("#FFE8F0FE");
             _status.Text = _canvas.LockMode switch
             { 1 => "Vertical only", 2 => "Locked", _ => "Free movement" };
         };
         _lockChip.Child = lockBtn;
         bar.Children.Add(_lockChip);
         var fsChip = new Border { CornerRadius = new CornerRadius(13),
-            Padding = new Thickness(1.5), Background = Solid("#FF6D28D9"),
-            BorderBrush = Brushes.White, BorderThickness = new Thickness(1.5) };
+            Padding = new Thickness(1.5), Background = Brushes.Transparent,
+            BorderBrush = Solid("#FFCFD4DC"), BorderThickness = new Thickness(1.5) };
         var fsBtn = Chip(new ToolIcon("fullscreen"), "Fullscreen (F11)");
         fsBtn.Click += (_, _) => ToggleFullscreen();
         fsChip.Child = fsBtn;
@@ -251,9 +251,7 @@ public sealed class MainView : UserControl
             Child = bar, HorizontalAlignment = HorizontalAlignment.Center,
             VerticalAlignment = VerticalAlignment.Bottom,
             Background = Glass(), CornerRadius = new CornerRadius(18, 18, 0, 0),
-            BorderBrush = Solid("#77FFFFFF"), BorderThickness = new Thickness(1, 1, 1, 0),
-            BoxShadow = new BoxShadows(new BoxShadow
-            { Blur = 24, OffsetY = -4, Color = Color.Parse("#66000000") }),
+            BorderBrush = Solid("#FFCFD4DC"), BorderThickness = new Thickness(1, 1, 1, 0),
         };
         root.Children.Add(_toolbar);
         Content = root;
@@ -277,8 +275,8 @@ public sealed class MainView : UserControl
         EndPoint = new RelativePoint(0, 1, RelativeUnit.Relative),
         GradientStops =
         {
-            new GradientStop(Color.Parse("#E63B4A63"), 0),
-            new GradientStop(Color.Parse("#E61B2436"), 1),
+            new GradientStop(Color.Parse("#FFFFFFFF"), 0),
+            new GradientStop(Color.Parse("#FFFFFFFF"), 1),
         },
     };
 
@@ -351,8 +349,8 @@ public sealed class MainView : UserControl
                 Content = t.ToString("0.0"), MinWidth = 64, MinHeight = 44,
                 FontSize = 16,
                 Background = Solid(Math.Abs(_thickness - t) < 0.01
-                    ? "#FF7C3AED" : "#FF334155"),
-                Foreground = Brushes.White, CornerRadius = new CornerRadius(12),
+                    ? "#FFE8F0FE" : "#FFFFFFFF"),
+                Foreground = Solid("#FF111318"), CornerRadius = new CornerRadius(12),
             };
             b.Click += (_, _) => { _thickness = captured; SyncCanvas(); };
             thick.Children.Add(b);
@@ -360,7 +358,7 @@ public sealed class MainView : UserControl
         var wheelBtn = new Button
         {
             Content = new ToolIcon("wheel"), Width = 52, Height = 44,
-            Background = Solid("#FF334155"), CornerRadius = new CornerRadius(12),
+            Background = Brushes.White, CornerRadius = new CornerRadius(12),
         };
         ToolTip.SetTip(wheelBtn, "Colour wheel");
         thick.Children.Add(wheelBtn);
@@ -393,13 +391,13 @@ public sealed class MainView : UserControl
                     EndPoint = new RelativePoint(0, 1, RelativeUnit.Relative),
                     GradientStops =
                     {
-                        new GradientStop(Color.Parse("#FF8B5CF6"), 0),
-                        new GradientStop(Color.Parse("#FF6D28D9"), 1),
+                        new GradientStop(Color.Parse("#FFE8F0FE"), 0),
+                        new GradientStop(Color.Parse("#FFE8F0FE"), 1),
                     },
                 }
                 : (IBrush)Brushes.Transparent;
-            chip.BorderBrush = sel ? Brushes.White : Brushes.Transparent;
-            chip.BorderThickness = new Thickness(sel ? 2.5 : 0);
+            chip.BorderBrush = sel ? Solid("#FF1A56DB") : Brushes.Transparent;
+            chip.BorderThickness = new Thickness(sel ? 1.5 : 0);
         }
     }
     private void SyncCanvas()
@@ -410,17 +408,17 @@ public sealed class MainView : UserControl
         foreach (var (hex, chip) in _colorChips)
         {
             bool sel = hex == _color;
-            chip.BorderBrush = sel ? Brushes.White : Brushes.Transparent;
-            chip.BorderThickness = new Thickness(sel ? 2.5 : 0);
+            chip.BorderBrush = sel ? Solid("#FF1A56DB") : Brushes.Transparent;
+            chip.BorderThickness = new Thickness(sel ? 1.5 : 0);
         }
         foreach (var (t, chip) in _thickChips)
         {
             bool sel = Math.Abs(t - _thickness) < 0.01;
-            chip.Background = Solid(sel ? "#FF0E7490" : "#FF155E75");
-            chip.BorderBrush = sel ? Brushes.White : Solid("#6600B4D8");
+            chip.Background = Solid(sel ? "#FFE8F0FE" : "#FFFFFFFF");
+            chip.BorderBrush = sel ? Solid("#FF1A56DB") : Solid("#FFCFD4DC");
             chip.BorderThickness = new Thickness(sel ? 2.5 : 1);
             if (chip.Child is Border dot)
-                dot.Background = Solid(sel ? "#FFFFFFFF" : "#FFBFEFFF");
+                dot.Background = Solid(sel ? "#FF1A56DB" : "#FF4F5663");
         }
     }
     private void SyncZoom() => _zoomLabel.Text = _canvas.ZoomPercent + "%";
@@ -665,6 +663,17 @@ public sealed class MainView : UserControl
                 IsStroke = true, IsAntialias = true,
                 StrokeCap = SKStrokeCap.Round, StrokeJoin = SKStrokeJoin.Round,
             };
+            if (TextAnnotationModule.IsText(s))
+            {
+                using var font = new SKFont(SKTypeface.Default,
+                    (float)TextAnnotationModule.ClampSize(s.TextSize) * scale);
+                using var tp = new SKPaint { Color = col, IsAntialias = true };
+                float ty = (float)s.Points[0].Y * scale + font.Size;
+                foreach (string line in TextAnnotationModule.Lines(s.Text))
+                { c.DrawText(line, (float)s.Points[0].X * scale, ty, font, tp);
+                  ty += font.Size * 1.32f; }
+                continue;
+            }
             using var path = new SKPath();
             path.MoveTo((float)s.Points[0].X * scale, (float)s.Points[0].Y * scale);
             foreach (var pt in s.Points.Skip(1))

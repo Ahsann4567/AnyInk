@@ -1040,6 +1040,8 @@ public sealed class ScreenInkCanvas : FrameworkElement
                 stroke.PressureSensitive),
             ScreenLiveInkLogic.MinBatchArc(stroke.IsHighlighterInk),
             maxPending: 240);
+        // Highlighter one-geometry live stroke: no translucent chunks/joints.
+        if (stroke.IsHighlighterInk) emit = 0;
         if (emit > 0) EmitLiveChunk(emit, totalArc);
         DrawLiveTip(tail, totalArc);
         _liveRawSeen = pts.Count;
@@ -1162,6 +1164,11 @@ public sealed class ScreenInkCanvas : FrameworkElement
         centers.Add(_liveAnchor!);
         centers.AddRange(_livePending);
         centers.AddRange(tail);
+        if (stroke.IsHighlighterInk && !_liveEmitted)
+        {
+            var dec = HighlighterModule.Decimate(centers, stroke.Width);
+            centers.Clear(); centers.AddRange(dec); anchorIdx = 0;
+        }
         if (centers.Count < 2) return;
 
         double prevDist = _livePrevCenter != null

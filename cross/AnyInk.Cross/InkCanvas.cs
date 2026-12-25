@@ -311,6 +311,12 @@ public sealed class InkCanvas : Control
         foreach (var s in Strokes)
         {
             if (s.PageId != PageId) { result.Add(s); continue; }
+            if (TextAnnotationModule.IsText(s) && s.Points.Count >= 4 &&
+                page.X >= s.Points.Min(q => q.X) - radius &&
+                page.X <= s.Points.Max(q => q.X) + radius &&
+                page.Y >= s.Points.Min(q => q.Y) - radius &&
+                page.Y <= s.Points.Max(q => q.Y) + radius)
+            { changed = true; continue; }
             var run = new List<InkPoint>();
             void Flush()
             {
@@ -347,8 +353,8 @@ public sealed class InkCanvas : Control
     public override void Render(DrawingContext ctx)
     {
         base.Render(ctx);
-        // Windows look: the page itself fills the screen, plain white.
-        ctx.FillRectangle(new SolidColorBrush(Parse(FillColor)), new Rect(Bounds.Size));
+        // Gemini look: matte grey stage, white page on top.
+        ctx.FillRectangle(new SolidColorBrush(Color.Parse("#FFE8EAED")), new Rect(Bounds.Size));
         var (s, ox, oy) = Transform();
         var pageRect = new Rect(ox, oy, PageWidthPt * s, PageHeightPt * s);
         ctx.FillRectangle(new SolidColorBrush(Parse(FillColor)), pageRect);
@@ -376,7 +382,7 @@ public sealed class InkCanvas : Control
                 var r = new Rect(
                     ToView(st.Points.Min(p => p.X), st.Points.Min(p => p.Y)),
                     ToView(st.Points.Max(p => p.X), st.Points.Max(p => p.Y)));
-                ctx.DrawRectangle(null, new Pen(Brushes.MediumPurple, 1.5), r.Inflate(4));
+                ctx.DrawRectangle(null, new Pen(new SolidColorBrush(Color.Parse("#FF1A56DB")), 1.5), r.Inflate(4));
             }
         _laser.RemoveAll(l => (DateTime.UtcNow - l.T).TotalSeconds > 1.2);
         for (int i = 1; i < _laser.Count; i++)
@@ -419,6 +425,18 @@ public sealed class InkCanvas : Control
     private void DrawStroke(DrawingContext ctx, Stroke stroke, double scale)
     {
         if (stroke.Points.Count == 0) return;
+        if (TextAnnotationModule.IsText(stroke))
+        {
+            var tl = ToView(stroke.Points[0].X, stroke.Points[0].Y);
+            double size = TextAnnotationModule.ClampSize(stroke.TextSize) * scale;
+            var ft = new FormattedText(stroke.Text ?? "",
+                System.Globalization.CultureInfo.CurrentCulture,
+                FlowDirection.LeftToRight,
+                new Typeface("Segoe UI, Noto Sans, sans-serif"),
+                size, new SolidColorBrush(Parse(stroke.Color)));
+            ctx.DrawText(ft, tl);
+            return;
+        }
         var color = Parse(stroke.Color);
         // Pen ink 100% opaque in its one fill colour; only the
         // highlighter keeps translucency (same rule as Windows).

@@ -43,11 +43,12 @@ public static class ShellLogic
         @"Software\Classes\.ahsa\OpenWithProgids";
 
     // File-type icons shipped in the exe and extracted beside the
-    // app data on registration: PDF files show a bold "PDF" page in
-    // AnyInk style, projects an "INK" page — recognisable at a glance.
+    // app data on registration: PDF files show the exact Emerald ribbon mark
+    // with a clean white "PDF" pill, projects the same mark with
+    // an "INK" pill — recognisable at a glance, no AI feel.
     // Versioned name: Explorer caches icons by path, so a new file
     // name forces the refreshed design to show instead of a stale one.
-    public const string PdfIconFileName = "pdf-v2.ico";
+    public const string PdfIconFileName = "pdf-v3.ico";
 
     // Default-apps capability registration: without this Windows
     // never lists AnyInk in Settings > Default apps, and PDF files
@@ -63,7 +64,7 @@ public static class ShellLogic
         "Annotate PDFs your way. Your page. Your zoom. Your ink.";
     public const string DefaultAppsUri =
         "ms-settings:defaultapps?registeredAppUser=AnyInk";
-    public const string ProjectIconFileName = "project.ico";
+    public const string ProjectIconFileName = "project-v2.ico";
 
     public static string IconPath(string appDataDir, string fileName) =>
         Path.Combine(appDataDir, "icons", fileName);

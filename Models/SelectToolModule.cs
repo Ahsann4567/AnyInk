@@ -9,7 +9,8 @@ public sealed class SelectToolModule
     public bool LassoMode { get; set; } = true; // lasso is priority
 
     public static bool KeepsSelection(ToolKind t) =>
-        t is ToolKind.Select or ToolKind.Lasso or ToolKind.Shapes;
+        t is ToolKind.Select or ToolKind.Lasso or ToolKind.Shapes
+            or ToolKind.Text;
 
     /// <summary>Rectangle select behaves like lasso: outline-
     /// intersecting ink/shapes/tables are selected.</summary>

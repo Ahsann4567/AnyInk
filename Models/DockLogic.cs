@@ -100,6 +100,8 @@ public static class DockLogic
         if (key.Contains("Highlighter")) return "Highlighter";
         if (key.Contains("Pen")) return "Pen";
         if (key.Contains("Eraser")) return "Eraser";
+        if (key.Contains("Geometry")) return "Geometry";
+        if (key.Contains("Text")) return "Text";
         if (key.Contains("Shapes")) return "Shapes";
         if (key.Contains("Screen")) return "Screen annotate";
         if (key.Contains("Select") || key.Contains("Lasso"))
@@ -153,6 +155,7 @@ public static class DockLogic
         ToolKind.Select => "Select: Rectangle",
         ToolKind.Lasso => "Select: Lasso",
         ToolKind.Stamp => "Stamp",
+        ToolKind.Text => "Text",
         _ => tool.ToString(),
     };
 }

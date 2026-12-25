@@ -26,7 +26,19 @@ public sealed record TransformItem(Stroke Stroke, List<InkPoint> Before, double 
                                    // flip is exactly one undo step
                                    // even on a symmetric shape whose
                                    // points land back on themselves.
-                                   bool IsFlip = false);
+                                   bool IsFlip = false,
+                                   string? FillBefore = null,
+                                   string? FillAfter = null,
+                                   bool FillChanged = false,
+                                   bool NoStrokeBefore = false,
+                                   bool NoStrokeAfter = false,
+                                   bool NoStrokeChanged = false,
+                                   // Text annotation edit/scale
+                                   // (Gemini trial).
+                                   string? TextBefore = null,
+                                   string? TextAfter = null,
+                                   double? TextSizeBefore = null,
+                                   double? TextSizeAfter = null);
 
 /// <summary>
 /// Displays one page plus its ink and owns the view transform (scale + pan).
@@ -83,6 +95,11 @@ public sealed partial class PageCanvas : FrameworkElement
         }
     }
     public string CurrentColor { get; set; } = "#FFDC2626";
+    /// <summary>Shape fill colour, separate from stroke colour.
+    /// Null = no fill. Only closed shapes take it.</summary>
+    public string? ShapeFillColor { get; set; }
+    /// <summary>Stroke checkbox: false = new shapes fill-only.</summary>
+    public bool ShapeStrokeEnabled { get; set; } = true;
     /// <summary>Highlighter ink colour (colour wheel can change it).</summary>
     public string HighlighterColor { get; set; } = "#FFFACC15";
     public double CurrentThickness { get; set; } = InkPalette.PenThicknessDefault;
@@ -138,6 +155,8 @@ public sealed partial class PageCanvas : FrameworkElement
         var stroke = new Stroke
         {
             Kind = ShapeKind.Table, Color = CurrentColor,
+            FillColor = AxesGridFillModule.FillForNew(ShapeKind.Table, ShapeFillColor),
+            NoStroke = !ShapeStrokeEnabled,
             Width = ShapeThickness, Opacity = 1,
             PressureSensitive = false, TableRows = rows, TableCols = cols,
             Points =
@@ -193,6 +212,10 @@ public sealed partial class PageCanvas : FrameworkElement
     /// The tap never draws ink.</summary>
     public event Action<string?>? EyedropperPicked;
     public event Action<List<TransformItem>>? SelectionTransformed;
+    /// <summary>Text tool tap: page position + existing text
+    /// annotation under the tap (null = create new). MainWindow
+    /// owns the editor dialog/undo/autosave.</summary>
+    public event Action<Point, Stroke?>? TextTapRequested;
     /// <summary>Selection set changed (MainWindow shows Duplicate/Delete bar).</summary>
     public event Action? SelectionChanged;
     /// <summary>Sliding (pan/scroll/inertia) started or ended:
@@ -202,7 +225,7 @@ public sealed partial class PageCanvas : FrameworkElement
     private enum DragMode
     {
         None, PointerPan, MiddlePan, Draw, Erase, Shape,
-        SelectRect, SelectLasso, SelectMove, SelectScale, SelectRotate, TableLine, RulerMove, RulerRotate, ProtractorMove, Laser
+        SelectRect, SelectLasso, SelectMove, SelectScale, SelectRotate, TableLine, RulerMove, RulerRotate, ProtractorMove, ProtractorRotate, Laser
     }
 
     private DragMode _drag = DragMode.None;
@@ -352,6 +375,7 @@ public sealed partial class PageCanvas : FrameworkElement
     private Point _protractorCenter = new(420, 380);
     private const double ProtractorRadius = 150;
     private Point _protractorGrabOffset;
+    private double _protractorAngleDeg;
 
     public bool RulerVisible
     {
@@ -370,9 +394,17 @@ public sealed partial class PageCanvas : FrameworkElement
         get => _protractorVisible;
         set
         {
+            bool was = _protractorVisible;
             _protractorVisible = value;
-            if (value && ActualWidth > 0)
+            if (value && !was && ActualWidth > 0)
+            {
                 _protractorCenter = new Point(ActualWidth / 2, ActualHeight * 0.62);
+                _protractorAngleDeg = 0;
+                DiagnosticsLog.Artefact(ToolArtefact.ProtractorShown,
+                    $"centre={_protractorCenter.X:0},{_protractorCenter.Y:0} singleOverlay=1");
+            }
+            if (!value && _drag is DragMode.ProtractorMove or DragMode.ProtractorRotate)
+                _drag = DragMode.None;
             InvalidateVisual();
         }
     }
@@ -549,7 +581,7 @@ public sealed partial class PageCanvas : FrameworkElement
     private void RaiseSlidingChanged() =>
         SlidingChanged?.Invoke(this, EventArgs.Empty);
 
-    private DateTime _lastWheelPageChange = DateTime.MinValue;
+    private readonly WheelSlideAccumulator _wheelSlides = new();
     private DateTime _lastWheelUtc = DateTime.MinValue;
 
     // Cached layers: page + committed ink in _baseVisual (rebuilt only
@@ -965,6 +997,34 @@ public sealed partial class PageCanvas : FrameworkElement
         };
     }
 
+
+    private double _lastTextTapMs;
+    private Point _lastTextTapPos;
+
+    /// <summary>Text tool tap (mouse/touch/stylus): one physical
+    /// tap raises one request — promoted twins within 900ms near
+    /// the same spot are swallowed, so the editor never reopens
+    /// itself after closing.</summary>
+    private void RequestTextTap(Point screenPos)
+    {
+        if (PageSwapPending) return;
+        double now = NowMs;
+        if (now - _lastTextTapMs < 900 &&
+            (screenPos - _lastTextTapPos).Length < 28)
+            return;
+        _lastTextTapMs = now;
+        _lastTextTapPos = screenPos;
+        WritingStarted?.Invoke(this, EventArgs.Empty);
+        var page = ScreenToPage(screenPos);
+        Stroke? existing = null;
+        double tol = 14.0 / Math.Max(0.2, ViewScale);
+        for (int i = Strokes.Count - 1; i >= 0; i--)
+            if (Strokes[i].Kind == ShapeKind.Text &&
+                ShapeGeometry.HitTest(Strokes[i], page.X, page.Y, tol))
+            { existing = Strokes[i]; break; }
+        if (existing != null) SetSelection(new[] { existing });
+        TextTapRequested?.Invoke(page, existing);
+    }
 
     /// <summary>Tap-to-place stamp: filled icon centred on the tap,
     /// pen colour, teacher-chosen size; every tap places one more.</summary>

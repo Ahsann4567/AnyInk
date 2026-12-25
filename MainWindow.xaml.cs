@@ -70,6 +70,12 @@ public partial class MainWindow : Window
     private OpenDocument? _displayedDoc;
     private string? _displayedPageId;
     private int _pendingEntryDirection;
+    // Slide-change latency diagnostics (weak-PC speed point
+    // 2026-12-24): GoToPage stamps, SwapToPage reports ms +
+    // instant/waited so the log proves flip speed.
+    private long _slideChangeStartTicks;
+    private string _slideCacheState = "none";
+    private string _slideChangeSource = "";
     private bool _fitWidthOnNextSwap;
     private int _renderSeq;
     private CancellationTokenSource? _renderCts;
@@ -118,6 +124,11 @@ public partial class MainWindow : Window
         HighlighterPop ??= FindName("HighlighterPop") as Border;
         EraserPop ??= FindName("EraserPop") as Border;
         ShapesPop ??= FindName("ShapesPop") as Border;
+        GeometryPop ??= FindName("GeometryPop") as Border;
+        GeometryBtn ??= FindName("GeometryBtn") as Button;
+        TextBtn ??= FindName("TextBtn") as Button;
+        RecentFilesPanel ??= FindName("RecentFilesPanel") as WrapPanel;
+        RecentEmptyText ??= FindName("RecentEmptyText") as TextBlock;
         RadialCanvas ??= FindName("RadialCanvas") as System.Windows.Controls.Canvas;
         Canvas ??= FindName("Canvas") as Controls.PageCanvas;
         Stage ??= FindName("Stage") as Grid;
@@ -314,6 +325,11 @@ public partial class MainWindow : Window
             _lastFrameTime = t;
         };
         BuildToolbar();
+        // Gemini minimal UI trial: applied once, counter/event
+        // only (no per-frame cost, writing path untouched).
+        Services.DiagnosticsLog.Artefact(ToolArtefact.GeminiUiApplied,
+            $"canvas={GeminiUiModule.Canvas} accent={GeminiUiModule.Accent} " +
+            $"features={GeminiUiModule.FeatureChecklist.Length}");
         WireZoomHoldButtons();
         WireScreenPress();
         SelectTool(ToolKind.Pen);
@@ -389,9 +405,10 @@ public partial class MainWindow : Window
             if (target < 0 || target >= LivePageCount) return;
             // Reading-flow entry offset is applied at bitmap swap time, so
             // the old slide never jumps while the new one loads.
-            GoToPage(target, direction);
+            GoToPage(target, direction, "swipe");
         };
         Canvas.RadialMenuRequested += ShowRadialMenu;
+        Canvas.TextTapRequested += OnTextTapRequested;
         // Writing starts -> pen/colour window, other popovers and the
         // slide panel hide at once; tapping pen again reopens options.
         Canvas.WritingStarted += (_, _) =>
@@ -473,7 +490,8 @@ public partial class MainWindow : Window
     /// ViewGeometry.ContinuationOffsetY), 0 keep the current offset
     /// (internal moves like add-page). Applied at bitmap swap so the
     /// old slide never jumps while the new one loads.</summary>
-    private void GoToPage(int page, int entryDirection = 0)
+    private void GoToPage(int page, int entryDirection = 0,
+                          string source = "nav")
     {
         Canvas?.EscapeStickyGeometry(Models.GeometryEscapeReason.Page);
         if (_doc == null || LivePageCount == 0) return;
@@ -481,6 +499,9 @@ public partial class MainWindow : Window
         if (page == _page && ReferenceEquals(_displayedDoc, _doc) &&
             _displayedPageId == CurrentEntry?.Id) return;
         int fromPage = _page;
+        _slideChangeStartTicks =
+            System.Diagnostics.Stopwatch.GetTimestamp();
+        _slideChangeSource = source;
         var pageSw = System.Diagnostics.Stopwatch.StartNew();
         _page = page;
         _pendingEntryDirection = entryDirection;
@@ -492,7 +513,7 @@ public partial class MainWindow : Window
         if (!ReferenceEquals(_displayedDoc, _doc) ||
             _displayedPageId != CurrentEntry?.Id)
         {
-            Canvas.PageSwapPending = true;
+            Canvas!.PageSwapPending = true;
             Canvas.ClearSelection(); // old page selection must not act
         }
         else
@@ -500,7 +521,7 @@ public partial class MainWindow : Window
             // Navigated away and back before the render landed:
             // displayed page already matches, so pending must clear
             // here or ink stays blocked on the displayed page.
-            Canvas.PageSwapPending = false;
+            Canvas!.PageSwapPending = false;
             _pendingEntryDirection = 0;
         }
         UpdatePageUi();
@@ -530,8 +551,8 @@ public partial class MainWindow : Window
         }
     }
 
-    private void PrevPage_Click(object sender, RoutedEventArgs e) => GoToPage(_page - 1, -1);
-    private void NextPage_Click(object sender, RoutedEventArgs e) => GoToPage(_page + 1, 1);
+    private void PrevPage_Click(object sender, RoutedEventArgs e) => GoToPage(_page - 1, -1, "button");
+    private void NextPage_Click(object sender, RoutedEventArgs e) => GoToPage(_page + 1, 1, "button");
 
     private void Count_Click(object sender, RoutedEventArgs e)
     {
@@ -617,6 +638,7 @@ public partial class MainWindow : Window
 
         if (_pageCache.TryGetValue(page, out var cached))
         {
+            _slideCacheState = "full-cache";
             if (!ReferenceEquals(_displayedDoc, doc) || _displayedPageId != entry.Id)
                 SwapToPage(doc, page, cached);
             else if (!ReferenceEquals(Canvas.PageImage, cached))
@@ -650,6 +672,7 @@ public partial class MainWindow : Window
                 && prefetched.EntryId == entry.Id)
             {
                 _previewCache.Remove(page);
+                _slideCacheState = "preview-cache";
                 SwapToPage(doc, page, prefetched.Image);
                 int fullDpi0 = DesiredDpi();
                 if (_cacheDpi != fullDpi0)
@@ -672,6 +695,7 @@ public partial class MainWindow : Window
                 if (seq != _renderSeq || token.IsCancellationRequested ||
                     page != _page || !ReferenceEquals(doc, _doc))
                     return false;
+                _slideCacheState = "preview-render";
                 SwapToPage(doc, page, preview);
                 // Fit Width may just have landed at swap time:
                 // upgrade at the DPI the settled view wants.
@@ -697,6 +721,7 @@ public partial class MainWindow : Window
                 page != _page || !ReferenceEquals(doc, _doc))
                 return false; // stale: a newer slide/zoom request wins
             _pageCache[page] = image;
+            _slideCacheState = "full-render";
             if (!ReferenceEquals(_displayedDoc, doc) || _displayedPageId != entry.Id)
                 SwapToPage(doc, page, image);
             else
@@ -787,6 +812,21 @@ public partial class MainWindow : Window
             if (Stage.ActualWidth > 0) ApplyFit(ViewMode.FitWidth);
             else _pendingFit = true; // stage not laid out yet (startup)
         }
+        if (_slideChangeStartTicks != 0)
+        {
+            double ms = (System.Diagnostics.Stopwatch.GetTimestamp()
+                         - _slideChangeStartTicks) * 1000.0
+                        / System.Diagnostics.Stopwatch.Frequency;
+            _slideChangeStartTicks = 0;
+            Services.DiagnosticsLog.Artefact(
+                Models.SlideSpeedPolicy.IsInstant(ms)
+                    ? Models.ToolArtefact.SlideChangeInstant
+                    : Models.ToolArtefact.SlideChangeWaited,
+                $"ms={ms:0.0} source={_slideChangeSource} " +
+                $"cache={_slideCacheState} " +
+                $"page={page + 1}/{LivePageCount} " +
+                $"weak={Services.GraphicsInfo.Profile.IsWeak}");
+        }
     }
 
     private void PruneCache(OpenDocument doc)
@@ -816,19 +856,28 @@ public partial class MainWindow : Window
         if (estPixels > profile.PageRenderMaxPixels * 1.25) return;
         _prefetchCts = new CancellationTokenSource();
         var token = _prefetchCts.Token;
-        try { await Task.Delay(profile.IsWeak ? 120 : 200, token); }
+        try { await Task.Delay(Models.SlideSpeedPolicy.PrefetchDelayMs(profile.IsWeak), token); }
         catch { return; }
         if (!ReferenceEquals(doc, _doc) || token.IsCancellationRequested) return;
-        if (Canvas.IsInkActive) return; // hand writing: don't compete
-        int center = _page;
-        // Weak: next page only, preview DPI (instant forward flip,
-        // full quality upgrades after swap). Others: both neighbours
-        // at full DPI, next first (reading direction).
-        foreach (int page in profile.PrefetchNextPreviewOnly
-                     ? new[] { center + 1, center - 1,
-                               center + 2, center - 2 }
-                     : new[] { center + 1, center - 1 })
+        // Hand writing: never compete, but retry in background so
+        // the neighbour is still ready for the next swipe.
+        for (int wait = 0; Canvas.IsInkActive && wait < 40; wait++)
         {
+            try { await Task.Delay(250, token); } catch { return; }
+            if (!ReferenceEquals(doc, _doc)
+                || token.IsCancellationRequested) return;
+        }
+        if (Canvas.IsInkActive) return;
+        int center = _page;
+        // Weak portrait: BOTH neighbours at preview DPI, next
+        // first (instant flip either way, full quality upgrades
+        // after swap). Landscape/strong: full-DPI neighbours.
+        bool centerLandscape = CurrentEntry is { } ce
+                               && ce.WidthPt > ce.HeightPt;
+        foreach (int offset in Models.SlideSpeedPolicy
+                     .PrefetchOrder(centerLandscape))
+        {
+            int page = center + offset;
             if (page < 0 || page >= _pages.Count || _pageCache.ContainsKey(page))
                 continue;
             var entry = _pages[page];
@@ -839,6 +888,12 @@ public partial class MainWindow : Window
             bool landscape = entry.WidthPt > entry.HeightPt;
             if (!landscape && Math.Abs(page - center) > 1)
                 continue; // portrait: immediate neighbours only
+            double estBytes = entry.WidthPt * dpi / 72.0
+                * (entry.HeightPt * dpi / 72.0) * 4;
+            if (!Models.SlideSpeedPolicy.ShouldPrefetchDistance(
+                    Math.Abs(page - center), landscape,
+                    profile.IsWeak, estBytes))
+                continue; // weak-PC ±2 bitmap budget
             int renderDpi = profile.PrefetchNextPreviewOnly
                             && !landscape
                 ? OpenSpeedLogic.PreviewDpi(entry.WidthPt, dpi, weakPc: true)
@@ -1390,10 +1445,10 @@ public partial class MainWindow : Window
     {
         if (button == null) return;
         button.Background = active
-            ? (Brush)Application.Current.Resources["AccentBrush"]
+            ? (Brush)Application.Current.Resources["ActivePillBrush"]
             : Brushes.Transparent;
         button.Foreground = active
-            ? Brushes.White
+            ? (Brush)Application.Current.Resources["AccentBrush"]
             : (Brush)Application.Current.Resources["MutedBrush"];
     }
 
@@ -1648,7 +1703,11 @@ public partial class MainWindow : Window
             // ONE bounds+z-order commit under redraw suppression;
             // maximize (if that was the prior state) also happens
             // before the single presented frame.
-            SetWindowBoundsAtomic(_prevBounds, _prevTopmost);
+            var mon = FullMonitorRectDip();
+            var cb = FullscreenTransitionModule.ClampBounds(
+                _prevBounds.Left,_prevBounds.Top,_prevBounds.Width,_prevBounds.Height,
+                mon.Left,mon.Top,mon.Width,mon.Height);
+            SetWindowBoundsAtomic(new Rect(cb.L,cb.T,cb.W,cb.H), _prevTopmost);
             if (_prevState == WindowState.Maximized)
                 WindowState = WindowState.Maximized;
             TopBar.Visibility = Visibility.Visible;
@@ -1663,15 +1722,19 @@ public partial class MainWindow : Window
                 _lockManualInFullscreen));
             _lockManualInFullscreen = false;
         }
-        AnchorToolbar(); // fixed bottom-centre in both modes
+        UpdateDockVisibility(); // dock only with a document, flush bottom
         _lastMouseMoveAt = DateTime.UtcNow;
         UpdateCursorVisibility();
         SetToolButtonActive(FullscreenBtn, _fullscreen);
-        // Fit lives beside the zoom controls in fullscreen (the top
-        // bar with its Fit segment is hidden there).
+        // Fullscreen lives ONLY in this dock button; in fullscreen
+        // it is the obvious exit (label + tooltip switch).
+        if (FullscreenBtn != null)
+            FullscreenBtn.ToolTip = _fullscreen
+                ? "Exit fullscreen (F11)" : "Fullscreen (F11)";
+        // Fit pill beside zoom is always visible (Gemini dock);
+        // the top Fit segment remains in windowed mode too.
         if (ToolbarFitBtn != null)
-            ToolbarFitBtn.Visibility = _fullscreen
-                ? Visibility.Visible : Visibility.Collapsed;
+            ToolbarFitBtn.Visibility = Visibility.Visible;
         // ⏪/⏩ tab buttons live beside zoom in fullscreen only.
         UpdateFullscreenTabButtons();
     }
@@ -1863,7 +1926,9 @@ public partial class MainWindow : Window
                         t.Before.Count == t.After.Count &&
                         t.Before.Zip(t.After).All(p =>
                             p.First.X == p.Second.X &&
-                            p.First.Y == p.Second.Y));
+                            p.First.Y == p.Second.Y) &&
+                        t.TextBefore == t.TextAfter &&
+                        t.TextSizeBefore == t.TextSizeAfter);
         if (StyleOnly(entry) && _undo.Count > 0 &&
             StyleOnly(_undo.Peek()) &&
             (DateTime.UtcNow - _lastStyleUndoUtc).TotalMilliseconds < 1500 &&
@@ -1877,10 +1942,21 @@ public partial class MainWindow : Window
                     After = pair.Second.After,
                     WidthAfter = pair.Second.WidthAfter,
                     ColorAfter = pair.Second.ColorAfter,
+                    FillAfter = pair.Second.FillChanged
+                        ? pair.Second.FillAfter : pair.First.FillAfter,
+                    FillChanged = pair.First.FillChanged
+                        || pair.Second.FillChanged,
+                    NoStrokeAfter = pair.Second.NoStrokeChanged
+                        ? pair.Second.NoStrokeAfter
+                        : pair.First.NoStrokeAfter,
+                    NoStrokeChanged = pair.First.NoStrokeChanged
+                        || pair.Second.NoStrokeChanged,
                     TableRowsAfter = pair.Second.TableRowsAfter,
                     TableColsAfter = pair.Second.TableColsAfter,
                     TableRowCountAfter = pair.Second.TableRowCountAfter,
-                    TableColCountAfter = pair.Second.TableColCountAfter
+                    TableColCountAfter = pair.Second.TableColCountAfter,
+                    TextAfter = pair.Second.TextAfter,
+                    TextSizeAfter = pair.Second.TextSizeAfter
                 }).ToList();
             _undo.Push(top with { Transforms = merged });
             _lastStyleUndoUtc = DateTime.UtcNow;
@@ -1960,6 +2036,8 @@ public partial class MainWindow : Window
                 t.Stroke.Points = t.Before.Select(p => p.Clone()).ToList();
                 t.Stroke.Width = t.WidthBefore;
                 if (t.ColorBefore != null) t.Stroke.Color = t.ColorBefore;
+                if (t.FillChanged) t.Stroke.FillColor = t.FillBefore;
+                if (t.NoStrokeChanged) t.Stroke.NoStroke = t.NoStrokeBefore;
                 if (t.TableRowsBefore != null)
                     t.Stroke.TableRowPositions =
                         new List<double>(t.TableRowsBefore);
@@ -1970,6 +2048,10 @@ public partial class MainWindow : Window
                     t.Stroke.TableRows = t.TableRowCountBefore.Value;
                 if (t.TableColCountBefore != null)
                     t.Stroke.TableCols = t.TableColCountBefore.Value;
+                if (t.TextBefore != null || t.TextAfter != null)
+                    t.Stroke.Text = t.TextBefore;
+                if (t.TextSizeBefore != null)
+                    t.Stroke.TextSize = t.TextSizeBefore.Value;
             }
         _redo.Push(entry);
         RefreshCanvasStrokes();
@@ -2022,6 +2104,8 @@ public partial class MainWindow : Window
                 t.Stroke.Points = t.After.Select(p => p.Clone()).ToList();
                 t.Stroke.Width = t.WidthAfter;
                 if (t.ColorAfter != null) t.Stroke.Color = t.ColorAfter;
+                if (t.FillChanged) t.Stroke.FillColor = t.FillAfter;
+                if (t.NoStrokeChanged) t.Stroke.NoStroke = t.NoStrokeAfter;
                 if (t.TableRowsAfter != null)
                     t.Stroke.TableRowPositions =
                         new List<double>(t.TableRowsAfter);
@@ -2032,6 +2116,10 @@ public partial class MainWindow : Window
                     t.Stroke.TableRows = t.TableRowCountAfter.Value;
                 if (t.TableColCountAfter != null)
                     t.Stroke.TableCols = t.TableColCountAfter.Value;
+                if (t.TextBefore != null || t.TextAfter != null)
+                    t.Stroke.Text = t.TextAfter;
+                if (t.TextSizeAfter != null)
+                    t.Stroke.TextSize = t.TextSizeAfter.Value;
             }
         _undo.Push(entry);
         RefreshCanvasStrokes();
@@ -2113,6 +2201,10 @@ public partial class MainWindow : Window
         bool ctrl = (Keyboard.Modifiers & ModifierKeys.Control) != 0;
         bool shift = (Keyboard.Modifiers & ModifierKeys.Shift) != 0;
         bool sliderFocused = Keyboard.FocusedElement is Slider;
+        // Holding a destructive/toggle shortcut must not repeat it
+        // (Ctrl+Delete page after page, F11 parity, Ctrl+W tabs).
+        if (e.IsRepeat && (ctrl || e.Key == Key.F11
+                || e.Key == Key.Delete)) return;
 
         switch (e.Key)
         {
@@ -2125,6 +2217,7 @@ public partial class MainWindow : Window
             case Key.Q when !ctrl:
                 _selectionLasso = true; SelectTool(ToolKind.Lasso); break;
             case Key.T when !ctrl: SelectTool(ToolKind.Shapes); break;
+            case Key.X when !ctrl: SelectTool(ToolKind.Text); break;
             case Key.L when ctrl: Library_Click(this, e); break;
             case Key.L when !ctrl: SelectTool(ToolKind.Laser); break;
             case Key.G when ctrl: ShowGoToOverlay(); break;
@@ -2158,8 +2251,8 @@ public partial class MainWindow : Window
             case Key.Z when ctrl && shift: Redo_Click(this, e); break;
             case Key.Z when ctrl: Undo_Click(this, e); break;
             case Key.Y when ctrl: Redo_Click(this, e); break;
-            case Key.PageDown: GoToPage(_page + 1, 1); break;
-            case Key.PageUp: GoToPage(_page - 1, -1); break;
+            case Key.PageDown: GoToPage(_page + 1, 1, "keyboard"); break;
+            case Key.PageUp: GoToPage(_page - 1, -1, "keyboard"); break;
             case Key.Right when !sliderFocused: GoToPage(_page + 1, 1); break;
             case Key.Left when !sliderFocused: GoToPage(_page - 1, -1); break;
             case Key.OemPlus when !ctrl:
@@ -2181,11 +2274,13 @@ public partial class MainWindow : Window
                     HighlighterPop?.Visibility == Visibility.Visible ||
                     EraserPop?.Visibility == Visibility.Visible ||
                     ShapesPop?.Visibility == Visibility.Visible ||
+                    GeometryPop?.Visibility == Visibility.Visible ||
                     SelectPop?.Visibility == Visibility.Visible ||
                     ThumbsPanel?.Visibility == Visibility.Visible ||
                     LibraryPanel?.Visibility == Visibility.Visible ||
                     GoToOverlay?.Visibility == Visibility.Visible ||
                     AboutOverlay?.Visibility == Visibility.Visible ||
+                    SettingsOverlay?.Visibility == Visibility.Visible ||
                     PageColourPop?.Visibility == Visibility.Visible)
                 {
                     ClosePopovers();

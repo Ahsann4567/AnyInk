@@ -22,6 +22,21 @@ public partial class MainWindow
     /// bottom-centre, flush with the bottom edge, always
     /// (teacher's instruction — no gap underneath, never moves
     /// until the bubble/collapse is tapped). Only the bubble drags.</summary>
+    /// <summary>Exact Gemini flow: start screen has NO bottom
+    /// toolbar; dock appears only when a file/board is open, and
+    /// in fullscreen it sits flush at the very bottom.</summary>
+    internal void UpdateDockVisibility()
+    {
+        bool hasDoc = _tabs.Count > 0;
+        if (Toolbar != null)
+            Toolbar.Visibility = hasDoc && !_toolbarCollapsed
+                ? Visibility.Visible : Visibility.Collapsed;
+        if (ToolbarPill != null)
+            ToolbarPill.Visibility = hasDoc && _toolbarCollapsed
+                ? Visibility.Visible : Visibility.Collapsed;
+        if (hasDoc) AnchorToolbar();
+    }
+
     internal void AnchorToolbar()
     {
         if (Toolbar == null) return;
@@ -103,7 +118,7 @@ public partial class MainWindow
         }
         Strip(ToolbarGlass);
         foreach (var pop in new FrameworkElement?[]
-                 { PenPop, HighlighterPop, EraserPop, ShapesPop,
+                 { PenPop, HighlighterPop, EraserPop, ShapesPop, GeometryPop,
                    SelectPop, PageColourPop, ThumbsPanel,
                    GoToOverlay, AboutOverlay, SelectionBar, TableColBar, TableRowBar,
                    LibraryPanel, ToolbarPill, DockLabel, Grip,
@@ -131,7 +146,7 @@ public partial class MainWindow
             ToolbarPill.MouseMove += Pill_MouseMove;
             ToolbarPill.MouseLeftButtonUp += Pill_MouseLeftButtonUp;
         }
-        AnchorToolbar();
+        UpdateDockVisibility();
         InitCursorVisibility();
         InitResponsive();
         if (Stage != null) Stage.SizeChanged += (_, _) => ClampChromeToStage();
@@ -431,105 +446,15 @@ public partial class MainWindow
         ClockText.Shadow = shadow;
     }
 
-    // ----- Adaptive glass toolbar -----
-    // Glass contrast follows the slide behind the toolbar: deep
-    // navy glass on light slides, pale steel glass on dark slides,
-    // white icons readable on both, glass vibe kept. Sampled like
-    // the clock, throttled, and only re-applied when the sampled
-    // luminance bucket actually changes (no per-pan allocations).
-    private DateTime _lastGlassAt = DateTime.MinValue;
-    private int _glassBucket = -1;
-
+    // ----- Gemini flat dock -----
+    // White surface + hairline border, always. No adaptive glass
+    // sampling (less work on weak PCs, professional minimal look
+    // on light and dark slides alike).
     private void UpdateToolbarGlass()
     {
-        if (ToolbarGlass == null || Canvas == null || _closing) return;
-        var now = DateTime.UtcNow;
-        if ((now - _lastGlassAt).TotalMilliseconds <
-            Services.GraphicsInfo.Profile.GlassSampleThrottleMs) return;
-        _lastGlassAt = now;
-        try
-        {
-            (byte R, byte G, byte B) bg;
-            var bitmap = Canvas.PageImage;
-            if (bitmap == null || ToolbarGlass.ActualWidth <= 0)
-            {
-                var fill = CurrentEntry?.FillColor;
-                if (fill != null)
-                {
-                    var (_, fr, fg, fb) = ColorMath.SplitHex(fill);
-                    bg = (fr, fg, fb);
-                }
-                else bg = (11, 18, 32); // dark stage, no document
-            }
-            else
-            {
-                var bounds = ToolbarGlass.TransformToVisual(Canvas)
-                    .TransformBounds(new Rect(0, 0,
-                        ToolbarGlass.ActualWidth, ToolbarGlass.ActualHeight));
-                var region = ChromeLogic.ClockSampleRegion(
-                    bounds.Left, bounds.Top, bounds.Width, bounds.Height,
-                    Canvas.ViewOffset.X, Canvas.ViewOffset.Y, Canvas.ViewScale,
-                    Canvas.PageSizePt.Width, Canvas.PageSizePt.Height,
-                    bitmap.PixelWidth, bitmap.PixelHeight);
-                if (region == null) return;
-                var (cx, cy, cw, ch) = region.Value;
-                var bgra = bitmap.Format ==
-                        System.Windows.Media.PixelFormats.Bgra32
-                    ? bitmap
-                    : new System.Windows.Media.Imaging.FormatConvertedBitmap(
-                        bitmap, System.Windows.Media.PixelFormats.Bgra32,
-                        null, 0);
-                int stride = cw * 4;
-                var pixels = System.Buffers.ArrayPool<byte>.Shared
-                    .Rent(stride * ch);
-                try
-                {
-                    bgra.CopyPixels(new Int32Rect(cx, cy, cw, ch),
-                        pixels, stride, 0);
-                    var avg = ColorMath.AverageRegion(
-                        pixels, cw, ch, stride, 0, 0, cw, ch);
-                    if (avg == null) return;
-                    bg = avg.Value;
-                }
-                finally
-                {
-                    System.Buffers.ArrayPool<byte>.Shared
-                        .Return(pixels);
-                }
-            }
-            int bucket = (int)Math.Round(
-                ColorMath.Luminance(bg.R, bg.G, bg.B) * 20);
-            if (bucket == _glassBucket) return;
-            _glassBucket = bucket;
-            var (top, mid, bottom, border) =
-                ColorMath.GlassStopsFor(bg.R, bg.G, bg.B);
-            var gradient = new System.Windows.Media.LinearGradientBrush
-            {
-                StartPoint = new Point(0, 0),
-                EndPoint = new Point(0, 1),
-            };
-            gradient.GradientStops.Add(new System.Windows.Media.GradientStop(
-                ParseHexColor(top), 0));
-            gradient.GradientStops.Add(new System.Windows.Media.GradientStop(
-                ParseHexColor(mid), 0.45));
-            gradient.GradientStops.Add(new System.Windows.Media.GradientStop(
-                ParseHexColor(bottom), 1));
-            gradient.Freeze();
-            // Setting Background/BorderBrush on the glass invalidates
-            // the outer border's BitmapCache, so the adaptive colour
-            // still shows (one re-raster per luminance-bucket change,
-            // throttled above — not per frame).
-            ToolbarGlass.Background = gradient;
-            var borderBrush = new System.Windows.Media.SolidColorBrush(
-                ParseHexColor(border));
-            borderBrush.Freeze();
-            ToolbarGlass.BorderBrush = borderBrush;
-        }
-        catch (Exception ex)
-        {
-            Services.ErrorLog.Append(ex, "UpdateToolbarGlass");
-        }
+        // Intentionally empty: dock colours are theme tokens.
     }
+
 }
 
 public partial class MainWindow

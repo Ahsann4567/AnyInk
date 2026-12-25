@@ -31,7 +31,7 @@ public partial class MainWindow
         if (_responsiveInit) return;
         _responsiveInit = true;
         // Popovers scroll instead of clipping on short stages.
-        foreach (var pop in new[] { PenPop, HighlighterPop, EraserPop, SelectPop, ShapesPop, PageColourPop, AboutOverlay })
+        foreach (var pop in new[] { PenPop, HighlighterPop, EraserPop, SelectPop, ShapesPop, GeometryPop, PageColourPop, AboutOverlay })
             MakeScrollable(pop);
         SizeChanged += (_, _) => ApplyResponsive();
         ApplyResponsive();
@@ -66,8 +66,9 @@ public partial class MainWindow
             if (winW <= 0 || winH <= 0) return;
 
             _topBarNaturalWidth = NaturalWidth(TopBarContent, _topBarNaturalWidth, 24);
-            // +68: room for the fullscreen Fit button beside zoom.
-            _toolbarNaturalWidth = NaturalWidth(ToolbarContent, _toolbarNaturalWidth, 68);
+            // Fit pill is always in the dock now (measured in
+            // ToolbarContent); small margin only.
+            _toolbarNaturalWidth = NaturalWidth(ToolbarContent, _toolbarNaturalWidth, 24);
             _uiScale = ChromeLogic.UiScale(winW, winH,
                                            _topBarNaturalWidth,
                                            _toolbarNaturalWidth);
@@ -79,8 +80,8 @@ public partial class MainWindow
             foreach (var el in new FrameworkElement?[]
                      {
                          TopBarContent, TabBarContent, Toolbar, SelectionBar, TableColBar, TableRowBar, ThumbsPanel,
-                         LibraryPanel, PenPop, HighlighterPop, EraserPop, SelectPop, ShapesPop,
-                         PageColourPop, AboutOverlay, StartScreen,
+                         LibraryPanel, PenPop, HighlighterPop, EraserPop, SelectPop, ShapesPop, GeometryPop,
+                         PageColourPop, AboutOverlay, SettingsOverlay,
                          RestoreBanner, UpdateBanner, BatchOverlay,
                          GoToOverlay, BusyOverlay, ToolbarPill, ClockText,
                      })
@@ -89,8 +90,8 @@ public partial class MainWindow
             }
             if (TopBar != null)
                 TopBar.Padding = _uiScale >= 0.999
-                    ? new Thickness(12, 8, 12, 8)
-                    : new Thickness(8, 5, 8, 5);
+                    ? new Thickness(10, 3, 10, 3)
+                    : new Thickness(8, 3, 8, 3);
             // Toolbar cache crispness under the UiScale transform:
             // only touch RenderAtScale on a real change (setting it
             // invalidates the cache for one re-raster).
@@ -152,16 +153,17 @@ public partial class MainWindow
         ClampPop(EraserPop, 340, AnchorLeft(EraserBtn, 340, 230), stageW, stageH, bottom: true);
         ClampPop(SelectPop, 320, AnchorLeft(SelectBtn, 320, 330), stageW, stageH, bottom: true);
         ClampPop(ShapesPop, 580, AnchorLeft(ShapesBtn, 580, 140), stageW, stageH, bottom: true);
+        ClampPop(GeometryPop, 560, AnchorLeft(GeometryBtn, 560, 180), stageW, stageH, bottom: true);
         ClampPop(PageColourPop, 286, 256, stageW, stageH, bottom: false);
         if (AboutOverlay != null)
         {
             AboutOverlay.Width = ChromeLogic.ClampPanelWidth(430, stageW);
             AboutOverlay.MaxHeight = Math.Max(240, stageH - 32);
         }
-        if (StartScreen != null)
+        if (SettingsOverlay != null)
         {
-            StartScreen.MaxWidth = Math.Max(300, stageW - 32);
-            StartScreen.MaxHeight = Math.Max(240, stageH - 32);
+            SettingsOverlay.Width = ChromeLogic.ClampPanelWidth(780, stageW);
+            SettingsOverlay.MaxHeight = Math.Max(300, stageH - 32);
         }
         foreach (var banner in new Border?[] { RestoreBanner, UpdateBanner, BatchOverlay, GoToOverlay, BusyOverlay })
         {

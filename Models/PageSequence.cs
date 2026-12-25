@@ -21,6 +21,11 @@ public sealed class PageEntry
     /// PNG stored in the autosave page-images folder for this document.
     /// Null for original and blank pages. Bytes live outside the JSON.</summary>
     public string? ImageFile { get; set; }
+    /// <summary>Math grid background (minor/major lines) drawn as
+    /// page background, never ink. Old files default false.</summary>
+    public bool MathGrid { get; set; }
+    /// <summary>Centre X/Y axes on a math grid page.</summary>
+    public bool MathGridAxes { get; set; }
 
     /// <summary>Added blank page (solid fill, no image).</summary>
     public bool IsBlank => OriginalIndex == null && ImageFile == null;
@@ -48,6 +53,15 @@ public sealed class PageEntry
         FillColor = fillColor
     };
 
+    public static PageEntry MathGridPage(double widthPt, double heightPt,
+        string fillColor, bool centreAxes)
+    {
+        var e = Blank(widthPt, heightPt, fillColor);
+        e.MathGrid = true;
+        e.MathGridAxes = centreAxes;
+        return e;
+    }
+
     public static PageEntry Image(double widthPt, double heightPt, string imageFile) => new()
     {
         Id = "img:" + Guid.NewGuid().ToString("N"),
@@ -65,7 +79,9 @@ public sealed class PageEntry
         WidthPt = WidthPt,
         HeightPt = HeightPt,
         FillColor = FillColor,
-        ImageFile = ImageFile
+        ImageFile = ImageFile,
+        MathGrid = MathGrid,
+        MathGridAxes = MathGridAxes
     };
 }
 
@@ -159,8 +175,10 @@ public static class PageSequence
                         !(p.Id.StartsWith("blank:", StringComparison.Ordinal) ||
                           p.Id.StartsWith("img:", StringComparison.Ordinal)))
                         p.Id = prefix + Guid.NewGuid().ToString("N");
-                    p.WidthPt = Math.Max(1, p.WidthPt);
-                    p.HeightPt = Math.Max(1, p.HeightPt);
+                    p.WidthPt = double.IsFinite(p.WidthPt)
+                        ? Math.Clamp(p.WidthPt, 1, 5000) : 960;
+                    p.HeightPt = double.IsFinite(p.HeightPt)
+                        ? Math.Clamp(p.HeightPt, 1, 5000) : 540;
                     p.FillColor = string.IsNullOrWhiteSpace(p.FillColor) ? "#FFFFFFFF" : p.FillColor;
                 }
                 if (!seen.Add(p.Id)) continue; // duplicate identity: keep first

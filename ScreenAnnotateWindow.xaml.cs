@@ -628,7 +628,7 @@ public partial class ScreenAnnotateWindow : Window
         // Mouse / touch / finger-as-stylus all take the same path,
         // with a kind guard so promoted mouse events cannot restart
         // (and freeze) a touch/stylus drag mid-move.
-        OverlayToolbar.PreviewMouseLeftButtonDown += (_, e) =>
+        OverlayToolbar!.PreviewMouseLeftButtonDown += (_, e) =>
         {
             if (IsInButton(e.OriginalSource)) return;
             if (!BeginGripDrag(e.GetPosition(this),
@@ -707,7 +707,7 @@ public partial class ScreenAnnotateWindow : Window
         _statusTimer.Tick += (_, _) =>
         {
             _statusTimer.Stop();
-            StatusPill.Visibility = Visibility.Collapsed;
+            StatusPill!.Visibility = Visibility.Collapsed;
         };
     }
 
@@ -997,9 +997,9 @@ public partial class ScreenAnnotateWindow : Window
                 _drawing = true;
                 Ink.Current = new Stroke
                 {
-                    Color = _tool == OvTool.Highlighter ? _highlighterColor : _color,
+                    Color = _tool == OvTool.Highlighter ? AhsAnnotate.Models.HighlighterModule.VisibleColour(_highlighterColor) : _color,
                     Width = (_tool == OvTool.Highlighter ? _thickness * 4 : _thickness) * 1.25,
-                    Opacity = _tool == OvTool.Highlighter ? 0.45 : 1.0,
+                    Opacity = _tool == OvTool.Highlighter ? AhsAnnotate.Models.HighlighterModule.Opacity : 1.0,
                     IsHighlighter = _tool == OvTool.Highlighter,
                     PressureSensitive = _tool == OvTool.Pen,
                     Points = new List<InkPoint> { new(pos.X, pos.Y, pressure) },

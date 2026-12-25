@@ -216,6 +216,15 @@ public sealed partial class PageCanvas
     /// the whole UI.</summary>
     public bool ForceReleaseGeometryCapture(string reason)
     {
+        bool geoOwner = _geoTouchId != null || _geoStylusId != null
+            || _geoMouseOwned || _geoDrag != GeoDrag.None;
+        // Never steal capture from a live non-geometry drag (select
+        // unfinished root): finish select first, else leave it.
+        if (!geoOwner && _drag is DragMode.SelectRect or DragMode.SelectLasso)
+            EndSelectDrag();
+        else if (!geoOwner && _drag != DragMode.None
+                 && reason != "ActivateTab")
+            return false;
         bool held = IsMouseCaptured
             || ReferenceEquals(Mouse.Captured, this)
             || TouchesCaptured.Any()
@@ -239,8 +248,12 @@ public sealed partial class PageCanvas
             Stylus.Capture(null);
         DiagnosticsLog.ArtefactCount(
             ToolArtefact.GeometryCaptureReleased);
-        DiagnosticsLog.Artefact(ToolArtefact.CaptureWatchdogReleased,
-            $"reason={reason} geo={ActiveGeoTool}");
+        if (reason == GeometryEscapeReason.CaptureWatchdog.ToString())
+            DiagnosticsLog.Artefact(ToolArtefact.CaptureWatchdogReleased,
+                $"reason={reason} geo={ActiveGeoTool}");
+        else
+            DiagnosticsLog.Artefact(ToolArtefact.GeometryCaptureReleased,
+                $"reason={reason} geo={ActiveGeoTool}");
         return true;
     }
 

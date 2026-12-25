@@ -17,6 +17,8 @@
     <Compile Include="..\..\Models\Stroke.cs" Link="Stroke.cs" />
     <Compile Include="..\..\Models\PageSequence.cs" Link="PageSequence.cs" />
     <Compile Include="..\..\Models\ShapeGeometry.cs" Link="ShapeGeometry.cs" />
+    <Compile Include="..\..\Models\AxesGridFillModule.cs" Link="AxesGridFillModule.cs" />
+    <Compile Include="..\..\Models\LineToolModule.cs" Link="LineToolModule.cs" />
     <Compile Include="..\..\Models\LassoGeometry.cs" Link="LassoGeometry.cs" />
     <Compile Include="..\..\Models\ShapeRecognition.cs" Link="ShapeRecognition.cs" />
     <Compile Include="..\..\Models\KeypadLogic.cs" Link="KeypadLogic.cs" />
@@ -65,8 +67,14 @@
     <Compile Include="..\..\Models\ToolbarIconModule.cs" Link="ToolbarIconModule.cs" />
     <Compile Include="..\..\Models\PageNavigationModule.cs" Link="PageNavigationModule.cs" />
     <Compile Include="..\..\Models\ThumbnailMultiSelectModule.cs" Link="ThumbnailMultiSelectModule.cs" />
+    <Compile Include="..\..\Models\ProtractorModule.cs" Link="ProtractorModule.cs" />
     <Compile Include="..\..\Models\FullscreenTransitionModule.cs" Link="FullscreenTransitionModule.cs" />
     <Compile Include="..\..\Models\ToolDiagnostics.cs" Link="ToolDiagnostics.cs" />
+    <Compile Include="..\..\Models\GeminiUiModule.cs" Link="GeminiUiModule.cs" />
+    <Compile Include="..\..\Models\ThemeModule.cs" Link="ThemeModule.cs" />
+    <Compile Include="..\..\Models\HighlighterModule.cs" Link="HighlighterModule.cs" />
+    <Compile Include="..\..\Models\SettingsModule.cs" Link="SettingsModule.cs" />
+    <Compile Include="..\..\Models\TextAnnotationModule.cs" Link="TextAnnotationModule.cs" />
     <Compile Include="..\..\Models\CompassGesture.cs" Link="CompassGesture.cs" />
     <Compile Include="..\..\Models\HardwareProfile.cs" Link="HardwareProfile.cs" />
     <Compile Include="..\..\Models\FrameTelemetry.cs" Link="FrameTelemetry.cs" />
@@ -79,6 +87,9 @@
     <Compile Include="..\..\Models\OpenSpeedLogic.cs" Link="OpenSpeedLogic.cs" />
     <Compile Include="..\..\Models\SliderLogic.cs" Link="SliderLogic.cs" />
     <Compile Include="..\..\Models\PptxLogic.cs" Link="PptxLogic.cs" />
+    <Compile Include="..\..\Models\PptxContracts.cs" Link="PptxContracts.cs" />
+    <Compile Include="..\..\Models\SlideSpeedPolicy.cs" Link="SlideSpeedPolicy.cs" />
+    <Compile Include="..\..\Models\ThumbnailDragPolicy.cs" Link="ThumbnailDragPolicy.cs" />
     <Compile Include="..\..\Models\PointerOwnership.cs" Link="PointerOwnership.cs" />
     <Compile Include="..\..\Models\InkPointerTracker.cs" Link="InkPointerTracker.cs" />
     <Compile Include="..\..\Models\TouchGestureLogic.cs" Link="TouchGestureLogic.cs" />

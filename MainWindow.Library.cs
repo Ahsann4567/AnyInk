@@ -214,6 +214,7 @@ public partial class MainWindow
         ThumbsList.PreviewMouseLeftButtonDown += ThumbsList_DragMouseDown;
         ThumbsList.PreviewMouseMove += ThumbsList_DragMouseMove;
         ThumbsList.PreviewMouseLeftButtonUp += ThumbsList_DragMouseUp;
+        ThumbsList.LostMouseCapture += (_, _) => ThumbDragEnd();
         ThumbsList.PreviewTouchDown += ThumbsList_PreviewTouchDown;
         ThumbsList.PreviewTouchMove += ThumbsList_PreviewTouchMove;
         ThumbsList.PreviewTouchUp += ThumbsList_PreviewTouchUp;
@@ -709,15 +710,27 @@ public partial class MainWindow
             !string.Equals(tab.ProjectPath, tab.Doc.SourcePath,
                 StringComparison.OrdinalIgnoreCase))
             paths.Add(tab.ProjectPath);
-        foreach (string path in paths)
+        long seq;
+        lock (_autosaveLock)
         {
-            try
+            _autosavePending = null;
+            seq = ++_autosaveSeq;
+        }
+        lock (_autosaveWriteGate)
+        {
+            foreach (string path in paths)
             {
-                ok = AnnotationStore.Save(path, tab.Strokes,
-                                          tab.Pages, tab.Doc.PageCount) && ok;
+                try
+                {
+                    ok = AnnotationStore.Save(path, tab.Strokes,
+                                              tab.Pages, tab.Doc.PageCount) && ok;
+                }
+                catch (Exception ex)
+                { ErrorLog.Append(ex, "SaveTabAutosave"); ok = false; }
             }
-            catch (Exception ex)
-            { ErrorLog.Append(ex, "SaveTabAutosave"); ok = false; }
+            lock (_autosaveLock)
+                if (ok && seq > _autosaveWrittenSeq)
+                    _autosaveWrittenSeq = seq;
         }
         DiagnosticsLog.Autosave(ok,
             saveSw.Elapsed.TotalMilliseconds, tab.Strokes.Count, "tab");
@@ -869,7 +882,16 @@ public partial class MainWindow
         lock (_autosaveWriteGate)
         {
             var saveSw = System.Diagnostics.Stopwatch.StartNew();
-            try { ok = AnnotationStore.Save(path, strokes, pages, count); }
+            try
+            {
+                ok = AnnotationStore.Save(path, strokes, pages, count);
+                // Both identities: source reopen must not resurrect
+                // stale ink after project-path live edits.
+                if (!string.Equals(path, _doc.SourcePath,
+                        StringComparison.OrdinalIgnoreCase))
+                    ok = AnnotationStore.Save(
+                        _doc.SourcePath, strokes, pages, count) && ok;
+            }
             catch (Exception ex)
             { ErrorLog.Append(ex, "SaveCurrentSync"); ok = false; }
             DiagnosticsLog.Autosave(ok,
@@ -1049,6 +1071,7 @@ public partial class MainWindow
 
             Title = doc.DisplayName + " — AnyInk";
             StartScreen.Visibility = Visibility.Collapsed;
+            UpdateDockVisibility();
             CloseFileBtn.Visibility = Visibility.Visible;
             ExportPdfBtn.IsEnabled = true;
             if (ExportPdfMenuBtn != null) ExportPdfMenuBtn.IsEnabled = true;
@@ -1318,7 +1341,9 @@ public partial class MainWindow
         _displayedDoc = null;
         _displayedPageId = null;
         Canvas.SetPage(null, new Size(0, 0), Array.Empty<Models.Stroke>());
+        RefreshRecentGrid();
         StartScreen.Visibility = Visibility.Visible;
+        UpdateDockVisibility();
         CloseFileBtn.Visibility = Visibility.Collapsed;
         RestoreBanner.Visibility = Visibility.Collapsed;
         ThumbsPanel.Visibility = Visibility.Collapsed;

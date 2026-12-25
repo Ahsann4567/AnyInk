@@ -81,6 +81,22 @@ public partial class MainWindow
                 PageColourWheel.SetBrightness(e.NewValue);
                 ApplyPageColour(PageColourWheel.CurrentHex);
             };
+        // No Done button: selecting applies at once, and a press
+        // anywhere outside the picker auto-closes it. The press is
+        // never marked handled, so that click still does its job
+        // (no hang, no swallowed tap).
+        AddHandler(PreviewMouseLeftButtonDownEvent,
+            new MouseButtonEventHandler((_, e) =>
+                ClosePageColourOnOutsidePress(e.OriginalSource)),
+            handledEventsToo: true);
+        AddHandler(PreviewTouchDownEvent,
+            new EventHandler<TouchEventArgs>((_, e) =>
+                ClosePageColourOnOutsidePress(e.OriginalSource)),
+            handledEventsToo: true);
+        AddHandler(PreviewStylusDownEvent,
+            new StylusDownEventHandler((_, e) =>
+                ClosePageColourOnOutsidePress(e.OriginalSource)),
+            handledEventsToo: true);
         UpdateThumbHeader();
         UpdateLibraryHeader();
         UpdateSelectionBar();
@@ -187,19 +203,27 @@ public partial class MainWindow
         e.Handled = true;
     }
 
-    // ----- Thumbnail drag reorder (mouse + touch) -----
-    // Press a slide, drag it to its new place, release: the page
-    // sequence reorders (1 -> 5, 5 -> 1, anywhere), ink travels with
-    // the page by stable id, export follows the new order, Ctrl+Z
-    // undoes. A plain tap still navigates / toggles checks as before;
-    // drag only starts past a threshold so taps and panel scroll
-    // intent stay intact. While dragging, the target slot highlights
-    // and the panel auto-scrolls near its edges.
+    // ----- Thumbnail scroll vs reorder -----
+    // Quick drag up/down scrolls the list (never reorders).
+    // Reorder is distinct: long-press hold (~450 ms, still),
+    // then drag to position — or drag the ⠿ handle at once.
+    // Plain tap still navigates / toggles checks.
     private int _thumbDragFrom = -1;
     private int _thumbDragTarget = -1;
     private Point _thumbDragStart;
-    private bool _thumbDragging;
+    private bool _thumbDragging;        // reorder drag active
+    private bool _thumbReorderArmed;    // long-press/handle held
+    private bool _thumbScrolling;       // quick-drag list scroll
+    private double _thumbScrollStartOffset;
+    private long _thumbPressTicks;
+    private double _thumbLastY;
+    private Point _thumbLastPos;
+    private long _thumbLastMoveTicks;
+    private double _thumbVelocity; // scroll offset px/sec
+    private System.Windows.Threading.DispatcherTimer? _thumbInertia;
+    private long _thumbInertiaTicks;
     private ListBoxItem? _thumbDragItem;
+    private System.Windows.Threading.DispatcherTimer? _thumbLongPress;
 
     private void ApplyPageMove(int from, int to)
     {
@@ -226,10 +250,24 @@ public partial class MainWindow
         return item?.DataContext is ThumbItem t ? t.Index : -1;
     }
 
+    private System.Windows.Controls.ScrollViewer? ThumbScroll() =>
+        ThumbsList == null ? null
+        : FindDescendantScroll(ThumbsList);
+
     private void ThumbDragBegin(Point pos, object? source)
     {
+        if (_thumbDragItem != null) _thumbDragItem.Opacity = 1;
+        _suppressThumbSelection = false;
         _thumbDragFrom = -1; _thumbDragging = false; _thumbDragTarget = -1;
-        if (_thumbSelectMode || _doc == null || _pages.Count < 2) return;
+        _thumbReorderArmed = false; _thumbScrolling = false;
+        _thumbLongPress?.Stop();
+        _thumbInertia?.Stop();
+        _thumbVelocity = 0;
+        _thumbPressTicks = System.Diagnostics.Stopwatch.GetTimestamp();
+        _thumbLastY = pos.Y;
+        _thumbLastPos = pos;
+        _thumbLastMoveTicks = _thumbPressTicks;
+        if (_doc == null || _pages.Count < 1) return;
         if (FindAncestor<Button>(source as DependencyObject) != null) return;
         var item = FindAncestor<ListBoxItem>(source as DependencyObject);
         if (item?.DataContext is not ThumbItem thumb) return;
@@ -237,21 +275,90 @@ public partial class MainWindow
         _thumbDragTarget = thumb.Index;
         _thumbDragStart = pos;
         _thumbDragItem = item;
+        _thumbScrollStartOffset = ThumbScroll()?.VerticalOffset ?? 0;
+        if (_thumbSelectMode || _pages.Count < 2) return;
+        // Long-press ONLY arms reorder (450 ms, <=8 DIP move);
+        // moving first = direct-follow scroll, never reorder.
+        _thumbLongPress ??= new System.Windows.Threading.DispatcherTimer
+        { Interval = TimeSpan.FromMilliseconds(
+              ThumbnailDragPolicy.LongPressMs) };
+        _thumbLongPress.Tick -= ThumbLongPress_Tick;
+        _thumbLongPress.Tick += ThumbLongPress_Tick;
+        _thumbLongPress.Start();
+    }
+
+    private void ThumbLongPress_Tick(object? sender, EventArgs e)
+    {
+        _thumbLongPress?.Stop();
+        if (_thumbDragFrom < 0 || _thumbScrolling) return;
+        double heldMs = (System.Diagnostics.Stopwatch.GetTimestamp()
+                         - _thumbPressTicks) * 1000.0
+                        / System.Diagnostics.Stopwatch.Frequency;
+        if (ThumbnailDragPolicy.Decide(heldMs,
+                (_thumbLastPos - _thumbDragStart).Length, false)
+            != ThumbnailDragPolicy.Decision.ReorderArmed) return;
+        _thumbReorderArmed = true;
+        _suppressThumbSelection = true;
+        ThumbsList?.CaptureMouse();
+        if (_thumbDragItem != null) _thumbDragItem.Opacity = 0.55;
+        Services.DiagnosticsLog.Log("thumbs",
+            $"longPressReorderArmed from={_thumbDragFrom}");
     }
 
     private bool ThumbDragMove(Point pos)
     {
+        _thumbLastPos = pos;
         if (_thumbDragFrom < 0 || ThumbsList == null) return false;
+        double dy = pos.Y - _thumbDragStart.Y;
+        if (!_thumbReorderArmed)
+        {
+            // Normal drag: direct-follow pixel scroll from 4 DIP,
+            // never reorder. Movement past 8 DIP before 450 ms
+            // also cancels the long-press for good.
+            if (!_thumbScrolling
+                && !ThumbnailDragPolicy.IsScrollStart(dy))
+                return false;
+            if (!_thumbScrolling)
+            {
+                _thumbScrolling = true;
+                _thumbLongPress?.Stop();
+                _suppressThumbSelection = true;
+                _thumbTapIndex = -1; _thumbTouchId = -1;
+                ThumbsList.CaptureMouse();
+            }
+            var thumbScroll = ThumbScroll();
+            if (thumbScroll != null)
+            {
+                double scrollTarget = Math.Clamp(
+                    _thumbScrollStartOffset - dy,
+                    0, thumbScroll.ScrollableHeight);
+                long now = System.Diagnostics.Stopwatch.GetTimestamp();
+                double dt = (now - _thumbLastMoveTicks) * 1000.0
+                            / System.Diagnostics.Stopwatch.Frequency;
+                if (dt >= 4)
+                {
+                    double fingerVelocity =
+                        (pos.Y - _thumbLastY) * 1000.0 / dt;
+                    // Offset moves opposite the finger; smooth a
+                    // little so one jittery sample cannot fling.
+                    _thumbVelocity = ThumbnailDragPolicy.ClampVelocity(
+                        _thumbVelocity * 0.55 - fingerVelocity * 0.45);
+                    _thumbLastY = pos.Y;
+                    _thumbLastMoveTicks = now;
+                }
+                thumbScroll.ScrollToVerticalOffset(scrollTarget);
+            }
+            return true;
+        }
         if (!_thumbDragging)
         {
-            if ((pos - _thumbDragStart).Length < 14) return false;
+            if ((pos - _thumbDragStart).Length < 8) return true;
             _thumbDragging = true;
             _suppressThumbSelection = true;
             if (_thumbDragItem != null) _thumbDragItem.Opacity = 0.55;
         }
-        // Auto-scroll near panel edges so a long move (1 -> 20) works.
-        var scroll = FindAncestor<System.Windows.Controls.ScrollViewer>(
-            ThumbsList) ?? FindDescendantScroll(ThumbsList);
+        // Auto-scroll near panel edges so a long move works.
+        var scroll = ThumbScroll();
         if (scroll != null)
         {
             if (pos.Y < 46) scroll.LineUp();
@@ -261,10 +368,43 @@ public partial class MainWindow
         if (target >= 0 && target != _thumbDragTarget)
         {
             _thumbDragTarget = target;
-            // Highlight the slot the slide will land in.
             ThumbsList.SelectedIndex = target;
         }
         return true;
+    }
+
+    private void StartThumbInertia()
+    {
+        if (!ThumbnailDragPolicy.InertiaAlive(_thumbVelocity)) return;
+        _thumbInertia ??= new System.Windows.Threading.DispatcherTimer
+        { Interval = TimeSpan.FromMilliseconds(16) };
+        _thumbInertia.Tick -= ThumbInertia_Tick;
+        _thumbInertia.Tick += ThumbInertia_Tick;
+        _thumbInertiaTicks = System.Diagnostics.Stopwatch.GetTimestamp();
+        _thumbInertia.Start();
+    }
+
+    private void ThumbInertia_Tick(object? sender, EventArgs e)
+    {
+        var scroll = ThumbScroll();
+        if (scroll == null
+            || !ThumbnailDragPolicy.InertiaAlive(_thumbVelocity))
+        {
+            _thumbInertia?.Stop();
+            _thumbVelocity = 0;
+            return;
+        }
+        long now = System.Diagnostics.Stopwatch.GetTimestamp();
+        double dtMs = (now - _thumbInertiaTicks) * 1000.0
+                      / System.Diagnostics.Stopwatch.Frequency;
+        _thumbInertiaTicks = now;
+        double next = scroll.VerticalOffset
+                      + _thumbVelocity * dtMs / 1000.0;
+        double clamped = Math.Clamp(next, 0, scroll.ScrollableHeight);
+        scroll.ScrollToVerticalOffset(clamped);
+        if (clamped != next) _thumbVelocity = 0; // hit an end
+        _thumbVelocity = ThumbnailDragPolicy.DecayVelocity(
+            _thumbVelocity, dtMs);
     }
 
     private static System.Windows.Controls.ScrollViewer? FindDescendantScroll(
@@ -283,15 +423,31 @@ public partial class MainWindow
 
     private bool ThumbDragEnd()
     {
+        _thumbLongPress?.Stop();
         bool wasDragging = _thumbDragging;
+        bool wasScrolling = _thumbScrolling;
         int from = _thumbDragFrom, to = _thumbDragTarget;
         if (_thumbDragItem != null) _thumbDragItem.Opacity = 1;
         _thumbDragFrom = -1; _thumbDragging = false;
+        _thumbReorderArmed = false; _thumbScrolling = false;
         _thumbDragTarget = -1; _thumbDragItem = null;
-        if (!wasDragging) return false;
+        if (wasScrolling)
+        {
+            _suppressThumbSelection = false;
+            ThumbsList?.ReleaseMouseCapture();
+            double ageMs = (System.Diagnostics.Stopwatch.GetTimestamp()
+                            - _thumbLastMoveTicks) * 1000.0
+                           / System.Diagnostics.Stopwatch.Frequency;
+            if (ageMs > 80) _thumbVelocity = 0;
+            StartThumbInertia();
+            UpdatePageUi(); // selection highlight back to current page
+            return true;    // scroll consumed, no navigation/reorder
+        }
+        ThumbsList?.ReleaseMouseCapture();
+        if (!wasDragging) { _suppressThumbSelection = false; return false; }
         _suppressThumbSelection = false;
         if (from >= 0 && to >= 0 && from != to) MovePageTo(from, to);
-        else UpdatePageUi(); // restore selection highlight
+        else UpdatePageUi();
         return true;
     }
 
@@ -315,7 +471,7 @@ public partial class MainWindow
     private void ThumbsList_DragTouchMove(object? sender, TouchEventArgs e)
     {
         if (ThumbDragMove(e.GetTouchPoint(ThumbsList).Position))
-            e.Handled = true; // dragging a slide, not scrolling the panel
+            e.Handled = true;
     }
 
     private void ThumbsList_DragTouchUp(object? sender, TouchEventArgs e)
@@ -361,11 +517,6 @@ public partial class MainWindow
         {
             ThumbSelectBtn.Content = _thumbSelectMode ? "☑ Selecting…" : "☑ Select";
             SetToolButtonActive(ThumbSelectBtn, _thumbSelectMode);
-            // LabelButton active state: accent bg needs white text.
-            ThumbSelectBtn.Foreground = Brushes.White;
-            if (!_thumbSelectMode)
-                ThumbSelectBtn.Background =
-                    (Brush)Application.Current.Resources["PanelAltBrush"];
         }
         if (ThumbColourSwatch != null)
             ThumbColourSwatch.Background = new SolidColorBrush(
@@ -434,9 +585,11 @@ public partial class MainWindow
         {
             LibrarySelectBtn.Content = _librarySelectMode ? "☑ Selecting…" : "☑ Select";
             LibrarySelectBtn.Background = _librarySelectMode
+                ? (Brush)Application.Current.Resources["ActivePillBrush"]
+                : (Brush)Application.Current.Resources["SurfaceBrush"];
+            LibrarySelectBtn.Foreground = _librarySelectMode
                 ? (Brush)Application.Current.Resources["AccentBrush"]
-                : (Brush)Application.Current.Resources["PanelAltBrush"];
-            LibrarySelectBtn.Foreground = Brushes.White;
+                : (Brush)Application.Current.Resources["TextBrush"];
         }
     }
 
@@ -630,7 +783,18 @@ public partial class MainWindow
         RefreshPageColourEntries(ops.Select(o => o.Entry));
     }
 
-    private void PageColourDone_Click(object sender, RoutedEventArgs e)
+    private void ClosePageColourOnOutsidePress(object? source)
+    {
+        if (PageColourPop?.Visibility != Visibility.Visible) return;
+        if (Canvas?.EyedropperArmed == true) return;
+        for (DependencyObject? dep = source as DependencyObject;
+             dep != null;
+             dep = System.Windows.Media.VisualTreeHelper.GetParent(dep))
+            if (dep == PageColourPop) return;
+        ClosePageColourPicker();
+    }
+
+    private void ClosePageColourPicker()
     {
         if (_pageColourTargetIds.Count > 0)
             DiagnosticsLog.Artefact(ToolArtefact.MultiPageColourApplied,

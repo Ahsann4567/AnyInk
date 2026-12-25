@@ -173,6 +173,12 @@ public static class EraserGeometry
         if (cx < bounds.MinX - reach || cx > bounds.MaxX + reach ||
             cy < bounds.MinY - reach || cy > bounds.MaxY + reach)
             return null;
+        // Text annotation: touching it removes it whole (never
+        // cut the box into invalid text fragments).
+        if (stroke.Kind == ShapeKind.Text)
+            return new CapsuleCut(new List<Stroke>(),
+                new List<(double, double, double, double)>(),
+                new List<StrokeSegmentIndex?>());
         // Outline ink only: a circle inside a closed shape but not
         // touching its outline erases nothing (and must not convert
         // the shape to freehand pieces). Freehand needs no separate
@@ -315,6 +321,10 @@ public static class EraserGeometry
         if (bounds.MaxX < minX || bounds.MinX > maxX ||
             bounds.MaxY < minY || bounds.MinY > maxY)
             return null;
+        if (stroke.Kind == ShapeKind.Text)
+            return new CapsuleCut(new List<Stroke>(),
+                new List<(double, double, double, double)>(),
+                new List<StrokeSegmentIndex?>());
 
         bool freehand = stroke.Kind == ShapeKind.Freehand;
         var runs = OutlineRuns(stroke);
@@ -367,6 +377,7 @@ public static class EraserGeometry
             clone.Kind = ShapeKind.Freehand;
             clone.PressureSensitive = stroke.Kind == ShapeKind.Freehand
                 ? stroke.PressureSensitive : false;
+            clone.Text = null; // cut pieces are plain ink
             clone.Points = piece;
             pieces.Add(clone);
         }

@@ -149,6 +149,7 @@ public static class FingerLogic
         return tool switch
         {
             ToolKind.Pen or ToolKind.Highlighter or ToolKind.Eraser or ToolKind.Stamp
+                or ToolKind.Text
                 => pageSwapPending ? FingerAction.TrackOnly
                                    : FingerAction.Ink,
             ToolKind.Pointer => FingerAction.Pan,

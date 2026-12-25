@@ -19,3 +19,9 @@ publish-local/
 
 cross/publish-linux/
 cross/dist/
+
+publish-*/
+installer/Output/
+dist/
+*.AppImage
+*.apk

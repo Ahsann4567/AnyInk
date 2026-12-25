@@ -134,6 +134,7 @@ public partial class MainWindow
 
         Title = tab.Doc.DisplayName + " — AnyInk";
         StartScreen.Visibility = Visibility.Collapsed;
+        UpdateDockVisibility();
         CloseFileBtn.Visibility = Visibility.Visible;
         UpdateDocButtons();
         ThumbsPanel.Visibility = Visibility.Collapsed;
@@ -150,7 +151,7 @@ public partial class MainWindow
         _pendingTabView = tab.HasView
             ? (tab.ViewScale, tab.ViewOffset) : null;
         _fitWidthOnNextSwap = !tab.HasView;
-        Canvas.PageSwapPending = true;
+        Canvas!.PageSwapPending = true;
         // Journal NOW, before the first render: a crash/power cut
         // while this tab opens must still recover it (blank and
         // project tabs exist only in this journal). The flag keeps
@@ -414,8 +415,7 @@ public partial class MainWindow
             bool active = ReferenceEquals(tab, _activeTab);
             var title = new Button
             {
-                Style = (Style)Application.Current.Resources[
-                    active ? "AccentButton" : "LabelButton"],
+                Style = (Style)Application.Current.Resources["LabelButton"],
                 Content = TabLogic.TitleFor(tab.Doc.DisplayName,
                                             tab.IsProject),
                 ToolTip = tab.IsProject
@@ -425,6 +425,15 @@ public partial class MainWindow
                 Padding = new Thickness(12, 6, 8, 6),
                 FontSize = 12.5,
             };
+            if (active)
+            {
+                title.Background = (System.Windows.Media.Brush)
+                    Application.Current.Resources["ActivePillBrush"];
+                title.Foreground = (System.Windows.Media.Brush)
+                    Application.Current.Resources["AccentBrush"];
+                title.BorderBrush = (System.Windows.Media.Brush)
+                    Application.Current.Resources["AccentBrush"];
+            }
             title.Click += async (_, _) => await ActivateTabAsync(captured);
             var close = new Button
             {
@@ -605,8 +614,14 @@ public partial class MainWindow
                 // UI thread right after this task returned.
                 try
                 {
-                    AnnotationStore.Save(path, strokes,
-                        pages, doc.PageCount);
+                    lock (_autosaveLock)
+                    {
+                        _autosavePending = null;
+                        ++_autosaveSeq;
+                    }
+                    lock (_autosaveWriteGate)
+                        AnnotationStore.Save(path, strokes,
+                            pages, doc.PageCount);
                 }
                 catch (Exception ex) { ErrorLog.Append(ex, "SaveProjectAutosave"); }
                 return missing;

@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- UI/UX division (2026-12-24): pure theme/dock rules in
+       AnyInk.UI.dll, lightweight, no WPF types. WPF application
+       of these rules stays in MainWindow partials. Ships beside
+       AnyInk.exe installed, inside portable single-file. -->
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AssemblyName>AnyInk.UI</AssemblyName>
+    <RootNamespace>AhsAnnotate</RootNamespace>
+    <Authors>AhsAn (Ahsanul Haque)</Authors>
+    <Product>AnyInk UI module</Product>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="..\Models\ThemeModule.cs" Link="ThemeModule.cs" />
+  </ItemGroup>
+  <PropertyGroup Condition="'$(Configuration)' == 'Release'">
+    <DebugType>none</DebugType><DebugSymbols>false</DebugSymbols>
+  </PropertyGroup>
+</Project>

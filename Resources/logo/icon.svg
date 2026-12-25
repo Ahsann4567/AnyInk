@@ -1,0 +1,140 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <title>AnyInk Emerald Ink Ribbon Icon</title>
+  <desc>Official pure vector AnyInk logo featuring a forest-emerald squircle, architectural folded white ribbon A, tapered emerald-teal-to-mint ink stroke, and suspended droplet.</desc>
+  <defs>
+    <clipPath id="squircle-clip">
+      <path d="M 512.00 256.00 C 512.00 292.53 511.70 341.30 511.09 365.59 C 510.47 389.89 509.56 391.44 508.33 401.77 C 507.10 412.09 505.56 419.89 503.69 427.56 C 501.82 435.23 499.65 441.68 497.11 447.78 C 494.57 453.89 491.72 459.21 488.46 464.17 C 485.21 469.14 481.63 473.53 477.58 477.58 C 473.53 481.63 469.14 485.21 464.17 488.46 C 459.21 491.72 453.89 494.57 447.78 497.11 C 441.68 499.65 435.23 501.82 427.56 503.69 C 419.89 505.56 412.09 507.10 401.77 508.33 C 391.44 509.56 389.89 510.47 365.59 511.09 C 341.30 511.70 292.53 512.00 256.00 512.00 C 219.47 512.00 170.70 511.70 146.41 511.09 C 122.11 510.47 120.56 509.56 110.23 508.33 C 99.91 507.10 92.11 505.56 84.44 503.69 C 76.77 501.82 70.32 499.65 64.22 497.11 C 58.11 494.57 52.79 491.72 47.83 488.46 C 42.86 485.21 38.47 481.63 34.42 477.58 C 30.37 473.53 26.79 469.14 23.54 464.17 C 20.28 459.21 17.43 453.89 14.89 447.78 C 12.35 441.68 10.18 435.23 8.31 427.56 C 6.44 419.89 4.90 412.09 3.67 401.77 C 2.44 391.44 1.53 389.89 0.91 365.59 C 0.30 341.30 0.00 292.53 0.00 256.00 C 0.00 219.47 0.30 170.70 0.91 146.41 C 1.53 122.11 2.44 120.56 3.67 110.23 C 4.90 99.91 6.44 92.11 8.31 84.44 C 10.18 76.77 12.35 70.32 14.89 64.22 C 17.43 58.11 20.28 52.79 23.54 47.83 C 26.79 42.86 30.37 38.47 34.42 34.42 C 38.47 30.37 42.86 26.79 47.83 23.54 C 52.79 20.28 58.11 17.43 64.22 14.89 C 70.32 12.35 76.77 10.18 84.44 8.31 C 92.11 6.44 99.91 4.90 110.23 3.67 C 120.56 2.44 122.11 1.53 146.41 0.91 C 170.70 0.30 219.47 0.00 256.00 0.00 C 292.53 0.00 341.30 0.30 365.59 0.91 C 389.89 1.53 391.44 2.44 401.77 3.67 C 412.09 4.90 419.89 6.44 427.56 8.31 C 435.23 10.18 441.68 12.35 447.78 14.89 C 453.89 17.43 459.21 20.28 464.17 23.54 C 469.14 26.79 473.53 30.37 477.58 34.42 C 481.63 38.47 485.21 42.86 488.46 47.83 C 491.72 52.79 494.57 58.11 497.11 64.22 C 499.65 70.32 501.82 76.77 503.69 84.44 C 505.56 92.11 507.10 99.91 508.33 110.23 C 509.56 120.56 510.47 122.11 511.09 146.41 C 511.70 170.70 512.00 219.47 512.00 256.00 Z"/>
+    </clipPath>
+    <clipPath id="right-leg-clip">
+      <path d="M 255.0 160.0 L 273.0 123.0 C 278.5 112.0 291.0 111.0 298.5 123.5 L 411.5 338.0 C 417.0 348.5 415.0 359.5 407.0 368.0 L 379.5 399.5 L 255.0 160.0 Z"/>
+    </clipPath>
+    <clipPath id="left-leg-clip">
+      <path d="M 225.0 112.0 L 285.5 112.0 C 277.0 112.5 270.5 119.0 264.5 131.0 L 145.5 363.0 C 141.0 372.0 142.0 385.5 151.0 396.5 C 147.0 397.5 142.5 396.5 137.5 392.5 L 106.0 364.5 C 97.5 356.5 96.0 345.0 101.5 334.0 L 208.5 125.0 C 213.5 115.2 218.5 112.0 225.0 112.0 Z"/>
+    </clipPath>
+    <clipPath id="ink-clip">
+      <path d="M 164.5 326.5 C 202.0 303.5 247.0 279.0 295.0 258.0 C 344.0 236.5 379.5 214.0 404.0 189.0 C 406.5 186.5 410.0 188.5 408.0 192.5 C 394.5 221.5 372.5 250.0 341.0 275.0 C 305.0 303.5 249.5 338.5 163.0 394.0 C 155.5 398.8 147.5 397.2 144.5 390.5 C 140.5 381.5 142.5 369.5 148.0 358.5 Z"/>
+    </clipPath>
+
+    <!-- Squircle subtle ambient vignette depth -->
+    <radialGradient id="bg-grad" cx="48%" cy="38%" r="72%">
+      <stop offset="0%" stop-color="#075943"/>
+      <stop offset="58%" stop-color="#064E3B"/>
+      <stop offset="100%" stop-color="#043D2E"/>
+    </radialGradient>
+
+    <!-- Back / right white leg base gradient -->
+    <linearGradient id="right-leg-grad" x1="255" y1="120" x2="395" y2="395" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#CBD5D1"/>
+      <stop offset="22%" stop-color="#E6ECEA"/>
+      <stop offset="52%" stop-color="#F7FAF9"/>
+      <stop offset="100%" stop-color="#FFFFFF"/>
+    </linearGradient>
+
+    <!-- Upper apex fold shadow on right leg -->
+    <linearGradient id="right-top-shadow" x1="270" y1="120" x2="305" y2="215" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#64748B" stop-opacity="0.46"/>
+      <stop offset="50%" stop-color="#94A3B8" stop-opacity="0.18"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0"/>
+    </linearGradient>
+
+    <!-- Soft drop shadow cast by ink stroke onto right leg -->
+    <linearGradient id="right-ink-shadow" x1="340" y1="250" x2="358" y2="308" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#064E3B" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#064E3B" stop-opacity="0"/>
+    </linearGradient>
+
+    <!-- Front left white ribbon leg -->
+    <linearGradient id="left-leg-grad" x1="245" y1="112" x2="112" y2="388" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="72%" stop-color="#F8FAFC"/>
+      <stop offset="100%" stop-color="#E5ECEA"/>
+    </linearGradient>
+
+    <!-- Bottom-left curved fold shading (smooth vertical fade) -->
+    <linearGradient id="left-fold-shadow" x1="122" y1="305" x2="132" y2="395" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#CBD5E1" stop-opacity="0"/>
+      <stop offset="45%" stop-color="#CBD5E1" stop-opacity="0.18"/>
+      <stop offset="82%" stop-color="#94A3B8" stop-opacity="0.44"/>
+      <stop offset="100%" stop-color="#64748B" stop-opacity="0.34"/>
+    </linearGradient>
+
+    <!-- Main luminous tapered ink stroke gradient (#0D9488 -> #10B981 -> #6EE7B7) -->
+    <linearGradient id="ink-grad" x1="145" y1="388" x2="408" y2="188" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0F766E"/>
+      <stop offset="22%" stop-color="#0D9488"/>
+      <stop offset="58%" stop-color="#10B981"/>
+      <stop offset="86%" stop-color="#34D399"/>
+      <stop offset="100%" stop-color="#6EE7B7"/>
+    </linearGradient>
+
+    <!-- Inner fold deep teal shading -->
+    <linearGradient id="inner-fold-grad" x1="145" y1="392" x2="210" y2="320" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#044E4B"/>
+      <stop offset="60%" stop-color="#0F766E"/>
+      <stop offset="100%" stop-color="#0D9488"/>
+    </linearGradient>
+
+    <!-- Upper crest highlight on ink stroke -->
+    <linearGradient id="ink-hi-grad" x1="168" y1="326" x2="406" y2="190" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#6EE7B7" stop-opacity="0.22"/>
+      <stop offset="48%" stop-color="#6EE7B7" stop-opacity="0.52"/>
+      <stop offset="100%" stop-color="#ECFDF5" stop-opacity="0.72"/>
+    </linearGradient>
+
+    <!-- Subtle mint-white droplet gradient -->
+    <linearGradient id="droplet-grad" x1="408" y1="156" x2="430" y2="177" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="42%" stop-color="#D1FAE5"/>
+      <stop offset="80%" stop-color="#6EE7B7"/>
+      <stop offset="100%" stop-color="#10B981"/>
+    </linearGradient>
+
+    <!-- Soft grounding shadow beneath emblem -->
+    <linearGradient id="ribbon-cast-shadow" x1="256" y1="112" x2="256" y2="412" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#022C22" stop-opacity="0.20"/>
+      <stop offset="100%" stop-color="#022C22" stop-opacity="0.34"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Deep forest-emerald rounded squircle base -->
+  <path d="M 512.00 256.00 C 512.00 292.53 511.70 341.30 511.09 365.59 C 510.47 389.89 509.56 391.44 508.33 401.77 C 507.10 412.09 505.56 419.89 503.69 427.56 C 501.82 435.23 499.65 441.68 497.11 447.78 C 494.57 453.89 491.72 459.21 488.46 464.17 C 485.21 469.14 481.63 473.53 477.58 477.58 C 473.53 481.63 469.14 485.21 464.17 488.46 C 459.21 491.72 453.89 494.57 447.78 497.11 C 441.68 499.65 435.23 501.82 427.56 503.69 C 419.89 505.56 412.09 507.10 401.77 508.33 C 391.44 509.56 389.89 510.47 365.59 511.09 C 341.30 511.70 292.53 512.00 256.00 512.00 C 219.47 512.00 170.70 511.70 146.41 511.09 C 122.11 510.47 120.56 509.56 110.23 508.33 C 99.91 507.10 92.11 505.56 84.44 503.69 C 76.77 501.82 70.32 499.65 64.22 497.11 C 58.11 494.57 52.79 491.72 47.83 488.46 C 42.86 485.21 38.47 481.63 34.42 477.58 C 30.37 473.53 26.79 469.14 23.54 464.17 C 20.28 459.21 17.43 453.89 14.89 447.78 C 12.35 441.68 10.18 435.23 8.31 427.56 C 6.44 419.89 4.90 412.09 3.67 401.77 C 2.44 391.44 1.53 389.89 0.91 365.59 C 0.30 341.30 0.00 292.53 0.00 256.00 C 0.00 219.47 0.30 170.70 0.91 146.41 C 1.53 122.11 2.44 120.56 3.67 110.23 C 4.90 99.91 6.44 92.11 8.31 84.44 C 10.18 76.77 12.35 70.32 14.89 64.22 C 17.43 58.11 20.28 52.79 23.54 47.83 C 26.79 42.86 30.37 38.47 34.42 34.42 C 38.47 30.37 42.86 26.79 47.83 23.54 C 52.79 20.28 58.11 17.43 64.22 14.89 C 70.32 12.35 76.77 10.18 84.44 8.31 C 92.11 6.44 99.91 4.90 110.23 3.67 C 120.56 2.44 122.11 1.53 146.41 0.91 C 170.70 0.30 219.47 0.00 256.00 0.00 C 292.53 0.00 341.30 0.30 365.59 0.91 C 389.89 1.53 391.44 2.44 401.77 3.67 C 412.09 4.90 419.89 6.44 427.56 8.31 C 435.23 10.18 441.68 12.35 447.78 14.89 C 453.89 17.43 459.21 20.28 464.17 23.54 C 469.14 26.79 473.53 30.37 477.58 34.42 C 481.63 38.47 485.21 42.86 488.46 47.83 C 491.72 52.79 494.57 58.11 497.11 64.22 C 499.65 70.32 501.82 76.77 503.69 84.44 C 505.56 92.11 507.10 99.91 508.33 110.23 C 509.56 120.56 510.47 122.11 511.09 146.41 C 511.70 170.70 512.00 219.47 512.00 256.00 Z" fill="url(#bg-grad)"/>
+
+  <g clip-path="url(#squircle-clip)">
+    <!-- Subtle grounding shadow under the folded A -->
+    <g transform="translate(0, 6)" opacity="0.52">
+      <path d="M 255.0 160.0 L 273.0 123.0 C 278.5 112.0 291.0 111.0 298.5 123.5 L 411.5 338.0 C 417.0 348.5 415.0 359.5 407.0 368.0 L 379.5 399.5 L 255.0 160.0 Z" fill="url(#ribbon-cast-shadow)"/>
+      <path d="M 225.0 112.0 L 285.5 112.0 C 277.0 112.5 270.5 119.0 264.5 131.0 L 145.5 363.0 C 141.0 372.0 142.0 385.5 151.0 396.5 C 147.0 397.5 142.5 396.5 137.5 392.5 L 106.0 364.5 C 97.5 356.5 96.0 345.0 101.5 334.0 L 208.5 125.0 C 213.5 115.2 218.5 112.0 225.0 112.0 Z" fill="url(#ribbon-cast-shadow)"/>
+    </g>
+
+    <!-- Back / right white ribbon leg (shadows cleanly clipped inside leg) -->
+    <path d="M 255.0 160.0 L 273.0 123.0 C 278.5 112.0 291.0 111.0 298.5 123.5 L 411.5 338.0 C 417.0 348.5 415.0 359.5 407.0 368.0 L 379.5 399.5 L 255.0 160.0 Z" fill="url(#right-leg-grad)"/>
+    <g clip-path="url(#right-leg-clip)">
+      <path d="M 240 112 L 340 112 L 340 220 L 240 220 Z" fill="url(#right-top-shadow)"/>
+      <path d="M 300 245 L 395 245 L 395 315 L 300 315 Z" fill="url(#right-ink-shadow)"/>
+    </g>
+
+    <!-- Deep teal inner fold visible inside lower-left curl -->
+    <path d="M 145.0 366.0 C 141.5 377.0 143.0 391.0 153.5 395.5 C 159.5 398.0 168.5 393.5 178.0 387.5 L 216.0 362.5 L 193.0 315.0 L 164.0 329.5 C 154.0 341.0 148.5 354.5 145.0 366.0 Z" fill="url(#inner-fold-grad)"/>
+
+    <!-- Luminous emerald-teal-to-mint tapered ink stroke (highlights cleanly clipped inside stroke) -->
+    <path d="M 164.5 326.5 C 202.0 303.5 247.0 279.0 295.0 258.0 C 344.0 236.5 379.5 214.0 404.0 189.0 C 406.5 186.5 410.0 188.5 408.0 192.5 C 394.5 221.5 372.5 250.0 341.0 275.0 C 305.0 303.5 249.5 338.5 163.0 394.0 C 155.5 398.8 147.5 397.2 144.5 390.5 C 140.5 381.5 142.5 369.5 148.0 358.5 Z" fill="url(#ink-grad)"/>
+    <g clip-path="url(#ink-clip)">
+      <path d="M 150.0 330.0 C 198.0 302.0 248.0 277.0 296.0 256.0 C 345.0 234.5 381.0 212.5 406.0 187.5 L 410.0 194.5 C 394.0 214.5 370.0 235.5 336.0 255.0 C 296.0 278.0 232.0 310.0 144.0 356.0 Z" fill="url(#ink-hi-grad)"/>
+      <path d="M 148.0 358.5 C 142.5 369.5 140.5 381.5 144.5 390.5 C 147.5 397.2 155.5 398.8 163.0 394.0 C 202.0 368.5 236.0 347.0 264.0 328.0 L 261.0 324.0 C 233.0 342.5 200.0 364.0 162.0 388.5 C 155.5 392.5 149.8 391.5 147.5 386.5 C 144.5 380.0 146.0 369.5 151.0 360.0 Z" fill="#CCFBF1" opacity="0.65"/>
+    </g>
+
+    <!-- Front left white ribbon leg (fold shading cleanly clipped inside leg) -->
+    <path d="M 225.0 112.0 L 285.5 112.0 C 277.0 112.5 270.5 119.0 264.5 131.0 L 145.5 363.0 C 141.0 372.0 142.0 385.5 151.0 396.5 C 147.0 397.5 142.5 396.5 137.5 392.5 L 106.0 364.5 C 97.5 356.5 96.0 345.0 101.5 334.0 L 208.5 125.0 C 213.5 115.2 218.5 112.0 225.0 112.0 Z" fill="url(#left-leg-grad)"/>
+    <g clip-path="url(#left-leg-clip)">
+      <path d="M 90 300 L 180 300 L 180 405 L 90 405 Z" fill="url(#left-fold-shadow)"/>
+    </g>
+
+    <!-- Crisp edge highlight along top fold -->
+    <path d="M 222 112.5 L 285.5 112.5" stroke="#FFFFFF" stroke-width="1.2" stroke-linecap="round" opacity="0.85" fill="none"/>
+
+    <!-- Suspended mint-white ink droplet -->
+    <path d="M 429.0 147.5 C 428.8 156.2 430.5 162.8 428.2 169.2 C 425.8 176.2 417.6 179.5 411.5 174.8 C 405.5 170.2 405.8 161.8 412.2 155.8 C 417.5 151.0 423.8 149.6 429.0 147.5 Z" fill="url(#droplet-grad)"/>
+    <path d="M 412.5 163.5 C 414.2 159.2 418.0 156.2 422.8 154.2 C 419.6 157.8 416.8 161.2 414.8 165.0 Z" fill="#FFFFFF" opacity="0.92"/>
+  </g>
+</svg>

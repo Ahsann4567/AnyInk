@@ -75,9 +75,12 @@ public partial class MainWindow
     private static readonly Duration DockDuration =
         new(TimeSpan.FromMilliseconds(140));
 
+    // Tier0/weak: no shadow/blur/animation in chrome (Gemini).
     private static bool DockAnimated =>
-        Services.GraphicsInfo.Tier >= 1
-        && Services.GraphicsInfo.Profile.AnimationsEnabled
+        GeminiUiModule.ChromeAnimationEnabled(
+            Services.GraphicsInfo.Tier,
+            Services.GraphicsInfo.Profile.IsWeak,
+            Services.GraphicsInfo.Profile.AnimationsEnabled)
         && SystemParameters.ClientAreaAnimation;
 
     private static void ApplyDockTransform(Button button, DockTransform t,
@@ -605,6 +608,7 @@ public partial class MainWindow
         ToolKind.Highlighter or ToolKind.Laser => HighlighterBtn,
         ToolKind.Eraser => EraserBtn,
         ToolKind.Shapes => ShapesBtn,
+        ToolKind.Text => TextBtn,
         ToolKind.Select or ToolKind.Lasso => SelectBtn,
         _ => null,
     };

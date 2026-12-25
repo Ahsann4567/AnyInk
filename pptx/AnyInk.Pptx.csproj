@@ -1,0 +1,42 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- PPTX section in its own assembly (user direction
+       2026-12-24): AnyInk.Pptx.dll is lazy-loaded by the main
+       app only when a .pptx opens (Services/PptxDllLoader.cs,
+       contract in Models/PptxContracts.cs). Startup and PDF
+       work never load it. It ships beside AnyInk.exe in the
+       installed multi-file layout (installer copies the whole
+       publish folder) and inside the portable single-file
+       bundle; version must match the app (loader guard). -->
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <LangVersion>latest</LangVersion>
+    <AssemblyName>AnyInk.Pptx</AssemblyName>
+    <RootNamespace>AhsAnnotate</RootNamespace>
+    <Product>AnyInk PPTX module</Product>
+    <Title>AnyInk.Pptx — PPTX import module</Title>
+    <Description>PPTX slide import for AnyInk. Loaded only when a .pptx file opens.</Description>
+    <Authors>AhsAn (Ahsanul Haque)</Authors>
+    <Company>AhsAn</Company>
+    <Copyright>Copyright (c) 2026 AhsAn (Ahsanul Haque)</Copyright>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Include="..\Services\PptxService.cs" Link="PptxService.cs" />
+    <Compile Include="..\Models\PptxLogic.cs" Link="PptxLogic.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="PdfSharpCore" Version="1.3.67" />
+    <!-- Complex-script shaping (Bangla conjuncts) for PPTX text. -->
+    <PackageReference Include="SkiaSharp.HarfBuzz" Version="3.119.2" />
+  </ItemGroup>
+
+  <PropertyGroup Condition="'$(Configuration)' == 'Release'">
+    <DebugType>none</DebugType>
+    <DebugSymbols>false</DebugSymbols>
+  </PropertyGroup>
+
+</Project>

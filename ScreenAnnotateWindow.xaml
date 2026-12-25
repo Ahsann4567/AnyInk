@@ -12,12 +12,9 @@
         <!-- Transient status (screenshot saved etc.) -->
         <Border x:Name="StatusPill" Visibility="Collapsed"
                 HorizontalAlignment="Center" VerticalAlignment="Top" Margin="0,26,0,0"
-                Background="{StaticResource PanelBrush}" BorderBrush="{StaticResource AccentBrush}"
+                Background="{DynamicResource PanelBrush}" BorderBrush="{DynamicResource AccentBrush}"
                 BorderThickness="1.5" CornerRadius="16" Padding="18,9" IsHitTestVisible="False">
-            <Border.Effect>
-                <DropShadowEffect BlurRadius="22" ShadowDepth="5" Opacity="0.55" Color="Black"/>
-            </Border.Effect>
-            <TextBlock x:Name="StatusText" Foreground="{StaticResource TextBrush}"
+            <TextBlock x:Name="StatusText" Foreground="{DynamicResource TextBrush}"
                        FontSize="13.5" FontWeight="SemiBold"/>
         </Border>
 
@@ -29,18 +26,9 @@
              back to flush bottom-centre like the main toolbar.
              Glass padding/radius match the main toolbar glass. -->
         <Border x:Name="OverlayToolbar" HorizontalAlignment="Center" VerticalAlignment="Bottom"
-                Margin="0" BorderBrush="#B8FFFFFF" BorderThickness="1"
+                Margin="0" BorderBrush="{DynamicResource HairlineBrush}" BorderThickness="1"
                 CornerRadius="24,24,0,0" Padding="10,8,10,7">
-            <Border.Background>
-                <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
-                    <GradientStop Color="#8C465A7D" Offset="0"/>
-                    <GradientStop Color="#66364A68" Offset="0.45"/>
-                    <GradientStop Color="#99202E47" Offset="1"/>
-                </LinearGradientBrush>
-            </Border.Background>
-            <Border.Effect>
-                <DropShadowEffect BlurRadius="30" ShadowDepth="7" Opacity="0.62" Color="Black"/>
-            </Border.Effect>
+            <Border.Background><SolidColorBrush Color="#FFFFFF"/></Border.Background>
             <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                 <Border x:Name="OverlayGrip" Cursor="Hand" Width="36" Height="36" Margin="1,0"
                         Background="Transparent" VerticalAlignment="Center"
@@ -128,7 +116,7 @@
                 <Border Style="{StaticResource Divider}"/>
 
                 <Button x:Name="OvBubbleBtn" Tag="Bubble" Style="{StaticResource ToolButton}" Content="●"
-                        FontSize="15" Foreground="{StaticResource AccentSoftBrush}"
+                        FontSize="15" Foreground="{DynamicResource AccentSoftBrush}"
                         ToolTip="Collapse to round bubble — ink stays, use any app behind (Esc)"
                         Click="OvBubble_Click"/>
                 <Button x:Name="OvCloseBtn" Tag="Close" Style="{StaticResource ToolButton}" Content="✕"

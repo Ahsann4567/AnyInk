@@ -18,7 +18,7 @@ public sealed partial class PageCanvas
 {
     /// <summary>Handles/move for the current selection. Returns true
     /// when the press grabbed a handle or the selection body.</summary>
-    private bool TryGrabSelection(Point pos)
+    private bool TryGrabSelection(Point pos, bool handlesOnly = false)
     {
         if (SelectionBoundsPage() is not { } b) return false;
         var page = ScreenToPage(pos);
@@ -57,7 +57,7 @@ public sealed partial class PageCanvas
                 return true;
             }
         }
-        if (page.X >= b.MinX && page.X <= b.MaxX && page.Y >= b.MinY && page.Y <= b.MaxY)
+        if (!handlesOnly && page.X >= b.MinX && page.X <= b.MaxX && page.Y >= b.MinY && page.Y <= b.MaxY)
         {
             _drag = DragMode.SelectMove;
             _transformBefore = SnapshotSelection();
@@ -92,6 +92,12 @@ public sealed partial class PageCanvas
         {
             Kind = IntelligentShapes ? ShapeKind.Freehand : CurrentShape,
             Color = CurrentColor,
+            FillColor = AxesGridFillModule.FillForNew(
+                IntelligentShapes ? ShapeKind.Freehand : CurrentShape,
+                ShapeFillColor),
+            NoStroke = LineToolModule.NoStrokeForNew(
+                IntelligentShapes ? ShapeKind.Freehand : CurrentShape,
+                ShapeStrokeEnabled, IntelligentShapes),
             Width = ShapeThickness,
             Opacity = 1,
             PressureSensitive = false,
@@ -108,6 +114,8 @@ public sealed partial class PageCanvas
             }
         }
         _drag = DragMode.Shape;
+        if (_liveStroke.Kind == ShapeKind.Line)
+            DiagnosticsLog.ArtefactCount(ToolArtefact.LineShapeStarted);
         _diagShapeSamples = 1;
         _diagShapePaints = 0;
         _diagShapeStartMs = NowMs;
@@ -196,7 +204,7 @@ public sealed partial class PageCanvas
         bool armed = existingHit != null &&
             RegisterExistingShapeTap(existingHit, pos);
         if ((!shapesOnly || _selected.All(st => st.IsShape)) &&
-            TryGrabSelection(pos))
+            TryGrabSelection(pos, handlesOnly: shapesOnly && existingHit == null))
         {
             _selectionBarArmed = armed &&
                 SelectionBarModule.IsEligible(_selected, Tool);
@@ -349,6 +357,10 @@ public sealed partial class PageCanvas
             }
             item.Stroke.Width =
                 Math.Max(0.25, item.WidthBefore * factor);
+            if (item.Stroke.Kind == ShapeKind.Text &&
+                item.TextSizeBefore is { } tsb)
+                item.Stroke.TextSize =
+                    TextAnnotationModule.ClampSize(tsb * factor);
         }
     }
 
@@ -510,6 +522,8 @@ public sealed partial class PageCanvas
                     showBar: RegisterExistingShapeTap(hit, screen));
             else
                 ClearSelection();
+            DiagnosticsLog.Artefact(ToolArtefact.SelectFinished,
+                $"kind=RectangleTap selected={_selected.Count}");
         }
         InvalidateVisual();
     }
@@ -569,6 +583,8 @@ public sealed partial class PageCanvas
                     showBar: RegisterExistingShapeTap(hit, screen));
             else
                 ClearSelection();
+            DiagnosticsLog.Artefact(ToolArtefact.SelectFinished,
+                $"kind=LassoTap selected={_selected.Count}");
         }
         InvalidateVisual();
     }
@@ -661,6 +677,70 @@ public sealed partial class PageCanvas
             c.WidthAfter, c.ColorBefore, c.ColorAfter)).ToList();
     }
 
+    /// <summary>Apply fill (null = no fill) to selected fillable
+    /// shapes; returns undo items. Live preview follows at once.</summary>
+    public List<TransformItem>? ApplyShapeFill(string? fill)
+    {
+        ShapeFillColor = fill;
+        var items = new List<TransformItem>();
+        foreach (var stroke in _selected)
+        {
+            if (!AxesGridFillModule.IsFillable(stroke.Kind)) continue;
+            if (stroke.FillColor == fill) continue;
+            items.Add(new TransformItem(stroke,
+                ShapeGeometry.SnapshotPoints(stroke), stroke.Width,
+                ShapeGeometry.SnapshotPoints(stroke), stroke.Width,
+                FillBefore: stroke.FillColor, FillAfter: fill,
+                FillChanged: true));
+            stroke.FillColor = fill;
+        }
+        if (items.Count > 0)
+        {
+            RefreshStrokeVisuals(items.Select(i => i.Stroke),
+                supersample: true);
+            InvalidateVisual();
+        }
+        if (_drag == DragMode.Shape && _liveStroke is { } live)
+        {
+            live.FillColor = AxesGridFillModule.FillForNew(live.Kind, fill);
+            DrawLiveLayer();
+        }
+        DiagnosticsLog.Artefact(ToolArtefact.ShapeFillApplied,
+            $"fill={fill ?? "none"} targets={items.Count} selected={_selected.Count} pendingNext={(items.Count==0?1:0)}");
+        return items.Count > 0 ? items : null;
+    }
+
+    /// <summary>Stroke checkbox on/off for selected shapes;
+    /// returns undo items. New shapes follow ShapeStrokeEnabled.</summary>
+    public List<TransformItem>? ApplyShapeStroke(bool enabled)
+    {
+        ShapeStrokeEnabled = enabled;
+        var items = new List<TransformItem>();
+        foreach (var stroke in _selected)
+        {
+            if (!stroke.IsShape || stroke.NoStroke == !enabled) continue;
+            if (!enabled && LineToolModule.RequiresStroke(stroke.Kind))
+                continue; // open shape would vanish entirely
+            items.Add(new TransformItem(stroke,
+                ShapeGeometry.SnapshotPoints(stroke), stroke.Width,
+                ShapeGeometry.SnapshotPoints(stroke), stroke.Width,
+                NoStrokeBefore: stroke.NoStroke,
+                NoStrokeAfter: !enabled, NoStrokeChanged: true));
+            stroke.NoStroke = !enabled;
+        }
+        if (items.Count > 0)
+        {
+            RefreshStrokeVisuals(items.Select(i => i.Stroke),
+                supersample: true);
+            InvalidateVisual();
+        }
+        if (_drag == DragMode.Shape && _liveStroke is { } live)
+        { live.NoStroke = !enabled; DrawLiveLayer(); }
+        DiagnosticsLog.Artefact(ToolArtefact.ShapeFillApplied,
+            $"stroke={(enabled ? "on" : "none")} targets={items.Count} selected={_selected.Count} pendingNext={(items.Count==0?1:0)}");
+        return items.Count > 0 ? items : null;
+    }
+
     /// <summary>The single selected table, or null. The +/-
     /// controls show only for exactly this selection; pen
     /// writing over the table and Pointer line-slide are
@@ -744,7 +824,10 @@ public sealed partial class PageCanvas
             TableRowCountBefore: s.TableRows,
             TableRowCountAfter: s.TableRows,
             TableColCountBefore: s.TableCols,
-            TableColCountAfter: s.TableCols)).ToList();
+            TableColCountAfter: s.TableCols,
+            TextBefore: s.Text, TextAfter: s.Text,
+            TextSizeBefore: s.TextSize,
+            TextSizeAfter: s.TextSize)).ToList();
 
     /// <summary>Finishes a transform drag (move/scale/rotate/table
     /// line): one undo unit when anything actually changed,
@@ -767,7 +850,9 @@ public sealed partial class PageCanvas
                 TableColsAfter = new List<double>(
                     t.Stroke.TableColPositions),
                 TableRowCountAfter = t.Stroke.TableRows,
-                TableColCountAfter = t.Stroke.TableCols
+                TableColCountAfter = t.Stroke.TableCols,
+                TextAfter = t.Stroke.Text,
+                TextSizeAfter = t.Stroke.TextSize
             })
             .Where(t => t.WidthBefore != t.WidthAfter ||
                         t.Before.Zip(t.After).Any(pair =>
@@ -778,7 +863,9 @@ public sealed partial class PageCanvas
                         !(t.TableColsBefore ?? new()).SequenceEqual(
                             t.TableColsAfter ?? new()) ||
                         t.TableRowCountBefore != t.TableRowCountAfter ||
-                        t.TableColCountBefore != t.TableColCountAfter)
+                        t.TableColCountBefore != t.TableColCountAfter ||
+                        t.TextBefore != t.TextAfter ||
+                        t.TextSizeBefore != t.TextSizeAfter)
             .ToList();
         if (items.Count > 0) SelectionTransformed?.Invoke(items);
         else RefreshStrokeVisuals(

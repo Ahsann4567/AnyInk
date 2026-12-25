@@ -11,9 +11,6 @@
 
     <AssemblyName>AnyInk</AssemblyName>
     <RootNamespace>AhsAnnotate</RootNamespace>
-    <Version>1.0.13</Version>
-    <AssemblyVersion>1.0.13.0</AssemblyVersion>
-    <FileVersion>1.0.13.0</FileVersion>
     <Product>AnyInk</Product>
     <Title>AnyInk — Annotate PDFs, your way</Title>
     <Description>Free open-source PDF annotation for Windows. Your page. Your zoom. Your ink.</Description>
@@ -27,7 +24,15 @@
   <!-- Headless logic tests live under tools/ and build separately. -->
   <ItemGroup>
     <Compile Remove="tools\**\*.cs" />
+    <!-- PPTX section lives in AnyInk.Pptx.dll (pptx/ project),
+         lazy-loaded only on .pptx open: its sources must not
+         compile into the main assembly. -->
+    <Compile Remove="pptx\**\*.cs" />
+    <Compile Remove="Services\PptxService.cs" />
+    <Compile Remove="Models\PptxLogic.cs" />
     <Compile Remove="cross\**\*.cs" />
+    <Compile Remove="ui\**\*.cs" />
+    <Compile Remove="Models\ThemeModule.cs" />
     <Content Remove="cross\**\*" />
     <None Remove="cross\**\*" />
     <Content Remove="tools\**\*" />
@@ -37,17 +42,35 @@
   <ItemGroup>
     <PackageReference Include="PDFtoImage" Version="5.2.1" />
     <PackageReference Include="PdfSharpCore" Version="1.3.67" />
-    <!-- Complex-script shaping (Bangla conjuncts) for PPTX text. -->
+    <!-- Runtime dependencies of AnyInk.Pptx.dll (Bangla shaping):
+         published with the app, loaded only with the PPTX DLL. -->
     <PackageReference Include="SkiaSharp.HarfBuzz" Version="3.119.2" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- Copy/bundle AnyInk.Pptx.dll with the app (installed
+         layout: beside AnyInk.exe; portable: inside the
+         single-file bundle) WITHOUT a compile-time type
+         reference, so it is not loaded at startup. The loader
+         (Services/PptxDllLoader.cs) loads it by name on the
+         first .pptx open. -->
+    <!-- Normal project reference so publish copies/bundles the
+         DLL (installed: beside AnyInk.exe; portable: inside the
+         single-file bundle). No main-app code uses PPTX types,
+         so the assembly is not loaded at startup; the loader
+         loads it by name on first .pptx open. -->
+    <ProjectReference Include="pptx\AnyInk.Pptx.csproj" />
+    <ProjectReference Include="ui\AnyInk.UI.csproj" />
   </ItemGroup>
 
   <ItemGroup>
     <Resource Include="Assets\icon.png" />
     <Resource Include="Assets\AnyInk.ico" />
     <Resource Include="Assets\logo.png" />
+    <Resource Include="Assets\logo-dark.png" />
     <Resource Include="Assets\creator.jpg" />
-    <Resource Include="Assets\pdf-v2.ico" />
-    <Resource Include="Assets\project.ico" />
+    <Resource Include="Assets\pdf-v3.ico" />
+    <Resource Include="Assets\project-v2.ico" />
   </ItemGroup>
 
   <PropertyGroup Condition="'$(Configuration)' == 'Release'">
