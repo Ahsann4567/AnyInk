@@ -24,8 +24,20 @@ jobs:
         shell: pwsh
         run: |
           python -m pip install --quiet "pillow==12.3.0"
-          python tools/make_logo.py
           python tools/make_file_icons.py
+
+      - name: Verify tag matches app version
+        shell: pwsh
+        run: |
+          $declared = (Select-String -Path Directory.Build.props -Pattern '<Version>([^<]+)</Version>').Matches[0].Groups[1].Value
+          $tag = $env:GITHUB_REF_NAME.TrimStart('v')
+          if ($declared -ne $tag) { throw "Tag $tag does not match Directory.Build.props version $declared" }
+
+      - name: XAML resource check
+        run: python tools/check_xaml_resources.py
+
+      - name: Logic tests
+        run: dotnet run --project tools/LogicTests -c Release
 
       - name: Publish self-contained single-file exe
         run: >
@@ -57,8 +69,11 @@ jobs:
           dotnet publish AnyInk.csproj -c Release -r win-x86 --self-contained true -p:PublishSingleFile=false -o publish-installed-x86
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           foreach ($dir in @('publish-installed-x64','publish-installed-x86')) {
+            foreach ($required in @('AnyInk.exe','AnyInk.dll','AnyInk.Pptx.dll','AnyInk.UI.dll','pdfium.dll','libSkiaSharp.dll')) {
+              if (-not (Test-Path "$dir/$required")) { throw "Missing $required in $dir" }
+            }
             New-Item -ItemType Directory -Force "$dir/Resources" | Out-Null
-            Copy-Item Assets/logo.png,Assets/icon.png,Assets/creator.jpg,Assets/AnyInk.ico,Assets/pdf-v2.ico,Assets/project.ico "$dir/Resources/"
+            Copy-Item Assets/logo.png,Assets/icon.png,Assets/creator.jpg,Assets/AnyInk.ico,Assets/pdf-v3.ico,Assets/project-v2.ico "$dir/Resources/"
             Copy-Item LICENSE "$dir/LICENSE.txt"
             Copy-Item THIRD-PARTY-NOTICES.md "$dir/"
           }
@@ -91,11 +106,17 @@ jobs:
           $assets = @('publish/AnyInk-Portable.exe', 'publish/AnyInk.exe', 'publish/AhsAnnotate.exe',
                       'publish/AnyInk-Portable-x86.exe',
                       'installer/Output/AnyInk-Setup.exe')
-          gh release view $env:GITHUB_REF_NAME *> $null
-          if ($LASTEXITCODE -eq 0) {
-            gh release upload $env:GITHUB_REF_NAME $assets --clobber
-          } else {
-            gh release create $env:GITHUB_REF_NAME $assets `
-              --title "AnyInk $env:GITHUB_REF_NAME" `
-              --generate-notes
+          $done = $false
+          foreach ($attempt in 1..5) {
+            gh release view $env:GITHUB_REF_NAME *> $null
+            if ($LASTEXITCODE -eq 0) {
+              gh release upload $env:GITHUB_REF_NAME $assets --clobber
+            } else {
+              gh release create $env:GITHUB_REF_NAME $assets `
+                --title "AnyInk $env:GITHUB_REF_NAME" `
+                --generate-notes
+            }
+            if ($LASTEXITCODE -eq 0) { $done = $true; break }
+            Start-Sleep -Seconds 10
           }
+          if (-not $done) { throw "Release upload failed after retries" }

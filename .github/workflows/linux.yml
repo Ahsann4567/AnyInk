@@ -31,12 +31,6 @@ jobs:
         with:
           dotnet-version: 8.0.x
 
-      - name: Generate icon assets
-        shell: bash
-        run: |
-          python3 -m pip install --quiet pillow==12.3.0
-          python3 tools/make_logo.py
-
       - name: Resolve version
         id: version
         shell: bash
@@ -47,7 +41,7 @@ jobs:
           else
             # Manual run: reuse the version declared by the Windows app so
             # all platforms report the same version number.
-            version="$(grep -oPm1 '(?<=<Version>)[^<]+' AnyInk.csproj || true)"
+            version="$(grep -oPm1 '(?<=<Version>)[^<]+' Directory.Build.props || true)"
             version="${version:-0.0.0-dev}"
           fi
           echo "version=${version}" >> "${GITHUB_OUTPUT}"
