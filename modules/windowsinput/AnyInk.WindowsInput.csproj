@@ -1,0 +1,47 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- AnyInk.WindowsInput.dll: Note-like separate UI module (2026-12-27).
+       Windows gesture blocking and raw WM_POINTER input (Win32), separate from canvas/UI.
+       Ships beside AnyInk.exe installed, inside portable single-file. -->
+  <PropertyGroup>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <LangVersion>latest</LangVersion>
+    <AssemblyName>AnyInk.WindowsInput</AssemblyName>
+    <RootNamespace>AhsAnnotate</RootNamespace>
+    <Product>AnyInk WindowsInput module</Product>
+    <Authors>AhsAn (Ahsanul Haque)</Authors>
+    <Company>AhsAn</Company>
+    <Copyright>Copyright (c) 2026 AhsAn (Ahsanul Haque)</Copyright>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)' == 'Release'">
+    <DebugType>none</DebugType><DebugSymbols>false</DebugSymbols>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="..\..\Services\RawPointerInput.cs" Link="RawPointerInput.cs" />
+    <Compile Include="..\..\Services\RawHidTouchInput.cs" Link="RawHidTouchInput.cs" />
+    <Compile Include="..\..\Services\WindowsTouchGestures.cs" Link="WindowsTouchGestures.cs" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\core\AnyInk.Core.csproj" />
+    <ProjectReference Include="..\touch\AnyInk.Touch.csproj" />
+    <ProjectReference Include="..\geometry\AnyInk.Geometry.csproj" />
+    <ProjectReference Include="..\screen\AnyInk.Screen.csproj" />
+    <ProjectReference Include="..\dock\AnyInk.Dock.csproj" />
+    <ProjectReference Include="..\canvas\AnyInk.Canvas.csproj" />
+    <ProjectReference Include="..\..\ui\AnyInk.UI.csproj" />
+    <ProjectReference Include="..\platform\AnyInk.Platform.csproj" />
+    <ProjectReference Include="..\controls\AnyInk.Controls.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="AnyInk" />
+    <InternalsVisibleTo Include="AnyInk.ScreenUi" />
+    <InternalsVisibleTo Include="AnyInk.MainUi" />
+  </ItemGroup>
+  <!-- Foundation interface layer (item 3) -->
+  <ItemGroup>
+    <Compile Include="..\..\Services\FoundationWindowsInput.cs" Link="FoundationWindowsInput.cs" />
+  </ItemGroup>
+</Project>

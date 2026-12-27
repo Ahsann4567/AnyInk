@@ -3,6 +3,7 @@ using System.IO;
 using System.IO.Pipes;
 using System.Text.Json;
 using AhsAnnotate.Models;
+using AhsAnnotate.Foundation;
 
 namespace AhsAnnotate.Services;
 
@@ -236,7 +237,9 @@ public static class BackendWorker
         {
             // Dev-only path; single-file builds spawn the exe itself
             // and never reach here (Location is empty there).
-            string dll = typeof(BackendWorker).Assembly.Location;
+            #pragma warning disable IL3000 // dev-only dotnet.exe path; single-file never reaches here
+            string dll = System.Reflection.Assembly.GetEntryAssembly()?.Location ?? "";
+#pragma warning restore IL3000
             if (string.IsNullOrEmpty(dll))
                 throw new InvalidOperationException("no worker dll path");
             psi.ArgumentList.Add(dll);
@@ -334,7 +337,8 @@ public static class BackendWorker
             case nameof(WorkerProtocol.JobKind.Ping):
                 return;
             case nameof(WorkerProtocol.JobKind.Autosave):
-                if (!AnnotationStore.Save(job.SourcePath,
+                if (!AnyInkServices.Resolve<IAutosaveService>()
+                        .Save(job.SourcePath,
                         job.Strokes ?? new List<Stroke>(),
                         job.Pages, job.OriginalCount))
                     throw new IOException("Worker autosave failed");
@@ -344,11 +348,13 @@ public static class BackendWorker
                 byte[] pdfBytes = job.PdfBytesBase64 != null
                     ? Convert.FromBase64String(job.PdfBytesBase64)
                     : File.ReadAllBytes(job.SourcePath);
-                var doc = DocumentService.OpenPdf(job.SourcePath, pdfBytes,
+                var doc = AnyInkServices.Resolve<IDocumentService>()
+                    .OpenPdf(job.SourcePath, pdfBytes,
                     string.IsNullOrEmpty(job.DisplayName)
                         ? Path.GetFileName(job.SourcePath)
                         : job.DisplayName);
-                ExportService.ExportPdf(doc,
+                AnyInkServices.Resolve<IExportService>()
+                    .ExportPdf(doc,
                     job.Pages ?? new List<PageEntry>(),
                     job.Strokes ?? new List<Stroke>(),
                     job.OutputPath);
@@ -365,7 +371,9 @@ public static class BackendWorker
                 Models.PptxConversionResult converted;
                 try
                 {
-                    converted = PptxDllLoader.ConvertToPdf(
+                    converted = AnyInkServices
+                        .Resolve<IPptxConversionService>()
+                        .ConvertToPdf(
                         job.SourcePath, job.WeakPc);
                 }
                 finally

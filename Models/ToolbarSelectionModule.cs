@@ -14,7 +14,8 @@ public static class ToolbarSelectionModule
 
     public static Plan Decide(ToolKind current, ToolKind tapped,
                               GeoToolKind geo, bool uiSynced,
-                              bool keepPopover)
+                              bool keepPopover,
+                              bool hasActiveSelection = false)
     {
         bool dismissGeo =
             GeometryToolPolicy.DismissOnExplicitToolSelect(geo, tapped);
@@ -27,7 +28,11 @@ public static class ToolbarSelectionModule
                 or ToolKind.Eraser or ToolKind.Shapes;
         bool noOp = !dismissGeo && uiSynced && !keepPopover
             && tapped == current;
-        return new Plan(popoverOnly, dismissGeo,
-            !SelectToolModule.KeepsSelection(tapped), noOp);
+        // Pen tap with an active annotation selection keeps
+        // it (copy recolour via pen picker); writing clears
+        // it. Every other non-selection tool still clears.
+        bool clear = !SelectToolModule.KeepsSelection(tapped)
+            && !(tapped == ToolKind.Pen && hasActiveSelection);
+        return new Plan(popoverOnly, dismissGeo, clear, noOp);
     }
 }

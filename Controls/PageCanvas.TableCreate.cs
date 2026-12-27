@@ -16,7 +16,7 @@ public sealed partial class PageCanvas
             stroke, TableRows, TableCols);
         if (!TableCreateModule.IsUsable(area))
         {
-            DiagnosticsLog.Artefact(
+            DiagSvc.Artefact(
                 ToolArtefact.TableCreateCancelled,
                 $"too-small w={area.Width:0.#} h={area.Height:0.#}");
             DrawLiveLayer();
@@ -25,12 +25,12 @@ public sealed partial class PageCanvas
         TableRows = stroke.TableRows;
         TableCols = stroke.TableCols; // last-used defaults
         DrawLiveLayer(); // preview off, committed table replaces it
-        DiagnosticsLog.Artefact(
+        DiagSvc.Artefact(
             ToolArtefact.TableAreaChosen,
             $"x={area.X:0.#} y={area.Y:0.#} w={area.Width:0.#} " +
             $"h={area.Height:0.#} rows={stroke.TableRows} " +
             $"cols={stroke.TableCols} immediate=true popup=false");
-        DiagnosticsLog.Artefact(
+        DiagSvc.Artefact(
             ToolArtefact.TableCreateConfirmed,
             $"x={area.X:0.#} y={area.Y:0.#} w={area.Width:0.#} " +
             $"h={area.Height:0.#} rows={stroke.TableRows} " +

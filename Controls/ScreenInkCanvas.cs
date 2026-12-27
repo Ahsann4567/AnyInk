@@ -4,6 +4,7 @@ using System.Windows.Input;
 using System.Windows.Media;
 using AhsAnnotate.Models;
 using AhsAnnotate.Services;
+using AhsAnnotate.Foundation;
 
 namespace AhsAnnotate.Controls;
 
@@ -15,6 +16,23 @@ namespace AhsAnnotate.Controls;
 /// </summary>
 public sealed class ScreenInkCanvas : FrameworkElement
 {
+    // Foundation services (item 3), cached after first resolve
+    // so the overlay writing path pays no registry lookup.
+    private static IInkEngineService? _inkSvc;
+    private static IInkEngineService InkSvc =>
+        _inkSvc ??= AnyInkServices.Resolve<IInkEngineService>();
+    private static IExportService? _exportSvc;
+    private static IExportService ExportSvc =>
+        _exportSvc ??= AnyInkServices.Resolve<IExportService>();
+    private static IGraphicsService? _graphicsSvc;
+    private static IGraphicsService GraphicsSvc =>
+        _graphicsSvc ??=
+            AnyInkServices.Resolve<IGraphicsService>();
+    private static IDiagnosticsService? _diagSvc;
+    private static IDiagnosticsService DiagSvc =>
+        _diagSvc ??=
+            AnyInkServices.Resolve<IDiagnosticsService>();
+
     public List<Stroke> Strokes { get; } = new();
 
     private Stroke? _current;
@@ -68,15 +86,15 @@ public sealed class ScreenInkCanvas : FrameworkElement
                                              bool supersample = true)
     {
         if (supersample &&
-            GraphicsInfo.Profile.InkSupersampleFactor(
-                GraphicsInfo.Tier) > 1 &&
+            GraphicsSvc.Profile.InkSupersampleFactor(
+                GraphicsSvc.Tier) > 1 &&
             _inkBitmapPixels <
-                GraphicsInfo.Profile.InkBitmapBudgetPixels)
+                GraphicsSvc.Profile.InkBitmapBudgetPixels)
         {
             var raster = SupersampledInk.TryRender(
                 dc => DrawStroke(dc, stroke),
                 SupersampledInk.DpiScale(this), out long pixels,
-                budgetPixels: GraphicsInfo.Profile.InkBitmapBudgetPixels - _inkBitmapPixels);
+                budgetPixels: GraphicsSvc.Profile.InkBitmapBudgetPixels - _inkBitmapPixels);
             if (raster != null)
             {
                 _inkBitmapPixels += pixels;
@@ -95,15 +113,15 @@ public sealed class ScreenInkCanvas : FrameworkElement
     /// upgrade runs on idle in small batches.</summary>
     private void QueueSupersampleUpgrade(Stroke stroke)
     {
-        if (GraphicsInfo.Profile.InkSupersampleFactor(
-                GraphicsInfo.Tier) <= 1)
+        if (GraphicsSvc.Profile.InkSupersampleFactor(
+                GraphicsSvc.Tier) <= 1)
             return; // weak PC / Tier 0: vector is the final quality
         _pendingSupersample.Add(stroke);
         _supersampleTimer ??=
             new System.Windows.Threading.DispatcherTimer();
         _supersampleTimer.Stop();
         _supersampleTimer.Interval = TimeSpan.FromMilliseconds(
-            GraphicsInfo.Profile.SupersampleUpgradeDelayMs);
+            GraphicsSvc.Profile.SupersampleUpgradeDelayMs);
         _supersampleTimer.Tick -= SupersampleUpgradeTick;
         _supersampleTimer.Tick += SupersampleUpgradeTick;
         _supersampleTimer.Start();
@@ -120,13 +138,13 @@ public sealed class ScreenInkCanvas : FrameworkElement
             if (_pendingSupersample.Count > 0)
             {
                 _supersampleTimer!.Interval = TimeSpan.FromMilliseconds(
-                    GraphicsInfo.Profile.SupersampleUpgradeDelayMs);
+                    GraphicsSvc.Profile.SupersampleUpgradeDelayMs);
                 _supersampleTimer.Start();
             }
             return;
         }
         var batch = _pendingSupersample
-            .Take(GraphicsInfo.Profile.SupersampleUpgradeBatch).ToList();
+            .Take(GraphicsSvc.Profile.SupersampleUpgradeBatch).ToList();
         foreach (var st in batch) _pendingSupersample.Remove(st);
         foreach (var st in batch)
         {
@@ -150,7 +168,7 @@ public sealed class ScreenInkCanvas : FrameworkElement
         if (_pendingSupersample.Count > 0)
         {
             _supersampleTimer!.Interval = TimeSpan.FromMilliseconds(
-                GraphicsInfo.Profile.SupersampleUpgradeBatchDelayMs);
+                GraphicsSvc.Profile.SupersampleUpgradeBatchDelayMs);
             _supersampleTimer.Start();
         }
     }
@@ -184,6 +202,7 @@ public sealed class ScreenInkCanvas : FrameworkElement
     private double _eraseFrameIntervalMs = 16.7;
     private double _eraseLastFrameMs = double.NaN;
     private bool _eraseMaskShown;
+    private readonly WetInkSegmentStats _eraseStats = new();
     private readonly HashSet<DrawingVisual> _eraseMaskedVisuals = new();
     private readonly HashSet<DrawingVisual> _maskVisualScratch = new();
     private (long First, long Last, int Count,
@@ -411,7 +430,7 @@ public sealed class ScreenInkCanvas : FrameworkElement
             _erasePendingChunks.Count,
             drainingAfterLift: _eraseLast == null,
             _eraseFrameIntervalMs,
-            GraphicsInfo.Profile.EraseBudgetScale);
+            GraphicsSvc.Profile.EraseBudgetScale);
         bool changed = ApplyEraseResults(budget, sw);
         FlushDirtyEraseVisuals(budget, sw);
         if (sw.Elapsed.TotalMilliseconds < budget || !_eraseMaskShown)
@@ -448,7 +467,7 @@ public sealed class ScreenInkCanvas : FrameworkElement
             if (result.Error != null)
             {
                 _eraseWorkerError = result.Error;
-                ErrorLog.Append(result.Error,
+                DiagSvc.AppendError(result.Error,
                     "ScreenInkCanvas erase worker");
             }
             if (result.Replacements != null)
@@ -669,6 +688,10 @@ public sealed class ScreenInkCanvas : FrameworkElement
         }
         double dirtyArea = Math.Max(0, maxX - minX) *
                            Math.Max(0, maxY - minY);
+        _eraseStats.RecordSegment(
+            new WetInkSegmentLogic.SegmentRect(
+                minX, minY, maxX - minX, maxY - minY),
+            ActualWidth, ActualHeight);
         if (_eraseMaskBounds == null ||
             !EraseMaskPolicy.UsePerVisualMask(
                 _maskVisualScratch.Count, dirtyArea,
@@ -692,6 +715,12 @@ public sealed class ScreenInkCanvas : FrameworkElement
 
     private void ClearErasePreview()
     {
+        if (_eraseStats.HasEvidence)
+        {
+            DiagSvc.Log("wetink",
+                _eraseStats.Summary("screen", "Eraser"));
+            _eraseStats.Reset();
+        }
         if (!_eraseMaskShown && _committedVisual.OpacityMask == null &&
             _eraseMaskedVisuals.Count == 0) return;
         _eraseMaskShown = false;
@@ -743,8 +772,15 @@ public sealed class ScreenInkCanvas : FrameworkElement
     // invalidated the whole element and re-smoothed/re-outlined
     // the entire live stroke in OnRender per sample (O(n^2)
     // over a long overlay stroke, full-screen repaint).
+    // Wet-ink group (item 2): prefix segments + tip under
+    // one group opacity, same as the page canvas —
+    // highlighter segments are opaque geometry, the group
+    // carries translucency once, joints cannot dash.
+    private readonly DrawingVisual _liveGroupVisual = new();
     private readonly DrawingVisual _livePrefixVisual = new();
     private readonly DrawingVisual _liveTipVisual = new();
+    private readonly WetInkSegmentStats _wetStats = new();
+    private string _wetTool = "Pen";
 
     // Incremental live-ink state (ScreenLiveInkLogic has the
     // planning maths). Smoothed segment samples are generated
@@ -768,25 +804,33 @@ public sealed class ScreenInkCanvas : FrameworkElement
     private double[] _liveArcScratch = new double[256];
     private bool _liveFrameHooked;
 
-    protected override int VisualChildrenCount => 3;
-    protected override Visual GetVisualChild(int index) => index switch
-    {
-        0 => _committedVisual,
-        1 => _livePrefixVisual,
-        _ => _liveTipVisual,
-    };
+    protected override int VisualChildrenCount => 2;
+    protected override Visual GetVisualChild(int index) =>
+        index == 0 ? _committedVisual : _liveGroupVisual;
 
     public ScreenInkCanvas()
     {
         AddVisualChild(_committedVisual);
-        AddVisualChild(_livePrefixVisual);
-        AddVisualChild(_liveTipVisual);
+        AddVisualChild(_liveGroupVisual);
+        _liveGroupVisual.Children.Add(_livePrefixVisual);
+        _liveGroupVisual.Children.Add(_liveTipVisual);
         IsManipulationEnabled = false;
+        // PalmFormula: manipulation eaten at the canvas so
+        // pinch/zoom/pan can never rise to the window/shell
+        // from the overlay surface (both multitouch modes;
+        // pinch zoom is handled manually from touch events).
+        ManipulationStarting += (_, e) =>
+        { e.Cancel(); e.Handled = true; };
+        ManipulationDelta += (_, e) =>
+        { e.Cancel(); e.Handled = true; };
+        ManipulationCompleted += (_, e) => e.Handled = true;
         Stylus.SetIsPressAndHoldEnabled(this, false);
         Stylus.SetIsFlicksEnabled(this, false);
         Stylus.SetIsTapFeedbackEnabled(this, false);
         Stylus.SetIsTouchFeedbackEnabled(this, false);
         RenderOptions.SetEdgeMode(this, EdgeMode.Unspecified); // AA on
+        // Grayscale AA, never ClearType RGB fringe (same as page).
+        TextOptions.SetTextRenderingMode(this, TextRenderingMode.Grayscale);
         // Supersampled ink bitmaps downscale with Fant only.
         RenderOptions.SetBitmapScalingMode(
             _committedVisual, BitmapScalingMode.HighQuality);
@@ -810,6 +854,21 @@ public sealed class ScreenInkCanvas : FrameworkElement
         brush.Freeze();
         if (BrushCache.Count > 64) BrushCache.Clear();
         BrushCache[key] = brush;
+        return brush;
+    }
+
+    /// <summary>Wet segment/tip brush: always opaque; the
+    /// live group's opacity carries highlighter alpha once
+    /// (InkSvc.GroupOpacity), exactly like the
+    /// page canvas. Committed ink keeps BrushFor.</summary>
+    private static Brush LiveBrushFor(Stroke stroke)
+    {
+        Color color;
+        try { color = (Color)ColorConverter.ConvertFromString(stroke.Color); }
+        catch { color = Colors.Red; }
+        color.A = InkSvc.SegmentBrushAlpha;
+        var brush = new SolidColorBrush(color);
+        brush.Freeze();
         return brush;
     }
 
@@ -950,6 +1009,11 @@ public sealed class ScreenInkCanvas : FrameworkElement
             CompositionTarget.Rendering -= OnLiveFrame;
             _liveFrameHooked = false;
         }
+        if (_wetStats.HasEvidence)
+            DiagSvc.Log("wetink",
+                _wetStats.Summary("screen", _wetTool));
+        _wetStats.Reset();
+        _liveGroupVisual.Opacity = 1.0;
         _livePrefixVisual.Children.Clear();
         using (_liveTipVisual.RenderOpen()) { }
         _livePending.Clear();
@@ -988,6 +1052,15 @@ public sealed class ScreenInkCanvas : FrameworkElement
         {
             _liveAnchor = pts[0].Clone();
             _liveStarted = true;
+            _wetTool = stroke.IsHighlighterInk
+                ? "Highlighter" : "Pen";
+            Color c;
+            try { c = (Color)ColorConverter.ConvertFromString(stroke.Color); }
+            catch { c = Colors.Red; }
+            _liveGroupVisual.Opacity =
+                InkSvc.GroupOpacity(
+                    stroke.IsHighlighterInk, c.A,
+                    stroke.EffectiveOpacity);
         }
         // Segment i needs raw[i+1]; each segment is generated
         // exactly once and can never change afterwards.
@@ -995,7 +1068,7 @@ public sealed class ScreenInkCanvas : FrameworkElement
         {
             int i = _liveNextSegment++;
             _liveSampleBuffer.Reset();
-            InkCore.WriteSegmentSamples(
+            InkSvc.WriteSegmentSamples(
                 pts[i - 1], pts[i], pts[i + 1], isFirst: i == 1,
                 _liveSampleBuffer);
             for (int j = 0; j < _liveSampleBuffer.Count; j++)
@@ -1040,8 +1113,9 @@ public sealed class ScreenInkCanvas : FrameworkElement
                 stroke.PressureSensitive),
             ScreenLiveInkLogic.MinBatchArc(stroke.IsHighlighterInk),
             maxPending: 240);
-        // Highlighter one-geometry live stroke: no translucent chunks/joints.
-        if (stroke.IsHighlighterInk) emit = 0;
+        // Highlighter emits opaque segments under the group
+        // opacity on the same path as pen — no whole-stroke
+        // redraw, no translucent chunk joints.
         if (emit > 0) EmitLiveChunk(emit, totalArc);
         DrawLiveTip(tail, totalArc);
         _liveRawSeen = pts.Count;
@@ -1092,12 +1166,15 @@ public sealed class ScreenInkCanvas : FrameworkElement
             lefts[0] = _liveAnchorLeft;
             rights[0] = _liveAnchorRight;
         }
-        var brush = BrushFor(stroke);
+        var brush = LiveBrushFor(stroke);
+        _wetStats.RecordSegment(
+            InkSvc.BoundsOf(lefts, rights),
+            ActualWidth, ActualHeight);
         var visual = new DrawingVisual();
         using (var dc = visual.RenderOpen())
         {
             dc.DrawGeometry(brush, null,
-                ExportService.SmoothOpenRibbonGeometry(lefts, rights));
+                ExportSvc.SmoothOpenRibbonGeometry(lefts, rights));
             if (!_liveEmitted)
                 DrawLiveCap(dc, brush, _liveAnchor!,
                     lefts[0], rights[0],
@@ -1110,7 +1187,8 @@ public sealed class ScreenInkCanvas : FrameworkElement
         // long stroke cannot grow the visual tree without bound
         // (same policy as PageCanvas; drawings replay in order,
         // translucent abutments composite identically).
-        if (_livePrefixVisual.Children.Count > 160)
+        if (_livePrefixVisual.Children.Count >
+            InkSvc.MaxSegmentVisuals)
             BakeLivePrefix();
 
         _livePrevCenter = emit >= 2
@@ -1153,7 +1231,10 @@ public sealed class ScreenInkCanvas : FrameworkElement
                 ? InkGeometry.HalfWidth(
                     stroke.Width, p.P, stroke.Profile)
                 : Math.Max(0.5, stroke.Width / 2);
-            dc.DrawEllipse(BrushFor(stroke), null,
+            _wetStats.RecordTip(new WetInkSegmentLogic.SegmentRect(
+                p.X - r, p.Y - r, r * 2, r * 2),
+                ActualWidth, ActualHeight);
+            dc.DrawEllipse(LiveBrushFor(stroke), null,
                            new Point(p.X, p.Y), r, r);
             return;
         }
@@ -1164,11 +1245,6 @@ public sealed class ScreenInkCanvas : FrameworkElement
         centers.Add(_liveAnchor!);
         centers.AddRange(_livePending);
         centers.AddRange(tail);
-        if (stroke.IsHighlighterInk && !_liveEmitted)
-        {
-            var dec = HighlighterModule.Decimate(centers, stroke.Width);
-            centers.Clear(); centers.AddRange(dec); anchorIdx = 0;
-        }
         if (centers.Count < 2) return;
 
         double prevDist = _livePrevCenter != null
@@ -1191,9 +1267,12 @@ public sealed class ScreenInkCanvas : FrameworkElement
             lefts[0] = _liveAnchorLeft;
             rights[0] = _liveAnchorRight;
         }
-        var brush = BrushFor(stroke);
+        var brush = LiveBrushFor(stroke);
+        _wetStats.RecordTip(
+            InkSvc.BoundsOf(lefts, rights),
+            ActualWidth, ActualHeight);
         dc.DrawGeometry(brush, null,
-            ExportService.SmoothOpenRibbonGeometry(lefts, rights));
+            ExportSvc.SmoothOpenRibbonGeometry(lefts, rights));
         if (!_liveEmitted)
             DrawLiveCap(dc, brush, _liveAnchor!,
                 lefts[0], rights[0],
@@ -1259,6 +1338,6 @@ public sealed class ScreenInkCanvas : FrameworkElement
         // Bézier ribbon, no edge pen (v0.7.3): same smooth
         // vector edge as page ink, live and committed.
         dc.DrawGeometry(brush, null,
-            ExportService.SmoothRibbonGeometry(outline));
+            ExportSvc.SmoothRibbonGeometry(outline));
     }
 }

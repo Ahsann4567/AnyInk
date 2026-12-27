@@ -28,9 +28,10 @@ public static class PalmLogic
     /// <summary>Contacts that always mean "whole hand".</summary>
     public const int PalmContactCount = 3;
 
-    /// <summary>Two contacts rub-erase when both travel
-    /// (v0.7.15); landing alone never erases.</summary>
-    public const int RubContactCount = 2;
+    /// <summary>Legacy name kept for call-site clarity: palm
+    /// erase needs the whole cluster (3+). Two fingers NEVER
+    /// erase (2026-12-27 board decision).</summary>
+    public const int RubContactCount = PalmContactCount;
 
     /// <summary>Reported contact size (DIP, larger side) at/above which a
     /// single contact is palm-like, not a fingertip (~30-45 DIP).
@@ -117,13 +118,10 @@ public static class PalmLogic
     public static bool IsCandidate(int contactCount, double maxContactSize,
                                    ToolKind tool)
     {
-        _ = maxContactSize;
-        if (contactCount >= PalmContactCount) return true;
-        // Two contacts with an ink tool are a rub candidate
-        // (v0.7.15): they erase only once BOTH travel together
-        // (ObserveContacts proof), so a mistouch/resting finger
-        // still never erases. Non-ink tools: hand only.
-        return contactCount == RubContactCount && IsInkTool(tool);
+        _ = maxContactSize; _ = tool;
+        // Palm cluster only: 3+ contacts. Two fingers are an
+        // inert pair / pinch / two writers, never an eraser.
+        return contactCount >= PalmContactCount;
     }
 
     /// <summary>Two-finger rub proof from pair-formation anchors:
@@ -134,18 +132,9 @@ public static class PalmLogic
         double ax, double ay, double aStartX, double aStartY,
         double bx, double by, double bStartX, double bStartY)
     {
-        double adx = ax - aStartX, ady = ay - aStartY;
-        double bdx = bx - bStartX, bdy = by - bStartY;
-        double aLen = Math.Sqrt(adx * adx + ady * ady);
-        double bLen = Math.Sqrt(bdx * bdx + bdy * bdy);
-        if (aLen < RubEachMoveDip || bLen < RubEachMoveDip)
-            return false;
-        double sep = Math.Sqrt((ax - bx) * (ax - bx)
-                             + (ay - by) * (ay - by));
-        if (sep < RubMinSeparationDip || sep > RubMaxSeparationDip)
-            return false;
-        return (adx * bdx + ady * bdy) / (aLen * bLen)
-               >= RubSameDirectionCos;
+        _ = ax; _ = ay; _ = aStartX; _ = aStartY;
+        _ = bx; _ = by; _ = bStartX; _ = bStartY;
+        return false; // two-finger erase removed 2026-12-27
     }
 
     /// <summary>Back-compat immediate check (3+ contacts only,
@@ -248,8 +237,8 @@ public sealed class PalmGestureMachine
 
         if (Phase == PalmPhase.Erasing)
         {
-            // Erasing continues while 2+ contacts remain (2-finger
-            // rub, v0.7.15); dropping below 2 ends it at once.
+            // Erasing continues while the cluster (3+) remains;
+            // dropping below 3 ends it at once.
             // A proven single-palm session continues at 1 contact
             // (its contact IS the duster) until it lifts.
             // The caller commits the erase session as one undo.
@@ -309,10 +298,8 @@ public sealed class PalmGestureMachine
         // cannot prove BOTH fingers moved — ObserveContacts (or
         // the ink-pointer tracker) supplies that proof and the
         // qualified flag. Legacy gate parameter is that proof.
-        if (contactCount >= PalmLogic.PalmContactCount
-            || (contactCount == PalmLogic.RubContactCount
-                && twoContactRubQualified
-                && PalmLogic.IsInkTool(tool)))
+        _ = twoContactRubQualified; // legacy proof, ignored
+        if (contactCount >= PalmLogic.PalmContactCount)
             Phase = PalmPhase.Erasing;
         return Phase;
     }
@@ -348,55 +335,18 @@ public sealed class PalmGestureMachine
         bool stylusWriting, bool twoContactRubQualified = true,
         bool strongRubRequired = false)
     {
-        _ = twoContactRubQualified; // proof computed here, per contact
-        _ = strongRubRequired;
+        _ = twoContactRubQualified; _ = strongRubRequired;
+        _starts.Clear();
         if (contacts.Count == 0)
-        {
-            _starts.Clear();
             return Observe(tool, 0, 0, stylusWriting, 0, 0);
-        }
         double maxSize = contacts.Max(c => c.Size);
         var (cx, cy, _) = PalmLogic.Centroid(
             contacts.Select(c => (c.X, c.Y)).ToList());
-        if (contacts.Count != PalmLogic.RubContactCount
-            || !PalmLogic.IsInkTool(tool) || stylusWriting)
-        {
-            if (contacts.Count != PalmLogic.RubContactCount)
-                _starts.Clear();
-            return Observe(tool, contacts.Count, maxSize,
-                           stylusWriting, cx, cy,
-                           twoContactRubQualified: false);
-        }
-        var a = contacts[0];
-        var b = contacts[1];
-        // Pair just formed (or ids changed): anchor both here.
-        if (!_starts.ContainsKey(a.Id) || !_starts.ContainsKey(b.Id)
-            || _starts.Count != 2)
-        {
-            _starts.Clear();
-            _starts[a.Id] = (a.X, a.Y);
-            _starts[b.Id] = (b.X, b.Y);
-            return Observe(tool, 2, maxSize, stylusWriting, cx, cy,
-                           twoContactRubQualified: false);
-        }
-        var (aSx, aSy) = _starts[a.Id];
-        var (bSx, bSy) = _starts[b.Id];
-        bool qualified = PalmLogic.TwoFingerRubQualified(
-            a.X, a.Y, aSx, aSy, b.X, b.Y, bSx, bSy);
-        if (!qualified)
-        {
-            double aDisp = Math.Sqrt((a.X - aSx) * (a.X - aSx)
-                                   + (a.Y - aSy) * (a.Y - aSy));
-            double bDisp = Math.Sqrt((b.X - bSx) * (b.X - bSx)
-                                   + (b.Y - bSy) * (b.Y - bSy));
-            if (Math.Max(aDisp, bDisp) > PalmLogic.RubReanchorDip)
-            {
-                _starts[a.Id] = (a.X, a.Y);
-                _starts[b.Id] = (b.X, b.Y);
-            }
-        }
-        return Observe(tool, 2, maxSize, stylusWriting, cx, cy,
-                       twoContactRubQualified: qualified);
+        // 3+ cluster erases; 1-2 never do (two-finger erase
+        // removed). Single large palm uses ObserveSinglePalm.
+        return Observe(tool, contacts.Count, maxSize,
+                       stylusWriting, cx, cy,
+                       twoContactRubQualified: false);
     }
 
     /// <summary>Hand lifted: back to idle; the selected tool (pen) is

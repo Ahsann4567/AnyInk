@@ -1,0 +1,59 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- AnyInk.Canvas.dll: Note-like separate module (2026-12-27).
+       Pure logic only, no WPF; CLR loads it on first use of its
+       types, so start screen does not pay for it. Ships beside
+       AnyInk.exe installed, inside portable single-file. -->
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <LangVersion>latest</LangVersion>
+    <AssemblyName>AnyInk.Canvas</AssemblyName>
+    <RootNamespace>AhsAnnotate</RootNamespace>
+    <Product>AnyInk Canvas module</Product>
+    <Authors>AhsAn (Ahsanul Haque)</Authors>
+    <Company>AhsAn</Company>
+    <Copyright>Copyright (c) 2026 AhsAn (Ahsanul Haque)</Copyright>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)' == 'Release'">
+    <DebugType>none</DebugType><DebugSymbols>false</DebugSymbols>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="..\..\Models\InkCore.cs" Link="InkCore.cs" />
+    <Compile Include="..\..\Models\WetInkSegmentLogic.cs" Link="WetInkSegmentLogic.cs" />
+    <Compile Include="..\..\Models\D3DInkLogic.cs" Link="D3DInkLogic.cs" />
+    <Compile Include="..\..\Models\InkSmoothing.cs" Link="InkSmoothing.cs" />
+    <Compile Include="..\..\Models\InkDynamics.cs" Link="InkDynamics.cs" />
+    <Compile Include="..\..\Models\InkSupersample.cs" Link="InkSupersample.cs" />
+    <Compile Include="..\..\Models\InkWorkerThread.cs" Link="InkWorkerThread.cs" />
+    <Compile Include="..\..\Models\InkPointerTracker.cs" Link="InkPointerTracker.cs" />
+    <Compile Include="..\..\Models\EraserGeometry.cs" Link="EraserGeometry.cs" />
+    <Compile Include="..\..\Models\ShapeGeometry.cs" Link="ShapeGeometry.cs" />
+    <Compile Include="..\..\Models\LassoGeometry.cs" Link="LassoGeometry.cs" />
+    <Compile Include="..\..\Models\ShapeRecognition.cs" Link="ShapeRecognition.cs" />
+    <Compile Include="..\..\Models\ShapePreviewLogic.cs" Link="ShapePreviewLogic.cs" />
+    <Compile Include="..\..\Models\AxesGridFillModule.cs" Link="AxesGridFillModule.cs" />
+    <Compile Include="..\..\Models\PolygonFillModule.cs" Link="PolygonFillModule.cs" />
+    <Compile Include="..\..\Models\FreeTransformModule.cs" Link="FreeTransformModule.cs" />
+    <Compile Include="..\..\Models\LineToolModule.cs" Link="LineToolModule.cs" />
+      <Compile Include="..\..\Models\StampGeometry.cs" Link="StampGeometry.cs" />
+      <Compile Include="..\..\Models\SubjectShapeContracts.cs" Link="SubjectShapeContracts.cs" />
+      <Compile Include="..\..\Models\SubjectShapesLoader.cs" Link="SubjectShapesLoader.cs" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\core\AnyInk.Core.csproj" />
+    <ProjectReference Include="..\touch\AnyInk.Touch.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="AnyInk" />
+    <InternalsVisibleTo Include="AnyInk.Platform" />
+    <InternalsVisibleTo Include="AnyInk.Controls" />
+    <InternalsVisibleTo Include="AnyInk.WindowsInput" />
+    <InternalsVisibleTo Include="AnyInk.ScreenUi" />
+    <InternalsVisibleTo Include="AnyInk.MainUi" />
+  </ItemGroup>
+  <!-- Foundation interface layer (item 3) -->
+  <ItemGroup>
+    <Compile Include="..\..\Models\FoundationInk.cs" Link="FoundationInk.cs" />
+  </ItemGroup>
+</Project>

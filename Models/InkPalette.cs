@@ -54,6 +54,21 @@ public static class InkPalette
 
     public const string DefaultCustomColor = "#FF8B5CF6"; // violet
 
+    /// <summary>Default pen slot: blue. White was the old
+    /// default and is invisible on a white page — the board
+    /// report "pen does not write until colour is selected"
+    /// was white ink on white. White stays a front colour
+    /// for dark slides, chosen explicitly.</summary>
+    public const int DefaultPenSlot = 4;
+
+    public static bool IsNearWhite(string? hex)
+    {
+        var parsed = ColorMath.ParseHex(hex);
+        if (parsed == null) return false;
+        var (_, r, g, b) = ColorMath.SplitHex(parsed);
+        return r >= 235 && g >= 235 && b >= 235;
+    }
+
     /// <summary>Palette separation rule: with no slot armed for
     /// editing, a pick is custom-only and the palette is untouched.
     /// With a slot armed, the pick rewrites exactly that slot.

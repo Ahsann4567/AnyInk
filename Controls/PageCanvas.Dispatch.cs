@@ -43,7 +43,17 @@ public sealed partial class PageCanvas
 
     protected override void OnStylusDown(StylusDownEventArgs e)
     {
+        if (IsUnderToolbar(e.GetPosition(this)))
+        { e.Handled = true; return; } // toolbar press wins
+        NoteCanvasInput();
         RaisePageInteraction();
+        // PalmFormula owner lock: capture stylus+mouse to
+        // the canvas at press start so input cannot wander
+        // to toolbar/shell mid-contact. Toolbar rect was
+        // already excluded above (toolbar press wins), and
+        // the capture watchdog releases any stranded capture.
+        try { CaptureStylus(); } catch { }
+        CaptureCanvasMouse();
         // Boards also report a finger as a stylus: that promoted
         // event must not end the finger stroke it belongs to
         // (dot-line-dot: middle touch moves were discarded).
@@ -82,7 +92,7 @@ public sealed partial class PageCanvas
                 && GeometryMouseDown(e.GetPosition(this), 0.5))
                 _geoStylusId = e.StylusDevice?.Id ?? 0;
             else if (GeoPressOwned)
-                DiagnosticsLog.ArtefactCount(
+                DiagSvc.ArtefactCount(
                     ToolArtefact.GeometryPressSwallowed);
             _stylusDown = true;
             WritingStarted?.Invoke(this, EventArgs.Empty);
@@ -96,6 +106,9 @@ public sealed partial class PageCanvas
             e.Handled = true;
             return;
         }
+        if (MultiDown($"stylus:{e.StylusDevice?.Id ?? 0}",
+                e.GetPosition(this), 0, isPen, 0.5))
+        { _stylusDown = true; e.Handled = true; return; }
         // Finger-as-stylus: track every device id. A second
         // distinct finger while the first writes is palm erase,
         // not a second line in the same stroke (v0.7.9). The
@@ -202,6 +215,29 @@ public sealed partial class PageCanvas
             && SelectToolModule.DragMayFeedEveryFlavour(_drag.ToString()))
         { SelectDragTo(e.GetPosition(this)); e.Handled = true; return; }
         if (!isPenMove && _touchEditing) { e.Handled = true; return; }
+        if (MultiTouchActive)
+        {
+            try
+            {
+                var packets = e.StylusDevice?.GetStylusPoints(this);
+                if (packets is { Count: > 0 })
+                    foreach (var pkt in packets)
+                        MultiMove(
+                            $"stylus:{e.StylusDevice?.Id ?? 0}",
+                            new Point(pkt.X, pkt.Y), 0,
+                            Math.Clamp(pkt.PressureFactor, 0.05, 1));
+                else
+                    MultiMove($"stylus:{e.StylusDevice?.Id ?? 0}",
+                        e.GetPosition(this), 0, 0.5);
+            }
+            catch
+            {
+                MultiMove($"stylus:{e.StylusDevice?.Id ?? 0}",
+                    e.GetPosition(this), 0, 0.5);
+            }
+            e.Handled = true;
+            return;
+        }
         if (!isPenMove && InkPointerMove("stylus",
                 e.StylusDevice?.Id ?? 0, e.GetPosition(this)))
         { e.Handled = true; return; }
@@ -300,6 +336,9 @@ public sealed partial class PageCanvas
             e.Handled = true;
             return;
         }
+        if (MultiUp($"stylus:{e.StylusDevice?.Id ?? 0}",
+                e.GetPosition(this), 0, 0.5))
+        { e.Handled = true; return; }
         // Palm lift: ends below 3 pointers, one undo (v0.7.9).
         if (!isPenUp && InkPointerUp("stylus",
                 e.StylusDevice?.Id ?? 0))
@@ -336,6 +375,9 @@ public sealed partial class PageCanvas
         // only the down flags reset.
         _stylusDown = false;
         _realPenDown = false;
+        if (MultiUp($"stylus:{e.StylusDevice?.Id ?? 0}",
+                e.GetPosition(this), 0, 0.5))
+        { base.OnStylusLeave(e); return; }
         if ((_inkPalmActive || _inkPalmSuppressed || _inkTwoFingerInert)
             && InkPointerUp("stylus", e.StylusDevice?.Id ?? 0))
         { base.OnStylusLeave(e); return; }
@@ -360,7 +402,7 @@ public sealed partial class PageCanvas
         }
         else if (!_releasingCapture &&
             _drag is DragMode.Draw or DragMode.Shape or DragMode.Erase
-                or DragMode.SelectMove or DragMode.SelectScale
+                or DragMode.SelectMove or DragMode.SelectScale or DragMode.SelectFree
                 or DragMode.SelectRotate or DragMode.TableLine)
         {
             LogInput("lost mouse capture, finishing drag");
@@ -417,6 +459,16 @@ public sealed partial class PageCanvas
 
     protected override void OnMouseLeftButtonDown(MouseButtonEventArgs e)
     {
+        if (IsUnderToolbar(e.GetPosition(this)))
+        {
+            // Trapped toolbar press (stale capture): clear
+            // owner/capture, never annotate behind the glass.
+            ReleaseStaleCaptureForToolbarPress(
+                pressInToolbarRect: true);
+            e.Handled = true;
+            return;
+        }
+        NoteCanvasInput();
         RaisePageInteraction();
         // Finger promoted to mouse: track it. A second finger's
         // mouse-down far from the writer is palm erase; the same
@@ -424,6 +476,9 @@ public sealed partial class PageCanvas
         // A real pen's promotion is not a finger pointer.
         bool penMouse = e.StylusDevice?.TabletDevice?.Type
             == TabletDeviceType.Stylus;
+        if (MultiDown("mouse", e.GetPosition(this), 0,
+                penMouse, PressureOf(e)))
+        { CaptureCanvasMouse(); e.Handled = true; return; }
         // Promoted mouse duplicate of an eyedropper tap that
         // already picked via touch/stylus: swallow, never ink.
         // (Real mouse and real pen presses are untouched.)
@@ -464,7 +519,7 @@ public sealed partial class PageCanvas
         // same-finger duplicate flavour lands on the drag point
         // and keeps the existing adoption behaviour.
         if (!penMouse && _drag is DragMode.SelectMove
-                or DragMode.SelectScale or DragMode.SelectRotate
+                or DragMode.SelectScale or DragMode.SelectFree or DragMode.SelectRotate
                 or DragMode.TableLine or DragMode.SelectRect
                 or DragMode.SelectLasso or DragMode.Shape)
         {
@@ -540,20 +595,20 @@ public sealed partial class PageCanvas
                 && GeometryMouseDown(pos, PressureOf(e));
             if (started) _geoMouseOwned = true;
             else if (ownedBefore)
-                DiagnosticsLog.ArtefactCount(
+                DiagSvc.ArtefactCount(
                     ToolArtefact.GeometryPressSwallowed);
             if (GeometryCapturePolicy.MouseCaptureAllowed(
                     geometryBlocksInk: true, ownedBefore, started))
             {
-                CaptureMouse();
-                DiagnosticsLog.ArtefactCount(
+                CaptureCanvasMouse();
+                DiagSvc.ArtefactCount(
                     ToolArtefact.CaptureOwnerClaimed);
             }
             e.Handled = true;
             return;
         }
-        CaptureMouse();
-        DiagnosticsLog.ArtefactCount(ToolArtefact.CaptureOwnerClaimed);
+        CaptureCanvasMouse();
+        DiagSvc.ArtefactCount(ToolArtefact.CaptureOwnerClaimed);
         // Overlay handles win over tools (but not over the laser).
         if (Tool != ToolKind.Laser && NearRulerRotateHandle(pos))
         {
@@ -595,6 +650,7 @@ public sealed partial class PageCanvas
                     // Only Pointer grabs/slides a table line.
                     goto case ToolKind.Highlighter;
                 case ToolKind.Highlighter:
+                    if (HasSelection) ClearSelection();
                     _liveStrokeStartedUtc = DateTime.UtcNow;
                     bool snapped = Tool == ToolKind.Pen && TryBeginEdgeSnap(pos);
                     _liveStroke = NewStroke(snapped ? SnapToEdge(pos) : pos, PressureOf(e));
@@ -610,6 +666,7 @@ public sealed partial class PageCanvas
                     // from the shape picker, drag move/resize) — no
                     // pointer-tool detour, no delete-and-redraw.
                     // Empty area creates a new shape as before.
+                    if (TryPolygonFillPress(pos)) break;
                     if (TryBeginShapeEdit(pos, shapesOnly: true)) break;
                     BeginShapeDrag(pos);
                     break;
@@ -652,7 +709,7 @@ public sealed partial class PageCanvas
             // Shapes only: a table's cell interior is a hit, so
             // interior press selects/moves/scales the whole table.
             // Pointer/Select keep the line-only table rule.
-            if (ShapeGeometry.HitTest(Strokes[i], page.X, page.Y, tol,
+            if (ShapeSvc.HitTest(Strokes[i], page.X, page.Y, tol,
                     includeTableInterior: shapesOnly))
                 return Strokes[i];
         }

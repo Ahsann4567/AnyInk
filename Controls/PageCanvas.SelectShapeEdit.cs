@@ -37,6 +37,30 @@ public sealed partial class PageCanvas
             _lastPagePos = page;
             return true;
         }
+        // Free transform first (2026-12-26): corner drag moves
+        // only that corner, edge-midpoint drag moves that edge;
+        // the shape distorts hand-like, not fixed scale.
+        if (FreeTransformModule.CanFree(_selected))
+        {
+            var quadScreen = new[]
+            {
+                rect.TopLeft, rect.TopRight,
+                rect.BottomRight, rect.BottomLeft
+            };
+            for (int i = 0; i < 4; i++)
+                if (Math.Abs(pos.X - quadScreen[i].X) <= 22 &&
+                    Math.Abs(pos.Y - quadScreen[i].Y) <= 22)
+                    return BeginFreeTransform(b, corner: i, edge: -1, page);
+            for (int i = 0; i < 4; i++)
+            {
+                var mid = new Point(
+                    (quadScreen[i].X + quadScreen[(i + 1) % 4].X) / 2,
+                    (quadScreen[i].Y + quadScreen[(i + 1) % 4].Y) / 2);
+                if (Math.Abs(pos.X - mid.X) <= 22 &&
+                    Math.Abs(pos.Y - mid.Y) <= 22)
+                    return BeginFreeTransform(b, corner: -1, edge: i, page);
+            }
+        }
         // Any corner resizes, anchored at the opposite corner.
         var corners = new[]
         {
@@ -67,6 +91,27 @@ public sealed partial class PageCanvas
         return false;
     }
 
+    private bool BeginFreeTransform(
+        (double MinX, double MinY, double MaxX, double MaxY) box,
+        int corner, int edge, Point page)
+    {
+        _transformBefore = SnapshotSelection();
+        foreach (var stroke in _selected)
+            FreeTransformModule.ConvertToPolygon(stroke);
+        _freeBox = box;
+        _freeCorner = corner;
+        _freeEdge = edge;
+        _freeStartPage = page;
+        _freeQuad = FreeTransformModule.QuadOf(box);
+        _freeSnapshot = _selected.Select(st => (st,
+            st.Points.Select(p => p.Clone()).ToList())).ToList();
+        _drag = DragMode.SelectFree;
+        _lastPagePos = page;
+        DiagSvc.Artefact(ToolArtefact.FreeTransformDrag,
+            corner >= 0 ? $"corner={corner}" : $"edge={edge}");
+        return true;
+    }
+
     /// <summary>Start a shape drag (mouse, finger, raw pointer):
     /// the shape is live from the first sample — DrawLiveLayer
     /// paints it while dragging, never only after release.</summary>
@@ -80,7 +125,7 @@ public sealed partial class PageCanvas
             // Would-be intelligent/shape writing alongside a
             // modal instrument: blocked here, and now visible
             // in diagnostics instead of only on the board.
-            DiagnosticsLog.Artefact(
+            DiagSvc.Artefact(
                 ToolArtefact.IntelligentWritingAlongsideGeometry,
                 $"blocked geo={ActiveGeoTool} tool={Tool} intelligent={IntelligentShapes}");
             return;
@@ -102,12 +147,15 @@ public sealed partial class PageCanvas
             Opacity = 1,
             PressureSensitive = false,
             TableRows = TableRows, TableCols = TableCols,
+            SubjectShapeId = CurrentShape == ShapeKind.Subject
+                ? CurrentSubjectShapeId : null,
+            BenzeneCircle = BenzeneCircleDefault,
             Points = { new InkPoint(p.X, p.Y) }
         };
         if (!freePath)
         {
             _liveStroke.Points.Add(new InkPoint(p.X, p.Y));
-            if (_liveStroke.Kind == ShapeKind.Table)
+            if (_liveStroke.Kind is ShapeKind.Table or ShapeKind.Subject)
             {
                 _liveStroke.Points.Add(new InkPoint(p.X, p.Y));
                 _liveStroke.Points.Add(new InkPoint(p.X, p.Y));
@@ -115,11 +163,11 @@ public sealed partial class PageCanvas
         }
         _drag = DragMode.Shape;
         if (_liveStroke.Kind == ShapeKind.Line)
-            DiagnosticsLog.ArtefactCount(ToolArtefact.LineShapeStarted);
+            DiagSvc.ArtefactCount(ToolArtefact.LineShapeStarted);
         _diagShapeSamples = 1;
         _diagShapePaints = 0;
         _diagShapeStartMs = NowMs;
-        DiagnosticsLog.ShapeSample();
+        DiagSvc.ShapeSample();
         _recognizedPreview = null;
         _lastRecognizeCount = 0;
         _shapeStylusId = null;
@@ -133,7 +181,7 @@ public sealed partial class PageCanvas
     {
         if (_liveStroke == null) return;
         _diagShapeSamples++;
-        DiagnosticsLog.ShapeSample();
+        DiagSvc.ShapeSample();
         var p = ScreenToPage(pos);
         bool freePath = IntelligentShapes ||
             _liveStroke.Kind is ShapeKind.Polyline or ShapeKind.Curve;
@@ -148,7 +196,7 @@ public sealed partial class PageCanvas
             var end = new InkPoint(p.X, p.Y);
             if (_liveStroke.Kind == ShapeKind.Square ||
                 (Keyboard.Modifiers & ModifierKeys.Shift) != 0)
-                end = ShapeGeometry.Constrain(_liveStroke.Kind,
+                end = ShapeSvc.Constrain(_liveStroke.Kind,
                                               _liveStroke.Points[0], end);
             SetShapeEnd(end);
         }
@@ -170,12 +218,12 @@ public sealed partial class PageCanvas
         double tol = 14.0 / Math.Max(0.2, ViewScale);
         for (int i = Strokes.Count - 1; i >= 0; i--)
         {
-            if (ShapeGeometry.TableLineHit(Strokes[i], page.X, page.Y,
+            if (ShapeSvc.TableLineHit(Strokes[i], page.X, page.Y,
                     tol) is not { } hit) continue;
             _selected.Clear();
             InvalidateSelectionBounds();
             _tableLine = (Strokes[i], hit.IsRow, hit.Index);
-            DiagnosticsLog.ArtefactCount(
+            DiagSvc.ArtefactCount(
                 ToolArtefact.TableLineGrabbedByPointer);
             _drag = DragMode.TableLine;
             _transformBefore = SnapshotStrokes(new[] { Strokes[i] });
@@ -191,6 +239,7 @@ public sealed partial class PageCanvas
     /// (drag moves). Returns false on empty area (swipe/scroll).</summary>
     private bool TryBeginShapeEdit(Point pos, bool shapesOnly = false)
     {
+        if (TryBeginPolygonVertex(pos)) return true;
         // Pointer: a table line press wins over whole-shape
         // editing and slides only that line. Pen never takes a
         // line (it writes); Shapes NEVER takes a line either:
@@ -201,6 +250,8 @@ public sealed partial class PageCanvas
         // Shapes tool grabs only a shape selection (a freehand
         // selection from Pointer/Select is left to those tools).
         var existingHit = HitStroke(pos, shapesOnly);
+        // Bar normally hidden: double-tap arms it, Select/
+        // Lasso arm at once (SelectionBarModule.ShouldArm).
         bool armed = existingHit != null &&
             RegisterExistingShapeTap(existingHit, pos);
         if ((!shapesOnly || _selected.All(st => st.IsShape)) &&
@@ -352,7 +403,7 @@ public sealed partial class PageCanvas
             {
                 item.Stroke.Points =
                     item.Before.Select(pt => pt.Clone()).ToList();
-                ShapeGeometry.ScaleAbout(item.Stroke, _scaleAnchor.X,
+                ShapeSvc.ScaleAbout(item.Stroke, _scaleAnchor.X,
                                          _scaleAnchor.Y, factor);
             }
             item.Stroke.Width =
@@ -370,7 +421,7 @@ public sealed partial class PageCanvas
     /// samples (WPF move repeating the raw position) are free.</summary>
     private void SelectDragTo(Point pos)
     {
-        DiagnosticsLog.ArtefactCount(ToolArtefact.SelectDragSample);
+        DiagSvc.ArtefactCount(ToolArtefact.SelectDragSample);
         NoteInteraction();
         var page = ScreenToPage(pos);
         switch (_drag)
@@ -392,7 +443,7 @@ public sealed partial class PageCanvas
             {
                 if (_tableLine is { } line)
                 {
-                    ShapeGeometry.MoveTableLine(line.Stroke, line.IsRow,
+                    ShapeSvc.MoveTableLine(line.Stroke, line.IsRow,
                                                 line.Index, page.X, page.Y);
                     _tableLineVisualPending = line.Stroke;
                     _transformBoundsStale = true;
@@ -404,13 +455,45 @@ public sealed partial class PageCanvas
             }
             case DragMode.SelectMove:
             {
+                if (_polygonVertex is { } vertex)
+                {
+                    vertex.Stroke.Points[vertex.Index] =
+                        new InkPoint(page.X, page.Y);
+                    _lastPagePos = page;
+                    _transformBoundsStale = true;
+                    RequestTransformPaint(visuals: true,
+                                          selectionChanged: true);
+                    return;
+                }
                 double dx = page.X - _lastPagePos.X, dy = page.Y - _lastPagePos.Y;
                 _lastPagePos = page;
                 if (dx == 0 && dy == 0) return;
                 foreach (var stroke in _selected)
-                    ShapeGeometry.Translate(stroke, dx, dy);
+                    ShapeSvc.Translate(stroke, dx, dy);
                 _moveTotalDx += dx;
                 _moveTotalDy += dy;
+                RequestTransformPaint(visuals: true,
+                                      selectionChanged: true);
+                return;
+            }
+            case DragMode.SelectFree:
+            {
+                if (_freeSnapshot == null) return;
+                double fdx = page.X - _freeStartPage.X;
+                double fdy = page.Y - _freeStartPage.Y;
+                _freeQuad = FreeTransformModule.DragQuad(
+                    _freeBox, _freeCorner, _freeEdge, fdx, fdy);
+                foreach (var (stroke, points) in _freeSnapshot)
+                    for (int i = 0; i < points.Count &&
+                         i < stroke.Points.Count; i++)
+                    {
+                        var w = FreeTransformModule.Warp(
+                            points[i].X, points[i].Y, _freeBox, _freeQuad);
+                        stroke.Points[i] =
+                            new InkPoint(w.X, w.Y, points[i].P);
+                    }
+                _lastPagePos = page;
+                _transformBoundsStale = true;
                 RequestTransformPaint(visuals: true,
                                       selectionChanged: true);
                 return;
@@ -439,7 +522,7 @@ public sealed partial class PageCanvas
                 _rotatePrevAngle = angle;
                 if (delta == 0) return;
                 foreach (var stroke in _selected)
-                    ShapeGeometry.RotateAbout(stroke, _rotateCentre.X,
+                    ShapeSvc.RotateAbout(stroke, _rotateCentre.X,
                                               _rotateCentre.Y, delta);
                 _transformBoundsStale = true;
                 RequestTransformPaint(visuals: true,
@@ -481,7 +564,7 @@ public sealed partial class PageCanvas
         var page = ScreenToPage(pos);
         _lastPagePos = page;
         if (TryGrabSelection(pos)) return;
-        DiagnosticsLog.Artefact(ToolArtefact.SelectPress,
+        DiagSvc.Artefact(ToolArtefact.SelectPress,
             "kind=Rectangle");
         _drag = DragMode.SelectRect;
         _selectRectStart = page;
@@ -504,12 +587,14 @@ public sealed partial class PageCanvas
         // tap-sized press is a click.
         if (maxX - minX > 6 || maxY - minY > 6)
         {
-            _selectionBarArmed = false;
             _selected.Clear();
             _selected.AddRange(LassoGeometry.SelectInRect(
                 Strokes, minX, minY, maxX, maxY));
+            _selectionBarArmed =
+                SelectionBarModule.IsEligible(_selected, Tool);
+            if (_selectionBarArmed) _selectionBarArmCount++;
             InvalidateSelectionBounds();
-            DiagnosticsLog.Artefact(ToolArtefact.SelectFinished,
+            DiagSvc.Artefact(ToolArtefact.SelectFinished,
                 $"kind=Rectangle selected={_selected.Count}");
             SelectionChanged?.Invoke();
         }
@@ -522,7 +607,7 @@ public sealed partial class PageCanvas
                     showBar: RegisterExistingShapeTap(hit, screen));
             else
                 ClearSelection();
-            DiagnosticsLog.Artefact(ToolArtefact.SelectFinished,
+            DiagSvc.Artefact(ToolArtefact.SelectFinished,
                 $"kind=RectangleTap selected={_selected.Count}");
         }
         InvalidateVisual();
@@ -535,7 +620,7 @@ public sealed partial class PageCanvas
     {
         _lastPagePos = ScreenToPage(pos);
         if (TryGrabSelection(pos)) return;
-        DiagnosticsLog.Artefact(ToolArtefact.SelectPress,
+        DiagSvc.Artefact(ToolArtefact.SelectPress,
             "kind=Lasso");
         _drag = DragMode.SelectLasso;
         _lassoPoints.Clear();
@@ -567,11 +652,13 @@ public sealed partial class PageCanvas
         _lassoPoints.Clear();
         if (polygon.Count >= 3 && LassoGeometry.Area(polygon) > 25)
         {
-            _selectionBarArmed = false;
             _selected.Clear();
             _selected.AddRange(LassoGeometry.SelectIntersecting(Strokes, polygon));
+            _selectionBarArmed =
+                SelectionBarModule.IsEligible(_selected, Tool);
+            if (_selectionBarArmed) _selectionBarArmCount++;
             InvalidateSelectionBounds();
-            DiagnosticsLog.Artefact(ToolArtefact.SelectFinished,
+            DiagSvc.Artefact(ToolArtefact.SelectFinished,
                 $"kind=Lasso selected={_selected.Count} points={polygon.Count}");
             SelectionChanged?.Invoke();
         }
@@ -583,7 +670,7 @@ public sealed partial class PageCanvas
                     showBar: RegisterExistingShapeTap(hit, screen));
             else
                 ClearSelection();
-            DiagnosticsLog.Artefact(ToolArtefact.SelectFinished,
+            DiagSvc.Artefact(ToolArtefact.SelectFinished,
                 $"kind=LassoTap selected={_selected.Count}");
         }
         InvalidateVisual();
@@ -606,8 +693,8 @@ public sealed partial class PageCanvas
             if (width != null) stroke.Width = Math.Max(0.25, width.Value);
             if (stroke.Color != beforeColor || stroke.Width != beforeWidth)
                 items.Add(new TransformItem(stroke,
-                    ShapeGeometry.SnapshotPoints(stroke), beforeWidth,
-                    ShapeGeometry.SnapshotPoints(stroke), stroke.Width,
+                    ShapeSvc.SnapshotPoints(stroke), beforeWidth,
+                    ShapeSvc.SnapshotPoints(stroke), stroke.Width,
                     beforeColor, stroke.Color));
         }
         if (items.Count == 0) return null;
@@ -625,10 +712,21 @@ public sealed partial class PageCanvas
     /// unit at the exact final value.</summary>
     public void PreviewSelectionStyle(
         ThicknessPreviewGesture gesture, string? color,
-        double? width, Func<Stroke, bool>? filter = null)
+        double? width, Func<Stroke, bool>? filter = null,
+        ToolKind? colourContext = null)
     {
+        // Colour routing: shape colour only from Shapes,
+        // text colour only from Pen/Text, ink from any
+        // selection context. colourContext is the popover
+        // the colour came from: the pen picker recolours a
+        // copied annotation even while Select holds it
+        // (tester: copy colour change did not work).
+        var context = colourContext ?? Tool;
         var targets = _selected
-            .Where(st => filter == null || filter(st)).ToList();
+            .Where(st => filter == null || filter(st))
+            .Where(st => color == null
+                || TesterFixModule.CanRecolour(st.Kind, context))
+            .ToList();
         gesture.Begin(targets);
         var changed = gesture.Preview(width, color);
         if (changed.Count > 0)
@@ -647,7 +745,7 @@ public sealed partial class PageCanvas
             if (color != null) live.Color = color;
             DrawLiveLayer();
         }
-        DiagnosticsLog.ArtefactCount(width != null
+        DiagSvc.ArtefactCount(width != null
             ? ToolArtefact.ThicknessPreviewSample
             : ToolArtefact.ColourPreviewSample);
     }
@@ -665,15 +763,15 @@ public sealed partial class PageCanvas
         RefreshStrokeVisuals(
             changes.Select(c => c.Stroke), supersample: true);
         InvalidateVisual();
-        DiagnosticsLog.Artefact(
+        DiagSvc.Artefact(
             finalWidth != null
                 ? ToolArtefact.ThicknessPreviewCommit
                 : ToolArtefact.ColourPreviewCommit,
             $"samples={samples} targets={changes.Count} " +
             $"finalWidth={finalWidth?.ToString("0.0") ?? "-"}");
         return changes.Select(c => new TransformItem(
-            c.Stroke, ShapeGeometry.SnapshotPoints(c.Stroke),
-            c.WidthBefore, ShapeGeometry.SnapshotPoints(c.Stroke),
+            c.Stroke, ShapeSvc.SnapshotPoints(c.Stroke),
+            c.WidthBefore, ShapeSvc.SnapshotPoints(c.Stroke),
             c.WidthAfter, c.ColorBefore, c.ColorAfter)).ToList();
     }
 
@@ -688,8 +786,8 @@ public sealed partial class PageCanvas
             if (!AxesGridFillModule.IsFillable(stroke.Kind)) continue;
             if (stroke.FillColor == fill) continue;
             items.Add(new TransformItem(stroke,
-                ShapeGeometry.SnapshotPoints(stroke), stroke.Width,
-                ShapeGeometry.SnapshotPoints(stroke), stroke.Width,
+                ShapeSvc.SnapshotPoints(stroke), stroke.Width,
+                ShapeSvc.SnapshotPoints(stroke), stroke.Width,
                 FillBefore: stroke.FillColor, FillAfter: fill,
                 FillChanged: true));
             stroke.FillColor = fill;
@@ -705,7 +803,7 @@ public sealed partial class PageCanvas
             live.FillColor = AxesGridFillModule.FillForNew(live.Kind, fill);
             DrawLiveLayer();
         }
-        DiagnosticsLog.Artefact(ToolArtefact.ShapeFillApplied,
+        DiagSvc.Artefact(ToolArtefact.ShapeFillApplied,
             $"fill={fill ?? "none"} targets={items.Count} selected={_selected.Count} pendingNext={(items.Count==0?1:0)}");
         return items.Count > 0 ? items : null;
     }
@@ -721,12 +819,21 @@ public sealed partial class PageCanvas
             if (!stroke.IsShape || stroke.NoStroke == !enabled) continue;
             if (!enabled && LineToolModule.RequiresStroke(stroke.Kind))
                 continue; // open shape would vanish entirely
+            string? colorAfter = enabled &&
+                stroke.Kind == ShapeKind.FillRegion
+                ? CurrentColor : stroke.Color;
+            double widthAfter = enabled &&
+                stroke.Kind == ShapeKind.FillRegion
+                ? Math.Max(ShapeThickness, stroke.Width) : stroke.Width;
             items.Add(new TransformItem(stroke,
-                ShapeGeometry.SnapshotPoints(stroke), stroke.Width,
-                ShapeGeometry.SnapshotPoints(stroke), stroke.Width,
+                ShapeSvc.SnapshotPoints(stroke), stroke.Width,
+                ShapeSvc.SnapshotPoints(stroke), widthAfter,
+                ColorBefore: stroke.Color, ColorAfter: colorAfter,
                 NoStrokeBefore: stroke.NoStroke,
                 NoStrokeAfter: !enabled, NoStrokeChanged: true));
             stroke.NoStroke = !enabled;
+            if (colorAfter != null) stroke.Color = colorAfter;
+            stroke.Width = widthAfter;
         }
         if (items.Count > 0)
         {
@@ -736,8 +843,34 @@ public sealed partial class PageCanvas
         }
         if (_drag == DragMode.Shape && _liveStroke is { } live)
         { live.NoStroke = !enabled; DrawLiveLayer(); }
-        DiagnosticsLog.Artefact(ToolArtefact.ShapeFillApplied,
+        DiagSvc.Artefact(ToolArtefact.ShapeFillApplied,
             $"stroke={(enabled ? "on" : "none")} targets={items.Count} selected={_selected.Count} pendingNext={(items.Count==0?1:0)}");
+        return items.Count > 0 ? items : null;
+    }
+
+    /// <summary>Benzene inner style for selected benzene shapes
+    /// (undoable via Kind snapshot fields are untouched; style
+    /// flips are one transform item per shape).</summary>
+    public List<TransformItem>? ApplyBenzeneCircle(bool circle)
+    {
+        BenzeneCircleDefault = circle;
+        var items = new List<TransformItem>();
+        foreach (var stroke in _selected)
+        {
+            if (stroke.Kind != ShapeKind.Benzene ||
+                stroke.BenzeneCircle == circle) continue;
+            items.Add(new TransformItem(stroke,
+                ShapeSvc.SnapshotPoints(stroke), stroke.Width,
+                ShapeSvc.SnapshotPoints(stroke), stroke.Width,
+                BenzeneCircleBefore: stroke.BenzeneCircle,
+                BenzeneCircleAfter: circle));
+            stroke.BenzeneCircle = circle;
+        }
+        if (items.Count > 0)
+        {
+            RefreshStrokeVisuals(items.Select(i => i.Stroke), supersample: true);
+            InvalidateVisual();
+        }
         return items.Count > 0 ? items : null;
     }
 
@@ -757,13 +890,13 @@ public sealed partial class PageCanvas
         bool rows, int delta)
     {
         if (SelectedTable is not { } table) return null;
-        ShapeGeometry.EnsureTableLinePositions(table);
+        ShapeSvc.EnsureTableLinePositions(table);
         var before = SnapshotStrokes(new[] { table })[0];
         if (!TableEditModule.ResizeAxis(table, rows, delta))
             return null;
         var item = before with
         {
-            After = ShapeGeometry.SnapshotPoints(table),
+            After = ShapeSvc.SnapshotPoints(table),
             WidthAfter = table.Width,
             ColorAfter = table.Color,
             TableRowsAfter = new List<double>(table.TableRowPositions),
@@ -776,7 +909,7 @@ public sealed partial class PageCanvas
         RefreshStrokeVisuals(new[] { table }, supersample: true);
         InvalidateSelectionBounds();
         InvalidateVisual();
-        DiagnosticsLog.Artefact(
+        DiagSvc.Artefact(
             rows
                 ? (delta > 0 ? ToolArtefact.TableRowAdded
                              : ToolArtefact.TableRowRemoved)
@@ -799,7 +932,7 @@ public sealed partial class PageCanvas
         var copies = SelectionFlipModule.CreateAdjacent(_selected, direction);
         var ob = SelectionFlipModule.BoundsOf(_selected);
         var cb = SelectionFlipModule.BoundsOf(copies);
-        DiagnosticsLog.Artefact(
+        DiagSvc.Artefact(
             ToolArtefact.SelectionFlipAdjacentCreated,
             $"direction={direction} strokes={copies.Count} " +
             $"original={ob.MinX:0.#},{ob.MinY:0.#}-{ob.MaxX:0.#},{ob.MaxY:0.#} " +
@@ -809,14 +942,40 @@ public sealed partial class PageCanvas
         return copies;
     }
 
+    /// <summary>Selection-bar Move button drag: same SelectMove
+    /// machinery + transform undo as dragging the shape body.
+    /// Screen positions are canvas coordinates.</summary>
+    public bool BeginSelectionButtonMove(Point pos)
+    {
+        if (_selected.Count == 0 || _drag != DragMode.None) return false;
+        _drag = DragMode.SelectMove;
+        _transformBefore = SnapshotSelection();
+        _lastPagePos = ScreenToPage(pos);
+        DiagSvc.Artefact(ToolArtefact.SelectionBarShown,
+            "reason=move-button-drag");
+        return true;
+    }
+
+    public void SelectionButtonMoveTo(Point pos)
+    {
+        if (_drag == DragMode.SelectMove) SelectDragTo(pos);
+    }
+
+    public void EndSelectionButtonMove()
+    {
+        if (_drag != DragMode.SelectMove) return;
+        EndSelectDrag();
+        SelectionChanged?.Invoke();
+    }
+
     private List<TransformItem> SnapshotSelection() =>
         SnapshotStrokes(_selected);
 
     private static List<TransformItem> SnapshotStrokes(
         IEnumerable<Stroke> strokes) =>
         strokes.Select(s => new TransformItem(
-            s, ShapeGeometry.SnapshotPoints(s), s.Width,
-            ShapeGeometry.SnapshotPoints(s), s.Width,
+            s, ShapeSvc.SnapshotPoints(s), s.Width,
+            ShapeSvc.SnapshotPoints(s), s.Width,
             TableRowsBefore: new List<double>(s.TableRowPositions),
             TableRowsAfter: new List<double>(s.TableRowPositions),
             TableColsBefore: new List<double>(s.TableColPositions),
@@ -827,13 +986,47 @@ public sealed partial class PageCanvas
             TableColCountAfter: s.TableCols,
             TextBefore: s.Text, TextAfter: s.Text,
             TextSizeBefore: s.TextSize,
-            TextSizeAfter: s.TextSize)).ToList();
+            TextSizeAfter: s.TextSize,
+            KindBefore: s.Kind, KindAfter: s.Kind)).ToList();
+
+    /// <summary>Cancels a transform drag, restoring the
+    /// before snapshot with NO undo entry: a palm landing on
+    /// a selection handle must erase, not shrink/distort the
+    /// selection and commit it (tester point 3).</summary>
+    internal void CancelTransformDrag()
+    {
+        FlushTransformPaint();
+        if (_transformBefore != null)
+        {
+            foreach (var t in _transformBefore)
+            {
+                t.Stroke.Points =
+                    t.Before.Select(p => p.Clone()).ToList();
+                if (t.KindBefore is { } kb) t.Stroke.Kind = kb;
+                t.Stroke.Width = t.WidthBefore;
+            }
+            RefreshStrokeVisuals(
+                _transformBefore.Select(t => t.Stroke),
+                supersample: true);
+        }
+        _transformBefore = null;
+        _freeSnapshot = null;
+        _freeQuad = null;
+        _freeCorner = _freeEdge = -1;
+        _polygonVertex = null;
+        InvalidateSelectionBounds();
+        InvalidateVisual();
+    }
 
     /// <summary>Finishes a transform drag (move/scale/rotate/table
     /// line): one undo unit when anything actually changed,
     /// including custom table line positions.</summary>
     private void FinishTransformDrag()
     {
+        _polygonVertex = null;
+        _freeSnapshot = null;
+        _freeQuad = null;
+        _freeCorner = _freeEdge = -1;
         // Synchronous flush: deferred scale applied and final
         // visuals/selection state painted BEFORE the undo
         // snapshot below, exactly as the last per-sample paint
@@ -843,7 +1036,7 @@ public sealed partial class PageCanvas
         var items = _transformBefore
             .Select(t => t with
             {
-                After = ShapeGeometry.SnapshotPoints(t.Stroke),
+                After = ShapeSvc.SnapshotPoints(t.Stroke),
                 WidthAfter = t.Stroke.Width,
                 TableRowsAfter = new List<double>(
                     t.Stroke.TableRowPositions),
@@ -852,7 +1045,8 @@ public sealed partial class PageCanvas
                 TableRowCountAfter = t.Stroke.TableRows,
                 TableColCountAfter = t.Stroke.TableCols,
                 TextAfter = t.Stroke.Text,
-                TextSizeAfter = t.Stroke.TextSize
+                TextSizeAfter = t.Stroke.TextSize,
+                KindAfter = t.Stroke.Kind
             })
             .Where(t => t.WidthBefore != t.WidthAfter ||
                         t.Before.Zip(t.After).Any(pair =>
@@ -865,7 +1059,8 @@ public sealed partial class PageCanvas
                         t.TableRowCountBefore != t.TableRowCountAfter ||
                         t.TableColCountBefore != t.TableColCountAfter ||
                         t.TextBefore != t.TextAfter ||
-                        t.TextSizeBefore != t.TextSizeAfter)
+                        t.TextSizeBefore != t.TextSizeAfter ||
+                        t.KindBefore != t.KindAfter)
             .ToList();
         if (items.Count > 0) SelectionTransformed?.Invoke(items);
         else RefreshStrokeVisuals(

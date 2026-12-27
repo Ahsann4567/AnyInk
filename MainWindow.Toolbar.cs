@@ -61,9 +61,15 @@ public partial class MainWindow
     private bool _toolbarFlipped;
     private bool _thumbEraser;
     private bool _palmErase = true;
+    private bool _multiTouch;
+    private bool _winGesturesOff;
     private bool _diagnosticsOn = true;
     private bool _prefetchEnabled = true;
     private bool _inkPolish = true;
+    private bool _d3dInk;
+    private string _boardTypeMode = "Auto";
+    private bool _pluginDiscoveryStarted;
+    private bool _pluginDiscoveryDone;
     private List<UIElement>? _toolbarCanonical;
     private List<UIElement>? _colourCanonical;
     private List<UIElement>? _thicknessCanonical;
@@ -97,6 +103,10 @@ public partial class MainWindow
     /// rough freehand shapes snap perfect (persisted).</summary>
     private bool _intelligentShapes = true;
     private Button? _intelligentCellButton;
+    private ClassType _classType = ClassType.General;
+    private string? _subjectShapeId;
+    private readonly List<(Button Button, ClassType Type)> _classTypeButtons = new();
+    private readonly List<(Button Button, string Id)> _subjectShapeButtons = new();
     // Last-selected subtype badge signatures (toolbar Pen/Shapes
     // buttons): rebuild the badge only when the subtype changes.
     private string? _penSubtypeSig;
@@ -168,7 +178,7 @@ public partial class MainWindow
                 _sliderDragging = captured;
                 _sliderTouchId = e.TouchDevice.Id;
                 e.TouchDevice.Capture(captured);
-                Services.DiagnosticsLog.SliderDragStart();
+                DiagSvc.SliderDragStart();
                 SetFromX(e.GetTouchPoint(captured).Position.X);
                 e.Handled = true;
             };
@@ -176,7 +186,7 @@ public partial class MainWindow
             {
                 if (_sliderDragging != captured
                     || e.TouchDevice.Id != _sliderTouchId) return;
-                Services.DiagnosticsLog.SliderMove();
+                DiagSvc.SliderMove();
                 SetFromX(e.GetTouchPoint(captured).Position.X);
                 e.Handled = true;
             };
@@ -187,7 +197,7 @@ public partial class MainWindow
                 _sliderDragging = null;
                 _sliderTouchId = -1;
                 e.TouchDevice.Capture(null);
-                Services.DiagnosticsLog.SliderCommit();
+                DiagSvc.SliderCommit();
                 CommitPageSliderDrag(captured);
                 e.Handled = true;
             }
@@ -200,7 +210,7 @@ public partial class MainWindow
                     || _sliderTouchId != -2) return;
                 _sliderDragging = null;
                 _sliderTouchId = -1;
-                Services.DiagnosticsLog.SliderCommit();
+                DiagSvc.SliderCommit();
                 CommitPageSliderDrag(captured);
             };
             captured.PreviewMouseDown += (_, e) =>
@@ -212,7 +222,7 @@ public partial class MainWindow
                 _sliderDragging = captured;
                 _sliderTouchId = -2;
                 captured.CaptureMouse();
-                Services.DiagnosticsLog.SliderDragStart();
+                DiagSvc.SliderDragStart();
                 SetFromX(e.GetPosition(captured).X);
                 e.Handled = true;
             };
@@ -220,7 +230,7 @@ public partial class MainWindow
             {
                 if (_sliderDragging != captured
                     || _sliderTouchId != -2) return;
-                Services.DiagnosticsLog.SliderMove();
+                DiagSvc.SliderMove();
                 SetFromX(e.GetPosition(captured).X);
                 e.Handled = true;
             };
@@ -231,7 +241,7 @@ public partial class MainWindow
                 _sliderDragging = null;
                 _sliderTouchId = -1;
                 captured.ReleaseMouseCapture();
-                Services.DiagnosticsLog.SliderCommit();
+                DiagSvc.SliderCommit();
                 CommitPageSliderDrag(captured);
                 e.Handled = true;
             };
@@ -251,7 +261,7 @@ public partial class MainWindow
 
     private void BuildToolbar()
     {
-        var settings = InkSettingsStore.Load();
+        var settings = SettingsSvc.LoadInkSettings();
         _palette = settings.Palette;
         _penSlot = settings.PenSlot;
         _highlighterSlot = settings.HighlighterSlot;
@@ -276,16 +286,36 @@ public partial class MainWindow
         _toolbarFlipped = settings.ToolbarFlipped;
         _thumbEraser = settings.ThumbEraserEnabled;
         _palmErase = settings.PalmEraseEnabled;
+        _multiTouch = settings.MultiTouchEnabled;
+        _winGesturesOff = settings.WinGesturesOffPermanent;
         _diagnosticsOn = settings.DiagnosticsEnabled;
         _prefetchEnabled = settings.PrefetchEnabled;
         _inkPolish = settings.InkPolishEnabled;
+        _d3dInk = settings.D3DInkEnabled;
+        _boardTypeMode = settings.BoardTypeMode;
+        ApplyBoardTypeMode();
         _themeMode = ThemeModule.Parse(settings.ThemeMode);
         ApplyTheme();
-        Services.DiagnosticsLog.Enabled = _diagnosticsOn;
+        DiagSvc.Enabled = _diagnosticsOn;
 
         _inkSaveTimer = new DispatcherTimer
         { Interval = TimeSpan.FromMilliseconds(450) };
-        _inkSaveTimer.Tick += (_, _) => { _inkSaveTimer.Stop(); SaveInkSettings(); };
+        _inkSaveTimer.Tick += (_, _) =>
+        {
+            _inkSaveTimer.Stop();
+            if (InkSvc.ShouldDeferUiWork(
+                    Models.WetInkSegmentLogic.UiWorkKind.Persistence,
+                    inkActive: Canvas?.IsInkActive == true))
+            {
+                _inkSaveTimer.Interval = TimeSpan.FromMilliseconds(
+                    InkSvc.DeferredUiRetryMs);
+                _inkSaveTimer.Start();
+                return;
+            }
+            _inkSaveTimer.Interval =
+                TimeSpan.FromMilliseconds(450);
+            SaveInkSettings();
+        };
 
         InstallGlossyToolIcons();
         for (int slot = 0; slot < InkPalette.SlotCount; slot++)
@@ -350,6 +380,9 @@ public partial class MainWindow
             (ShapeKind.Line, "IconShapeLine", "Line", "drag; Shift = 45°"),
             (ShapeKind.Axes, "IconShapeAxes", "X-Y Axis", "drag the box; ticks, origin, X/Y labels"),
             (ShapeKind.Table, "IconShapeTable", "Table", "drag the area, then rows and columns"),
+            (ShapeKind.Polygon, "IconShapePolygon", "Polygon", "tap each corner A B C D, tap first dot to close"),
+            (ShapeKind.FillRegion, "IconFillBucket", "Fill bucket", "tap inside a closed shape or sub-region to fill"),
+            (ShapeKind.Benzene, "IconShapeBenzene", "Benzene", "drag the box; fixed hexagon, circle in the centre"),
         };
         foreach (var (kind, icon, name, hint) in shapeIcons)
         {
@@ -382,7 +415,7 @@ public partial class MainWindow
                 if (pick.ClosePanel)
                 {
                     ClosePopovers();
-                    Services.DiagnosticsLog.Artefact(
+                    DiagSvc.Artefact(
                         ToolArtefact.ShapesPanelClosedForTable,
                         "table picked, Shapes panel closed at once");
                 }
@@ -392,6 +425,7 @@ public partial class MainWindow
             _shapeButtons.Add((button, kind));
             ShapePanel?.Children.Add(button);
         }
+        BuildClassTypePanel();
         if (Canvas != null)
         {
             Canvas.CurrentShape = _shape;
@@ -461,9 +495,13 @@ public partial class MainWindow
             Canvas.HighlighterThickness = _highlighterThickness;
             Canvas.ShapeThickness = _shapeThickness;
             Canvas.EraserMode = _eraserMode;
-            Canvas.ThumbEraserEnabled = _thumbEraser;
-            Canvas.PalmEraseEnabled = _palmErase;
+            Canvas.ThumbEraserEnabled =
+                _thumbEraser && EraserModuleEnabled;
+            Canvas.PalmEraseEnabled =
+                _palmErase && EraserModuleEnabled;
+            Canvas.MultiTouchEnabled = _multiTouch;
             Canvas.InkPolishEnabled = _inkPolish;
+            Canvas.D3DInkEnabled = _d3dInk;
             Canvas.CurrentStamp = _stamp;
             Canvas.StampHalfSize = _stampSize;
             Canvas.CurrentPenType = _penType;
@@ -588,7 +626,7 @@ public partial class MainWindow
         _toolbarFlipped = !_toolbarFlipped;
         ApplyToolbarFlip(reanchor: true);
         SyncBubbleSideToFlip(); // bubble side follows flip
-        Services.DiagnosticsLog.Artefact(
+        DiagSvc.Artefact(
             Models.ToolArtefact.ToolbarFlipped,
             $"flipped={_toolbarFlipped} bubbleSide={(_toolbarFlipped ? "right" : "left")}");
         ScheduleInkSave(); // persisted in ink settings
@@ -608,7 +646,13 @@ public partial class MainWindow
     private Button? _lastToolPressButton;
     private PerfPolicy.ToolPressSource? _lastToolPressSource;
     private DateTime _lastToolPressAt = DateTime.MinValue;
+    private DateTime _toolPressDedupedAt = DateTime.MinValue;
     private bool _toolPressApplying;
+    // Colour popover context: pen picker recolours ink/text,
+    // Shapes picker recolours shapes, whatever tool holds
+    // the selection (copy colour change).
+    private ToolKind _colourContext = ToolKind.Pen;
+    private bool _pendingColourCoalesce;
 
     /// <summary>True when a Click event is just the release of a
     /// press that already applied on this button (applying again
@@ -621,7 +665,13 @@ public partial class MainWindow
         if (_toolPressApplying) return false;
         bool same = sender is Button b && b == _lastToolPressButton;
         double ms = (DateTime.UtcNow - _lastToolPressAt).TotalMilliseconds;
-        return !PerfPolicy.ToolClickShouldApply(same, ms);
+        // A genuine re-tap whose press was deduped as a
+        // promoted twin must still apply on Click — dedupe
+        // must never eat a real tap (toolbar felt dead).
+        bool dedupedAfterApply = same
+            && _toolPressDedupedAt > _lastToolPressAt;
+        return !PerfPolicy.ToolClickShouldApply(
+            same, ms, dedupedAfterApply);
     }
 
     private void WireToolPressButtons()
@@ -646,7 +696,8 @@ public partial class MainWindow
                 if (!PerfPolicy.ToolPressShouldApply(
                         source, _lastToolPressSource, same, ms))
                 {
-                    DiagnosticsLog.ToolPress(
+                    _toolPressDedupedAt = now;
+                    DiagSvc.ToolPress(
                         captured.Name, source.ToString(), 0,
                         applied: false);
                     return; // promoted twin of the press that applied
@@ -660,7 +711,7 @@ public partial class MainWindow
                 finally
                 {
                     _toolPressApplying = false;
-                    DiagnosticsLog.ToolPress(
+                    DiagSvc.ToolPress(
                         captured.Name, source.ToString(),
                         pressSw.Elapsed.TotalMilliseconds,
                         applied: true);
@@ -699,8 +750,10 @@ public partial class MainWindow
     private void ToggleThumbEraser()
     {
         _thumbEraser = !_thumbEraser;
-        if (Canvas != null) Canvas.ThumbEraserEnabled = _thumbEraser;
-        Services.DiagnosticsLog.Log(
+        if (Canvas != null)
+            Canvas.ThumbEraserEnabled =
+                _thumbEraser && EraserModuleEnabled;
+        DiagSvc.Log(
             "settings", $"thumbEraser={_thumbEraser}");
         ScheduleInkSave();
     }
@@ -710,14 +763,16 @@ public partial class MainWindow
     private void Settings_Click(object sender, RoutedEventArgs e)
     {
         ClosePopovers();
+        EnsurePluginDiscovery();
         SyncSettingsTexts();
+        SyncPluginModulesUi();
         if (SetDiagnosticsPath != null)
             SetDiagnosticsPath.Text =
-                Services.DiagnosticsLog.SummaryPath;
+                CacheSvc.AppDataDir;
         ApplySettingsFilter();
         if (SettingsOverlay != null)
             SettingsOverlay.Visibility = Visibility.Visible;
-        Services.DiagnosticsLog.Log("settings",
+        DiagSvc.Log("settings",
             $"opened category={_settingsCategory}");
     }
 
@@ -732,12 +787,22 @@ public partial class MainWindow
         void Set(System.Windows.Controls.TextBlock? t, string name, bool on)
         { if (t != null) t.Text = name + ": " + (on ? "On" : "Off"); }
         Set(SetThumbText, "Thumb eraser", _thumbEraser);
-        Set(SetPalmText, "Palm erase (two fingers)", _palmErase);
+        Set(SetPalmText, "Palm erase (palm cluster)", _palmErase);
+        Set(SetWinGesturesText, "Block Windows 3/4-finger gestures", _winGesturesOff);
+        Set(SetMultiTouchText, "Multitouch (multi-pen)", _multiTouch);
         Set(SetClockText, "Clock", _clockEnabled);
         Set(SetIntelligentText, "Intelligent shapes", _intelligentShapes);
         Set(SetFlipText, "Toolbar flipped", _toolbarFlipped);
         Set(SetPrefetchText, "Next-page prefetch", _prefetchEnabled);
         Set(SetPolishText, "Ink polish (idle)", _inkPolish);
+        Set(SetD3DText, "D3D ink surface", _d3dInk);
+        if (SetBoardTypeText != null)
+            SetBoardTypeText.Text =
+                "Board type (palm): " + _boardTypeMode
+                + (_boardTypeMode == "Auto"
+                    ? " (log only, cluster palm)"
+                    : " (raw palm on)");
+        ApplyPluginGates();
         Set(SetDiagnosticsText, "Diagnostics log", _diagnosticsOn);
         SetToolButtonActive(ThemeLightBtn, _themeMode == ThemeMode.Light);
         SetToolButtonActive(ThemeDarkBtn, _themeMode == ThemeMode.Dark);
@@ -750,9 +815,48 @@ public partial class MainWindow
     private void SettingPalm_Click(object sender, RoutedEventArgs e)
     {
         _palmErase = !_palmErase;
-        if (Canvas != null) Canvas.PalmEraseEnabled = _palmErase;
-        Services.DiagnosticsLog.Log("settings", $"palmErase={_palmErase}");
+        if (Canvas != null)
+            Canvas.PalmEraseEnabled =
+                _palmErase && EraserModuleEnabled;
+        DiagSvc.Log("settings", $"palmErase={_palmErase}");
         SyncSettingsTexts(); ScheduleInkSave();
+    }
+
+    private void SettingMultiTouch_Click(object sender, RoutedEventArgs e)
+    {
+        _multiTouch = !_multiTouch;
+        if (_rawHid != null)
+            _rawHid.MultiTouchActive = _multiTouch;
+        if (Canvas != null)
+        {
+            if (!_multiTouch) Canvas.EndAllMultiTouch();
+            Canvas.MultiTouchEnabled = _multiTouch;
+        }
+        DiagSvc.Log(
+            "settings", $"multiTouch={_multiTouch}");
+        SyncSettingsTexts(); ScheduleInkSave();
+    }
+
+    private void SettingWinGestures_Click(object sender, RoutedEventArgs e)
+    {
+        _winGesturesOff = !_winGesturesOff;
+        bool ok = Services.WindowsTouchGestures
+            .SetPermanentGestureBlock(_winGesturesOff);
+        DiagSvc.Log("settings",
+            $"winGesturesOffPermanent={_winGesturesOff} ok={ok}");
+        SyncSettingsTexts(); ScheduleInkSave();
+    }
+
+    private void SettingWinTouchSettings_Click(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            System.Diagnostics.Process.Start(
+                new System.Diagnostics.ProcessStartInfo(
+                    "ms-settings:devices-touch")
+                { UseShellExecute = true });
+        }
+        catch { /* Settings app unavailable: logged by OS */ }
     }
 
     private void SettingClock_Click(object sender, RoutedEventArgs e)
@@ -772,7 +876,7 @@ public partial class MainWindow
     private void SettingPrefetch_Click(object sender, RoutedEventArgs e)
     {
         _prefetchEnabled = !_prefetchEnabled;
-        Services.DiagnosticsLog.Log("settings", $"prefetch={_prefetchEnabled}");
+        DiagSvc.Log("settings", $"prefetch={_prefetchEnabled}");
         SyncSettingsTexts(); ScheduleInkSave();
     }
 
@@ -780,19 +884,184 @@ public partial class MainWindow
     {
         _inkPolish = !_inkPolish;
         if (Canvas != null) Canvas.InkPolishEnabled = _inkPolish;
-        Services.DiagnosticsLog.Log("settings", $"inkPolish={_inkPolish}");
+        DiagSvc.Log("settings", $"inkPolish={_inkPolish}");
         SyncSettingsTexts(); ScheduleInkSave();
+    }
+
+    private void SettingD3D_Click(object sender, RoutedEventArgs e)
+    {
+        _d3dInk = !_d3dInk;
+        if (Canvas != null) Canvas.D3DInkEnabled = _d3dInk;
+        DiagSvc.Log("settings", $"d3dInk={_d3dInk}");
+        SyncSettingsTexts(); ScheduleInkSave();
+    }
+
+    private void SettingBoardType_Click(
+        object sender, RoutedEventArgs e)
+    {
+        _boardTypeMode = _boardTypeMode switch
+        {
+            "Auto" => "Ir",
+            "Ir" => "Capacitive",
+            _ => "Auto",
+        };
+        ApplyBoardTypeMode();
+        DiagSvc.Log("settings",
+            $"boardTypeMode={_boardTypeMode}");
+        SyncSettingsTexts(); ScheduleInkSave();
+    }
+
+    // ----- Plug-in modules: discovery, consent, gates -----
+    // Audit fixes: discovery (file hashing + consented
+    // module constructors) runs on a background thread,
+    // kicked once at startup idle / first Settings open —
+    // never on the UI/writing path and never from a
+    // colour/theme settings save. External DLLs are listed
+    // unloaded with name/path/SHA-256; tapping one is the
+    // explicit consent that loads that exact file.
+
+    /// <summary>Built-in eraser gate. Before discovery
+    /// completes the built-in default (enabled) applies, so
+    /// writing/erasing is never blocked waiting on a scan.</summary>
+    private bool EraserModuleEnabled =>
+        !_pluginDiscoveryDone
+        || PluginSvc.IsEnabled("anyink.eraser");
+
+    private bool ExportModuleEnabled =>
+        !_pluginDiscoveryDone
+        || PluginSvc.IsEnabled("anyink.export");
+
+    private void EnsurePluginDiscovery()
+    {
+        if (_pluginDiscoveryStarted) return;
+        _pluginDiscoveryStarted = true;
+        _ = Task.Run(() =>
+        {
+            try { PluginSvc.Discover(); }
+            catch (Exception ex)
+            {
+                DiagSvc.Log("plugin",
+                    $"discovery failed, core unaffected: " +
+                    ex.Message);
+            }
+            Dispatcher.BeginInvoke(() =>
+            {
+                _pluginDiscoveryDone = PluginSvc.Discovered;
+                ApplyPluginGates();
+                if (SettingsOverlay?.Visibility
+                        == Visibility.Visible)
+                    SyncPluginModulesUi();
+            });
+        });
+    }
+
+    /// <summary>One place for module-gated button/canvas
+    /// state: eraser tool + palm/thumb erase follow the
+    /// eraser module; export/save buttons are
+    /// open-and-enabled (UpdateDocButtons owns the open
+    /// half, this refreshes it with the module half).</summary>
+    private void ApplyPluginGates()
+    {
+        if (EraserBtn != null)
+            EraserBtn.IsEnabled = EraserModuleEnabled;
+        if (Canvas != null)
+        {
+            Canvas.PalmEraseEnabled =
+                _palmErase && EraserModuleEnabled;
+            Canvas.ThumbEraserEnabled =
+                _thumbEraser && EraserModuleEnabled;
+        }
+        if (!EraserModuleEnabled && _tool == ToolKind.Eraser)
+            SelectTool(ToolKind.Pen);
+        UpdateDocButtons();
+    }
+
+    /// <summary>Plug-in feature modules in Settings:
+    /// built-ins toggle on/off; external DLLs show
+    /// name/path/SHA-256 and stay unloaded until tapped
+    /// (consent); broken modules show their error. Toggles
+    /// run on a background thread (constructors/OnEnable
+    /// are plugin code), then the panel + gates refresh.</summary>
+    private void SyncPluginModulesUi()
+    {
+        if (PluginModulesPanel == null) return;
+        PluginModulesPanel.Children.Clear();
+        if (!_pluginDiscoveryDone)
+        {
+            PluginModulesPanel.Children.Add(
+                new System.Windows.Controls.TextBlock
+                {
+                    Text = "Scanning modules…",
+                    FontSize = 14,
+                    Margin = new Thickness(0, 5, 0, 0),
+                });
+            return;
+        }
+        foreach (var module in PluginSvc.Modules)
+        {
+            var captured = module;
+            string state = module.Error != null ? "Broken"
+                : module.NeedsConsent ? "Off — tap to allow"
+                : module.Enabled ? "On" : "Off";
+            string detail = module.NeedsConsent
+                ? module.Source + "\nSHA-256: " + module.Sha256
+                : module.Error ?? module.Description;
+            var button = new System.Windows.Controls.Button
+            {
+                Style = (Style)FindResource("LabelButton"),
+                MinHeight = 50,
+                Margin = new Thickness(0, 5, 0, 0),
+                HorizontalContentAlignment =
+                    HorizontalAlignment.Left,
+                Padding = new Thickness(16, 8, 16, 8),
+                Tag = "module plugin feature " + module.Id,
+                ToolTip = detail,
+                Content = new System.Windows.Controls.TextBlock
+                {
+                    Text = module.Name + ": " + state
+                        + (module.IsBuiltIn ? "" : " (plug-in)")
+                        + (module.NeedsConsent
+                            ? "\n" + module.Source
+                              + "\nSHA-256: "
+                              + module.Sha256?[..16] + "…"
+                            : ""),
+                    FontWeight = FontWeights.Bold,
+                    FontSize = 14,
+                    TextWrapping = TextWrapping.Wrap,
+                },
+            };
+            button.Click += (_, _) =>
+            {
+                if (captured.Error != null) return;
+                bool target = captured.NeedsConsent
+                    || !captured.Enabled;
+                _ = Task.Run(() =>
+                {
+                    PluginSvc.SetEnabled(captured.Id, target);
+                    Dispatcher.BeginInvoke(() =>
+                    {
+                        DiagSvc.Log("plugin",
+                            $"module={captured.Id} " +
+                            $"enabled={PluginSvc.IsEnabled(captured.Id)}");
+                        ApplyPluginGates();
+                        SyncPluginModulesUi();
+                        ScheduleInkSave();
+                    });
+                });
+            };
+            PluginModulesPanel.Children.Add(button);
+        }
     }
 
     private void SettingDiagnostics_Click(object sender, RoutedEventArgs e)
     {
         _diagnosticsOn = !_diagnosticsOn;
-        Services.DiagnosticsLog.Log("settings", $"diagnostics={_diagnosticsOn}");
-        Services.DiagnosticsLog.Enabled = _diagnosticsOn;
+        DiagSvc.Log("settings", $"diagnostics={_diagnosticsOn}");
+        DiagSvc.Enabled = _diagnosticsOn;
         SyncSettingsTexts(); ScheduleInkSave();
     }
 
-    private void SaveInkSettings() => InkSettingsStore.Save(new InkSettings
+    private void SaveInkSettings() => SettingsSvc.SaveInkSettings(new InkSettings
     {
         Palette = _palette.ToList(),
         PenSlot = _penSlot,
@@ -807,6 +1076,7 @@ public partial class MainWindow
         PenType = _penType,
         PenThicknessDefaultRestored = true,
         FixedThicknessPresets = true,
+        PenColorVisibleDefault = true,
         ThicknessPresets123 = true,
         ShapeThicknessPresets123 = true,
         HighlighterThickness = _highlighterThickness,
@@ -820,9 +1090,18 @@ public partial class MainWindow
         ToolbarFlipped = _toolbarFlipped,
         ThumbEraserEnabled = _thumbEraser,
         PalmEraseEnabled = _palmErase,
+        MultiTouchEnabled = _multiTouch,
+        WinGesturesOffPermanent = _winGesturesOff,
         DiagnosticsEnabled = _diagnosticsOn,
         PrefetchEnabled = _prefetchEnabled,
         InkPolishEnabled = _inkPolish,
+        D3DInkEnabled = _d3dInk,
+        BoardTypeMode = _boardTypeMode,
+        // Host lists verbatim: absent/broken ids and
+        // consents preserved, never recomputed from the
+        // currently listed modules (that wiped them).
+        DisabledPluginModules = PluginSvc.DisabledIds.ToList(),
+        ConsentedPluginModules = PluginSvc.ConsentedIds.ToList(),
         ThemeMode = _themeMode.ToString(),
     });
 
@@ -899,7 +1178,49 @@ public partial class MainWindow
             ToolTip = "Front colour — tap to use; edit it in the pen popover"
         };
         int captured = slot;
-        button.Click += (_, _) => SelectSlot(captured);
+        // Press-apply like tool buttons: colour + Pen load on
+        // touch-down, not on release Click (board felt a long
+        // load between colour tap and pen ready).
+        void Press(PerfPolicy.ToolPressSource source)
+        {
+            var now = DateTime.UtcNow;
+            bool same = button == _lastToolPressButton;
+            double ms = (now - _lastToolPressAt).TotalMilliseconds;
+            if (!PerfPolicy.ToolPressShouldApply(
+                    source, _lastToolPressSource, same, ms))
+            { _toolPressDedupedAt = now; return; }
+            _lastToolPressButton = button;
+            _lastToolPressSource = source;
+            _lastToolPressAt = now;
+            _toolPressApplying = true;
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            try { SelectSlot(captured, forcePen: true); }
+            finally
+            {
+                _toolPressApplying = false;
+                DiagSvc.ToolPress(button.Name, source.ToString(),
+                    sw.Elapsed.TotalMilliseconds, applied: true);
+            }
+        }
+        button.AddHandler(UIElement.PreviewMouseLeftButtonDownEvent,
+            new MouseButtonEventHandler((_, e) =>
+            {
+                if (e.StylusDevice != null) return;
+                Press(PerfPolicy.ToolPressSource.Mouse);
+            }), handledEventsToo: true);
+        button.AddHandler(UIElement.PreviewTouchDownEvent,
+            new EventHandler<TouchEventArgs>((_, _) =>
+                Press(PerfPolicy.ToolPressSource.Touch)),
+            handledEventsToo: true);
+        button.AddHandler(UIElement.PreviewStylusDownEvent,
+            new StylusDownEventHandler((_, _) =>
+                Press(PerfPolicy.ToolPressSource.Stylus)),
+            handledEventsToo: true);
+        button.Click += (sender, _) =>
+        {
+            if (ToolClickIsPressRelease(sender)) return;
+            SelectSlot(captured, forcePen: true);
+        };
         _frontDots.Add((button, dot, ring, slot));
         return button;
     }
@@ -986,6 +1307,7 @@ public partial class MainWindow
 
     private void SelectCustom()
     {
+        _colourContext = _tool;
         _editingSlot = null;
         ActiveCustom = true;
         ApplyInkColor(_tool == ToolKind.Highlighter
@@ -996,17 +1318,58 @@ public partial class MainWindow
 
     /// <summary>Use a front slot as the active tool's ink. From the
     /// toolbar with pointer/eraser/laser active, this picks the pen up.</summary>
-    private void SelectSlot(int slot)
+    private void SelectSlot(int slot, bool forcePen = false)
     {
-        // Fill target: front colour sets fill, slot/stroke untouched.
+        // Front five on the dock: tap = Pen tool with that
+        // colour, immediately (2026-12-26), whatever tool was
+        // active. Popover slot grid keeps fill-target routing.
+        if (forcePen
+            && Canvas != null
+            && TesterFixModule.FrontColour(
+                Canvas.HasSelection, Canvas.SelectionBarArmed,
+                _tool,
+                Canvas.SelectedStrokes.Select(x => x.Kind).ToList())
+                == TesterFixModule.FrontColourAction
+                    .RecolourSelection)
+        {
+            // Active copied/pasted annotation selection: front
+            // colour recolours it (undoable), tool + selection
+            // + bar stay. No selection -> Pen instantly below.
+            _penSlot = slot;
+            _editingSlot = null;
+            ActiveCustom = false;
+            _colourContext = _tool == ToolKind.Shapes
+                ? ToolKind.Shapes : ToolKind.Pen;
+            ApplyInkColor(_palette[slot], pushRecent: false,
+                          editSlot: false);
+            UpdateSelectionBar();
+            ScheduleInkSave();
+            return;
+        }
+        if (forcePen)
+        {
+            // Instant front colour -> Pen: set colour first, one
+            // tool sync only, no wheel/hex sync for hidden popovers.
+            _penSlot = slot;
+            _editingSlot = null;
+            ActiveCustom = false;
+            _color = _palette[slot];
+            if (Canvas != null) Canvas.CurrentColor = _color;
+            if (_tool != ToolKind.Pen) SelectTool(ToolKind.Pen);
+            else UpdateColorDots();
+            ScheduleInkSave();
+            return;
+        }
         if (TryApplyShapeFillColour(_palette[slot])) return;
+        _colourContext = _tool;
         if ((_tool is ToolKind.Pointer or ToolKind.Eraser or ToolKind.Laser)
                 && Canvas?.HasSelection != true)
             SelectTool(ToolKind.Pen);
         SelectedSlot = slot;
         _editingSlot = null;
         ActiveCustom = false;
-        ApplyInkColor(_palette[slot], pushRecent: false, editSlot: false);
+        ApplyInkColor(_palette[slot], pushRecent: false, editSlot: false,
+            recolourSelection: !forcePen);
         ScheduleInkSave();
     }
 
@@ -1179,7 +1542,7 @@ public partial class MainWindow
                 _ => InkPalette.PenThicknessPresets[index],
             };
             if (Math.Abs(before - value) > 0.001)
-                Services.DiagnosticsLog.Artefact(
+                DiagSvc.Artefact(
                     Models.ToolArtefact.ThicknessPresetApplied,
                     $"tool={_tool} index={index} pt={value:0.#}");
             if (_tool == ToolKind.Highlighter)
@@ -1358,7 +1721,12 @@ public partial class MainWindow
         if (_pendingColourCommit &&
             Canvas.CommitSelectionStyle(
                 Canvas.PenModule.ColourGesture) is { } colourItems)
-        { PushUndo(new UndoEntry(new(), new(), colourItems)); changed = true; }
+        {
+            PushUndo(new UndoEntry(new(), new(), colourItems),
+                     coalesceStyle: _pendingColourCoalesce);
+            changed = true;
+        }
+        _pendingColourCoalesce = false;
         _pendingPenCommit = _pendingHlCommit
             = _pendingShapeCommit = _pendingColourCommit = false;
         if (changed) ScheduleAutosave();
@@ -1480,36 +1848,15 @@ public partial class MainWindow
     }
 
     private static void Place(System.Windows.Controls.Canvas canvas, UIElement el,
-                              double left, double top)
-    {
-        System.Windows.Controls.Canvas.SetLeft(el, left);
-        System.Windows.Controls.Canvas.SetTop(el, top);
-        canvas.Children.Add(el);
-    }
+                              double left, double top) =>
+        ToolIconFactory.Place(canvas, el, left, top);
 
-    private static Polygon Poly(string points, Brush fill, Brush? stroke = null)
-    {
-        var polygon = new Polygon { Fill = fill };
-        foreach (string pair in points.Split(' '))
-        {
-            var xy = pair.Split(',');
-            polygon.Points.Add(new Point(
-                double.Parse(xy[0], System.Globalization.CultureInfo.InvariantCulture),
-                double.Parse(xy[1], System.Globalization.CultureInfo.InvariantCulture)));
-        }
-        if (stroke != null) { polygon.Stroke = stroke; polygon.StrokeThickness = 1.7; }
-        return polygon;
-    }
+    private static Polygon Poly(string points, Brush fill, Brush? stroke = null) =>
+        ToolIconFactory.Poly(points, fill, stroke);
 
     private static System.Windows.Shapes.Rectangle Rect(
-        double w, double h, Brush fill, double radius = 0) => new()
-    {
-        Width = w, Height = h, Fill = fill,
-        RadiusX = radius, RadiusY = radius
-    };
-
-    /// <summary>A pen standing tip-up in the tray, like the reference:
-    /// pencil with wood cone, fountain nib, brush with ferrule, marker
+        double w, double h, Brush fill, double radius = 0) =>
+        ToolIconFactory.Rect(w, h, fill, radius);
     /// with chisel tip. Ink-coloured accents follow the chosen colour.</summary>
     private System.Windows.Controls.Canvas MakePenVisual(PenType type, bool trackAccent = true)
     {
@@ -1650,7 +1997,7 @@ public partial class MainWindow
             button.Click += (_, _) =>
             {
                 _stamp = captured;
-                Services.DiagnosticsLog.Log("stamp", $"kind={captured}"); if (Canvas != null) Canvas.CurrentStamp = captured;
+                DiagSvc.Log("stamp", $"kind={captured}"); if (Canvas != null) Canvas.CurrentStamp = captured;
                 SelectTool(ToolKind.Stamp, keepPopover: true);
                 UpdatePenTypeButtons();
                 ScheduleInkSave();
@@ -1764,300 +2111,17 @@ public partial class MainWindow
         button.Click += (_, _) => Laser_Click(button, new RoutedEventArgs());
         return button;
     }
+    internal static System.Windows.Controls.Canvas MakeScreenIcon() =>
+        ToolIconFactory.MakeScreenIcon();
 
-
-    // ----- Flat minimal toolbar icons (Gemini trial) -----
-    // Same silhouettes/subtype identity as before, one flat
-    // colour each: no gradient, gloss or shadow (Tier0 safe).
-    // Brushes cached/frozen: built once, zero per-switch cost.
-    private static readonly Dictionary<string, Brush> _glossCache = new();
-    private static Brush Gloss(string key, Color top, Color bottom)
-    {
-        if (_glossCache.TryGetValue(key, out var b)) return b;
-        var flat = new SolidColorBrush(Mix(bottom, Colors.Black, 0.10));
-        flat.Freeze();
-        return _glossCache[key] = flat;
-    }
-    private static Color Mix(Color a, Color b, double t) => Color.FromArgb(
-        (byte)(a.A + (b.A - a.A) * t), (byte)(a.R + (b.R - a.R) * t),
-        (byte)(a.G + (b.G - a.G) * t), (byte)(a.B + (b.B - a.B) * t));
-    private static Brush FrozenBrush(Brush brush)
-    { if (brush.CanFreeze) brush.Freeze(); return brush; }
-    private static Brush Solid(string hex) =>
-        _glossCache.TryGetValue(hex, out var b) ? b
-        : _glossCache[hex] = FrozenBrush(new SolidColorBrush(
-            (Color)ColorConverter.ConvertFromString(hex)));
+    internal static System.Windows.Controls.Canvas MakeGlossyToolIcon(string tool) =>
+        ToolIconFactory.MakeGlossyToolIcon(tool);
 
     private static System.Windows.Controls.Canvas IconCanvas() =>
-        new() { Width = 26, Height = 26 };
-
-    private static void GlossStripe(System.Windows.Controls.Canvas c,
-                                    double x, double y, double w)
-    {
-        // Gemini flat: no gloss stripe.
-    }
-
-    /// <summary>The Screen button icon, shared verbatim by the main
-    /// toolbar and the screen-annotate overlay toolbar: clicking
-    /// Screen must show the SAME icon in the SAME place, never a
-    /// different glyph/label the teacher has to hunt for.</summary>
-    internal static System.Windows.Controls.Canvas MakeScreenIcon()
-    {
-        var c = IconCanvas();
-        c.IsHitTestVisible = false; // button owns the press
-        Place(c, Rect(22, 15, Solid("#1A56DB"), 3), 2, 3);
-        Place(c, Rect(18, 11, Solid("#FFFFFF"), 2), 4, 5);
-        Place(c, Poly("7,13 12,7 15,11 18,8 18,14 7,14", Solid("#2F6FED")), 0, 0);
-        Place(c, Rect(8, 3, Solid("#111318"), 1), 9, 19);
-        return c;
-    }
-
-
-    /// <summary>Glossy 3D tool icon shared verbatim by the main
-    /// toolbar and the screen-annotate toolbar (teacher 2026-12-24:
-    /// Screen buttons looked ancient beside the main toolbar).
-    /// One factory, same shapes/colours/size, so the two bars can
-    /// never drift apart again.</summary>
-    internal static System.Windows.Controls.Canvas MakeGlossyToolIcon(string tool)
-    {
-        var c = IconCanvas();
-        switch (tool)
-        {
-            case "Pointer":
-                Place(c, Poly("6,2 20,13 13,14.5 16,22 12.5,23.5 9.5,16 5,20",
-                    Gloss("ptr", Color.FromRgb(224,242,254), Color.FromRgb(56,189,248)),
-                    Solid("#075985")), 0, 0);
-                GlossStripe(c, 7, 4, 7);
-                break;
-            case "Pen":
-                Place(c, Poly("17,2 23,8 11,20 5,21 6,15",
-                    Gloss("pen", Color.FromRgb(196,181,253), Color.FromRgb(124,58,237)),
-                    Solid("#4C1D95")), 0, 0);
-                Place(c, Poly("6,15 11,20 5,21", Solid("#F59E0B")), 0, 0);
-                Place(c, Poly("17,2 20,5 14,11 11,8", Solid("#EDE9FE")), 0, 0);
-                break;
-            case "Highlighter":
-                Place(c, Poly("14,2 23,11 13,21 4,21 4,12",
-                    Gloss("hl", Color.FromRgb(254,240,138), Color.FromRgb(234,179,8)),
-                    Solid("#854D0E")), 0, 0);
-                Place(c, Poly("14,2 17,5 8,14 4,12", Solid("#FFF7CC")), 0, 0);
-                Place(c, Rect(10, 4, Solid("#F97316"), 1), 5, 17);
-                break;
-            case "Eraser":
-                Place(c, Poly("15,3 23,11 14,20 6,20 3,17 3,14",
-                    Gloss("era", Color.FromRgb(251,207,232), Color.FromRgb(236,72,153)),
-                    Solid("#831843")), 0, 0);
-                Place(c, Poly("15,3 18,6 9,15 6,12", Solid("#FFFFFF")), 0, 0);
-                Place(c, Rect(19, 3, Solid("#38BDF8"), 1.5), 3, 20);
-                break;
-            case "Laser":
-                Place(c, Poly("4,22 15,11 18,14 7,23",
-                    Gloss("las", Color.FromRgb(254,202,202), Color.FromRgb(220,38,38)),
-                    Solid("#7F1D1D")), 0, 0);
-                var dot = new Ellipse { Width = 9, Height = 9,
-                    Fill = Gloss("lasdot", Color.FromRgb(254,226,226), Color.FromRgb(239,68,68)),
-                    Stroke = Solid("#991B1B"), StrokeThickness = 1 };
-                Place(c, dot, 15, 2);
-                GlossStripe(c, 17, 3, 5);
-                break;
-
-            case "Pencil":
-                Place(c, Poly("17,2 23,8 10,21 4,22 5,16",
-                    Gloss("pencil", Color.FromRgb(253,224,71), Color.FromRgb(217,119,6)),
-                    Solid("#78350F")), 0, 0);
-                Place(c, Poly("5,16 10,21 4,22", Solid("#FDE68A")), 0, 0);
-                Place(c, Poly("17,2 23,8 20,11 14,5", Solid("#F472B6")), 0, 0);
-                break;
-            case "Fountain":
-                Place(c, Poly("13,2 20,11 13,24 6,11",
-                    Gloss("fount", Color.FromRgb(196,181,253), Color.FromRgb(109,40,217)),
-                    Solid("#4C1D95")), 0, 0);
-                Place(c, Poly("13,24 13,14", Solid("#EDE9FE")), 0, 0);
-                var fdot = new Ellipse { Width = 5, Height = 5, Fill = Solid("#F59E0B") };
-                Place(c, fdot, 10.5, 11);
-                break;
-            case "Brush":
-                Place(c, Poly("16,2 22,8 15,13 11,9",
-                    Gloss("brush", Color.FromRgb(165,243,252), Color.FromRgb(8,145,178)),
-                    Solid("#164E63")), 0, 0);
-                Place(c, Poly("11,9 15,13 12,20 4,24 5,16 8,12",
-                    Gloss("bristle", Color.FromRgb(251,146,60), Color.FromRgb(234,88,12)),
-                    Solid("#7C2D12")), 0, 0);
-                break;
-            case "Marker":
-                Place(c, Poly("14,2 22,10 12,20 5,20 5,13",
-                    Gloss("marker", Color.FromRgb(134,239,172), Color.FromRgb(22,163,74)),
-                    Solid("#14532D")), 0, 0);
-                Place(c, Poly("14,2 17,5 8,14 5,13", Solid("#DCFCE7")), 0, 0);
-                Place(c, Rect(12, 4, Solid("#166534"), 1), 4, 20);
-                break;
-            case "Stamp":
-                Place(c, Rect(18, 5, Gloss("stampbase", Color.FromRgb(252,211,77),
-                    Color.FromRgb(217,119,6)), 2), 4, 19);
-                Place(c, Rect(6, 8, Solid("#92400E"), 2), 10, 11);
-                var knob = new Ellipse { Width = 12, Height = 12,
-                    Fill = Gloss("stampknob", Color.FromRgb(253,224,71), Color.FromRgb(234,88,12)),
-                    Stroke = Solid("#7C2D12"), StrokeThickness = 1 };
-                Place(c, knob, 7, 1);
-                GlossStripe(c, 10, 3, 6);
-                break;
-            case "EraserPartial":
-                Place(c, Poly("15,3 23,11 14,20 6,20 3,17 3,14",
-                    Gloss("era", Color.FromRgb(251,207,232), Color.FromRgb(236,72,153)),
-                    Solid("#831843")), 0, 0);
-                Place(c, Poly("15,3 18,6 9,15 6,12", Solid("#FFFFFF")), 0, 0);
-                Place(c, Poly("3,23 9,23 6,19", Solid("#38BDF8")), 0, 0);
-                break;
-            case "EraserStroke":
-                Place(c, Poly("15,3 23,11 14,20 6,20 3,17 3,14",
-                    Gloss("erastroke", Color.FromRgb(254,215,170), Color.FromRgb(249,115,22)),
-                    Solid("#7C2D12")), 0, 0);
-                Place(c, Poly("2,23 14,23 20,18 23,20 16,25 4,25", Solid("#0EA5E9")), 0, -1);
-                break;
-            case "EraserClear":
-                Place(c, Rect(20, 17, Gloss("eraclear", Color.FromRgb(254,205,211),
-                    Color.FromRgb(225,29,72)), 3), 3, 4);
-                Place(c, Poly("8,9 12,13 8,17 10,19 13,15 16,19 18,17 14,13 18,9 16,7 13,11 10,7",
-                    Solid("#FFFFFF")), 0, 0);
-                break;
-            case "EraserClearWhole":
-                Place(c, Rect(18, 15, Solid("#9F1239"), 3), 6, 2);
-                Place(c, Rect(20, 17, Gloss("erawhole", Color.FromRgb(254,205,211),
-                    Color.FromRgb(190,18,60)), 3), 3, 6);
-                Place(c, Poly("8,11 12,15 8,19 10,21 13,17 16,21 18,19 14,15 18,11 16,9 13,13 10,9",
-                    Solid("#FFFFFF")), 0, 0);
-                break;
-            case "Lasso":
-                var loop = new Ellipse { Width = 19, Height = 16,
-                    Fill = Gloss("lassofill", Color.FromRgb(255,237,213), Color.FromRgb(253,186,116)), Stroke = Solid("#EA580C"),
-                    StrokeThickness = 2.6, StrokeDashArray = new DoubleCollection { 2, 1.2 } };
-                Place(c, loop, 3, 2);
-                Place(c, Poly("7,17 4,24 11,24 10,18", Solid("#EA580C"), Solid("#7C2D12")), 0, 0);
-                break;
-            case "RectSelect":
-                Place(c, Rect(20, 18, Gloss("rectfill", Color.FromRgb(255,237,213), Color.FromRgb(253,186,116)), 2), 3, 4);
-                var box = new System.Windows.Shapes.Rectangle { Width = 20, Height = 18,
-                    Fill = Brushes.Transparent, Stroke = Solid("#F97316"),
-                    StrokeThickness = 2.6, StrokeDashArray = new DoubleCollection { 2.5, 1.5 } };
-                Place(c, box, 3, 4);
-                Place(c, Poly("13,10 19,16 15.5,16.5 17,20 14.5,21 13,17.5 11,19",
-                    Solid("#FFFFFF"), Solid("#9A3412")), 0, 0);
-                break;
-            case "Undo":
-                Place(c, Poly("10,4 4,10 10,16 10,12 17,12 20,15 20,8 14,5 10,5",
-                    Gloss("undo", Color.FromRgb(191,219,254), Color.FromRgb(37,99,235)),
-                    Solid("#1E3A8A")), 0, 2);
-                break;
-            case "Export":
-                Place(c, Rect(22, 16, Gloss("exp", Color.FromRgb(165,243,252), Color.FromRgb(8,145,178)), 3), 2, 6);
-                var lens = new Ellipse { Width = 10, Height = 10,
-                    Fill = Solid("#164E63"), Stroke = Solid("#ECFEFF"), StrokeThickness = 1.6 };
-                Place(c, lens, 8, 9);
-                Place(c, Rect(8, 4, Solid("#155E75"), 1), 9, 3);
-                GlossStripe(c, 4, 7, 8);
-                break;
-            case "Bubble":
-                var bubble = new Ellipse { Width = 20, Height = 20,
-                    Fill = Solid("#E8F0FE"),
-                    Stroke = Solid("#CFD4DC"), StrokeThickness = 1 };
-                Place(c, bubble, 3, 2);
-                Place(c, Poly("16,7 19,10 11,18 8,19 9,16",
-                    Solid("#1A56DB")), 0, 0);
-                break;
-            case "Copy":
-                Place(c, Rect(15, 15, Gloss("copyback", Color.FromRgb(191,219,254),
-                    Color.FromRgb(96,165,250)), 3), 3, 3);
-                Place(c, Rect(15, 15, Gloss("copyfront", Color.FromRgb(219,234,254),
-                    Color.FromRgb(37,99,235)), 3), 8, 8);
-                GlossStripe(c, 11, 10, 8);
-                break;
-            case "Paste":
-                Place(c, Rect(17, 20, Gloss("pasteboard", Color.FromRgb(199,210,254),
-                    Color.FromRgb(79,70,229)), 3), 4, 4);
-                Place(c, Rect(12, 14, Solid("#EEF2FF"), 2), 6.5, 8);
-                Place(c, Rect(9, 5, Gloss("pasteclip", Color.FromRgb(253,224,71),
-                    Color.FromRgb(217,119,6)), 2), 8, 2);
-                Place(c, Rect(8, 2, Solid("#818CF8"), 1), 8.5, 12);
-                Place(c, Rect(8, 2, Solid("#A5B4FC"), 1), 8.5, 16);
-                break;
-            case "FlipLeft":
-                // Dark destination triangle LEFT pointing left.
-                Place(c, Poly("11,4 3,13 11,22", Gloss("flipdark",
-                    Color.FromRgb(196,181,253), Color.FromRgb(124,58,237)),
-                    Solid("#4C1D95")), 0, 0);
-                Place(c, Poly("15,4 23,13 15,22", Gloss("fliplight",
-                    Color.FromRgb(237,233,254), Color.FromRgb(196,181,253)),
-                    Solid("#6D28D9")), 0, 0);
-                Place(c, Rect(2, 20, Solid("#4C1D95"), 1), 12, 3);
-                GlossStripe(c, 5, 6, 5);
-                break;
-            case "FlipRight":
-                Place(c, Poly("11,4 3,13 11,22", Gloss("fliplight",
-                    Color.FromRgb(237,233,254), Color.FromRgb(196,181,253)),
-                    Solid("#6D28D9")), 0, 0);
-                Place(c, Poly("15,4 23,13 15,22", Gloss("flipdark",
-                    Color.FromRgb(196,181,253), Color.FromRgb(124,58,237)),
-                    Solid("#4C1D95")), 0, 0);
-                Place(c, Rect(2, 20, Solid("#4C1D95"), 1), 12, 3);
-                GlossStripe(c, 16, 6, 5);
-                break;
-            case "FlipUp":
-                Place(c, Poly("4,11 13,3 22,11", Gloss("flipdark",
-                    Color.FromRgb(196,181,253), Color.FromRgb(124,58,237)),
-                    Solid("#4C1D95")), 0, 0);
-                Place(c, Poly("4,15 13,23 22,15", Gloss("fliplight",
-                    Color.FromRgb(237,233,254), Color.FromRgb(196,181,253)),
-                    Solid("#6D28D9")), 0, 0);
-                Place(c, Rect(20, 2, Solid("#4C1D95"), 1), 3, 12);
-                GlossStripe(c, 6, 5, 5);
-                break;
-            case "FlipDown":
-                Place(c, Poly("4,11 13,3 22,11", Gloss("fliplight",
-                    Color.FromRgb(237,233,254), Color.FromRgb(196,181,253)),
-                    Solid("#6D28D9")), 0, 0);
-                Place(c, Poly("4,15 13,23 22,15", Gloss("flipdark",
-                    Color.FromRgb(196,181,253), Color.FromRgb(124,58,237)),
-                    Solid("#4C1D95")), 0, 0);
-                Place(c, Rect(20, 2, Solid("#4C1D95"), 1), 3, 12);
-                GlossStripe(c, 6, 16, 5);
-                break;
-            case "Delete":
-                Place(c, Rect(15, 15, Gloss("trash", Color.FromRgb(254,202,202),
-                    Color.FromRgb(220,38,38)), 3), 5.5, 9);
-                Place(c, Rect(19, 3.5, Gloss("trashlid", Color.FromRgb(248,113,113),
-                    Color.FromRgb(185,28,28)), 1.5), 3.5, 6);
-                Place(c, Rect(8, 3, Solid("#991B1B"), 1.5), 9, 3);
-                Place(c, Rect(2, 9, Solid("#FFF1F2"), 1), 9.5, 12);
-                Place(c, Rect(2, 9, Solid("#FFF1F2"), 1), 14.5, 12);
-                GlossStripe(c, 8, 10, 7);
-                break;
-            case "Plus":
-                // Filled glossy green plus, same 3D family/shadow
-                // as selection-bar icons (table corner +/-).
-                Place(c, Poly("10,3 16,3 16,10 23,10 23,16 16,16 16,23 10,23 10,16 3,16 3,10 10,10",
-                    Gloss("plus", Color.FromRgb(187,247,208), Color.FromRgb(22,163,74)),
-                    Solid("#14532D")), 0, 0);
-                GlossStripe(c, 11, 4, 4);
-                break;
-            case "Minus":
-                Place(c, Rect(20, 7, Gloss("minus", Color.FromRgb(254,202,202),
-                    Color.FromRgb(220,38,38)), 3), 3, 9.5);
-                var minusEdge = new System.Windows.Shapes.Rectangle
-                { Width = 20, Height = 7, RadiusX = 3, RadiusY = 3,
-                  Fill = Brushes.Transparent, Stroke = Solid("#7F1D1D"),
-                  StrokeThickness = 1 };
-                Place(c, minusEdge, 3, 9.5);
-                GlossStripe(c, 6, 10.5, 9);
-                break;
-            case "Close":
-                Place(c, Poly("6,4 13,11 20,4 22,6 15,13 22,20 20,22 13,15 6,22 4,20 11,13 4,6",
-                    Gloss("cls", Color.FromRgb(254,202,202), Color.FromRgb(220,38,38)),
-                    Solid("#7F1D1D")), 0, 0);
-                break;
-        }
-        return c;
-    }
-
+        ToolIconFactory.IconCanvas();
+    private static Brush Gloss(string key, Color top, Color bottom) =>
+        ToolIconFactory.Gloss(key, top, bottom);
+    private static Brush Solid(string hex) => ToolIconFactory.Solid(hex);
     private void InstallGlossyToolIcons()
     {
         // Collapse control = exact Screen bubble icon, icon only.
@@ -2086,14 +2150,8 @@ public partial class MainWindow
         // had no fill beside the rest).
         if (CopySelectionBtn != null)
             CopySelectionBtn.Content = MakeGlossyToolIcon("Copy");
-        if (SelFlipLeftBtn != null)
-            SelFlipLeftBtn.Content = MakeGlossyToolIcon("FlipLeft");
-        if (SelFlipRightBtn != null)
-            SelFlipRightBtn.Content = MakeGlossyToolIcon("FlipRight");
-        if (SelFlipUpBtn != null)
-            SelFlipUpBtn.Content = MakeGlossyToolIcon("FlipUp");
-        if (SelFlipDownBtn != null)
-            SelFlipDownBtn.Content = MakeGlossyToolIcon("FlipDown");
+        if (DuplicateSelectionBtn != null)
+            DuplicateSelectionBtn.Content = MakeGlossyToolIcon("Duplicate");
         if (DeleteSelectionBtn != null)
             DeleteSelectionBtn.Content = MakeGlossyToolIcon("Delete");
         // Table corner +/-: same filled glossy 3D + shadow icons
@@ -2175,6 +2233,10 @@ public partial class MainWindow
             ShapeKind.DottedLine => "Dotted line",
             ShapeKind.Curve => "Curve",
             ShapeKind.Table => "Table",
+            ShapeKind.Polygon => "Polygon",
+            ShapeKind.Benzene => "Benzene",
+            ShapeKind.FillRegion => "Fill bucket",
+            ShapeKind.Subject => _subjectShapeId ?? "Subject shape",
             _ => "Shapes",
         };
 
@@ -2273,7 +2335,7 @@ PenBtn.Content = MakeExactPickerIcon(penKey);
                 ? PenSubtypeName() + " — in Pen options (P)"
                 : "Pen: " + PenSubtypeName() +
                   " (P) — click again for pen options";
-            Services.DiagnosticsLog.Artefact(
+            DiagSvc.Artefact(
                 ToolArtefact.ToolbarIconSubtype, "pen=" + penSig);
         }
         string hlKey = ToolbarIconModule.HighlighterSlotIcon(_tool);
@@ -2285,7 +2347,7 @@ PenBtn.Content = MakeExactPickerIcon(penKey);
             HighlighterBtn.ToolTip = _tool == ToolKind.Laser
                 ? "Laser pointer (L) — click again for highlighter options"
                 : "Highlighter (H) — click again for options incl. laser pointer";
-            Services.DiagnosticsLog.Artefact(
+            DiagSvc.Artefact(
                 ToolArtefact.ToolbarIconSubtype, "highlighter=" + hlKey);
         }
         string erKey = ToolbarIconModule.EraserIcon(_eraserMode);
@@ -2295,7 +2357,7 @@ PenBtn.Content = MakeExactPickerIcon(penKey);
             EraserBtn.Content = MakeExactPickerIcon(erKey);
             EraserBtn.ToolTip = "Eraser: " + _eraserMode +
                 " (E) — click again for eraser options";
-            Services.DiagnosticsLog.Artefact(
+            DiagSvc.Artefact(
                 ToolArtefact.ToolbarIconSubtype, "eraser=" + erKey);
         }
         string selKey = ToolbarIconModule.SelectIcon(_selectionLasso);
@@ -2306,7 +2368,7 @@ PenBtn.Content = MakeExactPickerIcon(penKey);
             SelectBtn.ToolTip = _selectionLasso
                 ? "Select: Lasso loop (Q) — click again for Lasso / Rectangle options"
                 : "Select: Rectangle box (S) — click again for Lasso / Rectangle options";
-            Services.DiagnosticsLog.Artefact(
+            DiagSvc.Artefact(
                 ToolArtefact.ToolbarIconSubtype, "select=" + selKey);
         }
 
@@ -2319,7 +2381,7 @@ PenBtn.Content = MakeExactPickerIcon(penKey);
             ShapesBtn.Content = MakeExactPickerIcon(shapeKey);
             ShapesBtn.ToolTip = "Shapes: " + ShapeSubtypeName() +
                 " (T) — click again for shape options";
-            Services.DiagnosticsLog.Artefact(
+            DiagSvc.Artefact(
                 ToolArtefact.ToolbarIconSubtype, "shape=" + shapeKey);
         }
     }
@@ -2376,9 +2438,14 @@ PenBtn.Content = MakeExactPickerIcon(penKey);
         // so SelectTool puts the instrument away instead. (Board
         // trap: Pen was already the tool under the compass, every
         // Pen tap only opened the popover, no pen ever wrote.)
-        var plan = ToolbarSelectionModule.Decide(
+        if (tool == ToolKind.Eraser && !EraserModuleEnabled)
+            return;
+        var plan = DockSvc.DecideToolTap(
             _tool, tool, Canvas?.ActiveGeoTool ?? GeoToolKind.None,
-            _toolUiSynced, keepPopover: false);
+            _toolUiSynced, keepPopover: false,
+            hasActiveSelection: Canvas?.HasSelection == true
+                && (Canvas.SelectionBarArmed
+                    || _tool is ToolKind.Select or ToolKind.Lasso));
         if (plan.OpenPopoverOnly)
         {
             var pop = tool switch
@@ -2391,6 +2458,7 @@ PenBtn.Content = MakeExactPickerIcon(penKey);
             bool wasOpen = pop?.Visibility == Visibility.Visible;
             if (!wasOpen && pop is not null)
             {
+                _colourContext = tool;
                 // Sync only what this popover shows, and never on
                 // close (closing paid the full sync before).
                 if (pop == PenPop || pop == HighlighterPop)
@@ -2423,6 +2491,17 @@ PenBtn.Content = MakeExactPickerIcon(penKey);
 
     private void SelectTool(ToolKind tool, bool keepPopover = false)
     {
+        // Audit fix: eraser module gate at the one entry
+        // point — toolbar, keyboard E, radial, popover mode
+        // picks all land here. Built-in default enabled, so
+        // this only bites when the teacher disabled Eraser
+        // in Settings.
+        if (tool == ToolKind.Eraser && !EraserModuleEnabled)
+        {
+            DiagSvc.Log("plugin",
+                "eraser select blocked: module disabled");
+            return;
+        }
         // Fast path (perf trial): re-selecting the active tool
         // with no popover intent changes nothing; skip the whole
         // UI sync so repeated taps/keys never queue layout work
@@ -2432,28 +2511,31 @@ PenBtn.Content = MakeExactPickerIcon(penKey);
         // press, so keeping them silences the pen — v1.0.11 board
         // diagnostics); set square / drafter stay for ink/shape
         // tools so strokes snap along their edges.
-        var plan = ToolbarSelectionModule.Decide(
+        var plan = DockSvc.DecideToolTap(
             _tool, tool, Canvas?.ActiveGeoTool ?? GeoToolKind.None,
-            _toolUiSynced, keepPopover);
+            _toolUiSynced, keepPopover,
+            hasActiveSelection: Canvas?.HasSelection == true
+                && (Canvas.SelectionBarArmed
+                    || _tool is ToolKind.Select or ToolKind.Lasso));
         bool dismissGeo = Canvas != null && plan.DismissGeometry;
         if (plan.IsNoOp &&
             PerfPolicy.ToolSelectIsNoOp(tool == _tool, keepPopover))
             return;
-        Services.DiagnosticsLog.Artefact(ToolArtefact.ToolTransition,
+        DiagSvc.Artefact(ToolArtefact.ToolTransition,
             $"{_tool}->{tool} geo={Canvas?.ActiveGeoTool} dismissGeo={dismissGeo} clearSel={plan.ClearSelection}");
-        Services.DiagnosticsLog.Log("tool", $"select {tool} geo={Canvas?.ActiveGeoTool}");
+        DiagSvc.Log("tool", $"select {tool} geo={Canvas?.ActiveGeoTool}");
         _tool = tool;
         DisarmEyedropper();
         if (dismissGeo && Canvas != null)
         {
-            Services.DiagnosticsLog.Artefact(ToolArtefact.GeometryDismissed,
+            DiagSvc.Artefact(ToolArtefact.GeometryDismissed,
                 $"{Canvas.ActiveGeoTool} on explicit {tool} select");
-            Services.DiagnosticsLog.Info("Geometry",
+            DiagSvc.Info("Geometry",
                 $"dismissed {Canvas.ActiveGeoTool} on explicit {tool} select");
             Canvas.ForceReleaseGeometryCapture(
                 GeometryEscapeReason.OtherTool.ToString());
             Canvas.SetGeoTool(GeoToolKind.None);
-            Services.DiagnosticsLog.Artefact(
+            DiagSvc.Artefact(
                 ToolArtefact.GeometryDeselected,
                 $"reason={GeometryEscapeReason.OtherTool} tool={tool}");
         }
@@ -2503,160 +2585,16 @@ PenBtn.Content = MakeExactPickerIcon(penKey);
     // (LabelButton): white + hairline. No rainbow, gloss, scale
     // or shadow; unchanged buttons are not touched.
     private static Brush ThemeBrush(string key) =>
-        (Brush)Application.Current.Resources[key];
-
-    private static readonly Dictionary<Button, bool> _toolBtnState = new();
-
-    private static readonly Dictionary<string, Color> ToolHues = new()
-    {
-        ["Pointer"] = Color.FromRgb(56, 189, 248),     // sky
-        ["Pen"] = Color.FromRgb(167, 139, 250),        // violet
-        ["Highlighter"] = Color.FromRgb(250, 204, 21), // yellow
-        ["Eraser"] = Color.FromRgb(244, 114, 182),     // pink
-        ["Shapes"] = Color.FromRgb(45, 212, 191),      // teal
-        ["Lasso"] = Color.FromRgb(251, 146, 60),       // orange
-        ["Select"] = Color.FromRgb(251, 146, 60),
-        ["Thickness"] = Color.FromRgb(34, 211, 238),   // cyan
-        ["Lock"] = Color.FromRgb(251, 191, 36),        // amber
-        ["Fullscreen"] = Color.FromRgb(129, 140, 248), // indigo
-        ["Fit"] = Color.FromRgb(96, 165, 250),         // blue
-        ["Laser"] = Color.FromRgb(248, 113, 113),      // red
-        ["Undo"] = Color.FromRgb(96, 165, 250),
-        ["Clear"] = Color.FromRgb(251, 113, 133),      // rose
-        ["Export"] = Color.FromRgb(34, 211, 238),      // cyan
-        ["Slide"] = Color.FromRgb(74, 222, 128),       // green
-        ["Bubble"] = Color.FromRgb(129, 140, 248),     // indigo
-        ["Close"] = Color.FromRgb(248, 113, 113),
-        ["Geometry"] = Color.FromRgb(74, 222, 128),
-        ["Text"] = Color.FromRgb(96, 165, 250),
-        ["Screen"] = Color.FromRgb(74, 222, 128),
-    };
-
-    private static Color HueFor(Button button)
-    {
-        string key = button.Tag as string ?? "";
-        if (ToolHues.TryGetValue(key, out var hue)) return hue;
-        string name = button.Name ?? "";
-        foreach (var (k, v) in ToolHues)
-            if (name.Contains(k, StringComparison.OrdinalIgnoreCase))
-                return v;
-        if (name.Contains("Ruler") || name.Contains("Compass")
-            || name.Contains("Divider") || name.Contains("Square")
-            || name.Contains("Drafter") || name.Contains("Protractor"))
-            return Color.FromRgb(74, 222, 128); // geometry green
-        return Color.FromRgb(129, 140, 248);
-    }
-
-    private static readonly Dictionary<(Color, bool), Brush> _chipCache = new();
-
-    private static Brush ChipBrush(Color hue, bool active)
-    {
-        // Cached (v0.7.18): tool switches rebuilt every gradient
-        // brush for every button, forcing layout/render churn.
-        if (_chipCache.TryGetValue((hue, active), out var cached))
-            return cached;
-        var made = MakeChipBrush(hue, active);
-        _chipCache[(hue, active)] = made;
-        return made;
-    }
-
-    private static Brush MakeChipBrush(Color hue, bool active)
-    {
-        var gradient = new LinearGradientBrush
-        {
-            StartPoint = new Point(0, 0),
-            EndPoint = new Point(0, 1),
-        };
-        if (active)
-        {
-            gradient.GradientStops.Add(new GradientStop(
-                Mix(hue, Colors.White, 0.28), 0));
-            gradient.GradientStops.Add(new GradientStop(hue, 0.5));
-            gradient.GradientStops.Add(new GradientStop(
-                Mix(hue, Colors.Black, 0.30), 1));
-        }
-        else
-        {
-            gradient.GradientStops.Add(new GradientStop(
-                Color.FromArgb(64, hue.R, hue.G, hue.B), 0));
-            gradient.GradientStops.Add(new GradientStop(
-                Color.FromArgb(30, hue.R, hue.G, hue.B), 1));
-        }
-        return FrozenBrush(gradient);
-    }
+        ToolIconFactory.ThemeBrush(key);
 
     internal static void SetToolButtonActive(Button? button, bool active,
-        bool dockRise = false)
-    {
-        if (button == null) return;
-        if (_toolBtnState.TryGetValue(button, out var was) && was == active)
-            return;
-        _toolBtnState[button] = active;
-        bool pickerCell = button.Style ==
-            Application.Current.Resources["LabelButton"];
-        if (pickerCell)
-        {
-            button.Background = active
-                ? ThemeBrush("ActivePillBrush")
-                : ThemeBrush("SurfaceMutedBrush");
-            button.Foreground = active
-                ? ThemeBrush("AccentBrush") : ThemeBrush("TextBrush");
-            button.BorderBrush = active
-                ? ThemeBrush("AccentBrush")
-                : ThemeBrush("IconBorderBrush");
-            button.BorderThickness = new Thickness(active ? 2 : 1.2);
-        }
-        else
-        {
-            // Pre-interface-update toolbar vibe: colourful 3D hue
-            // chip, white icon, thick white ring when selected.
-            var hue = HueFor(button);
-            button.Background = ChipBrush(hue, active);
-            button.Foreground = active
-                ? Brushes.White
-                : FrozenBrush(new SolidColorBrush(
-                    Mix(hue, Colors.White, 0.30)));
-            button.BorderBrush = active
-                ? Brushes.White
-                : FrozenBrush(new SolidColorBrush(
-                    Color.FromArgb(140, hue.R, hue.G, hue.B)));
-            button.BorderThickness = new Thickness(active ? 2.5 : 1);
-        }
-        button.FontWeight = active ? FontWeights.Bold
-                                   : FontWeights.SemiBold;
-        // Dock tools: selected rises slightly inside the shade,
-        // near its top border; everything else stays fixed.
-        SetDockBaseScale(button, dockRise && active ? 1.01 : 1.0);
-    }
+        bool dockRise = false) =>
+        ToolIconFactory.SetToolButtonActive(button, active, dockRise,
+            SetDockBaseScale);
 
-    /// <summary>Picker cells (pen tray, stamps, eraser/select/
-    /// shape modes): selected = pale pill + accent border + bold
-    /// label; unselected = white + hairline.</summary>
-    private static readonly Dictionary<Button, bool> _pickerBtnState = new();
-    internal static void SetPickerButtonActive(Button? button,
-                                               bool active)
-    {
-        if (button == null) return;
-        if (_pickerBtnState.TryGetValue(button, out var was) && was == active)
-            return;
-        _pickerBtnState[button] = active;
-        button.Background = active
-            ? ThemeBrush("ActivePillBrush")
-            : ThemeBrush("SurfaceMutedBrush");
-        button.Foreground = active
-            ? ThemeBrush("AccentBrush") : ThemeBrush("TextBrush");
-        button.BorderBrush = active
-            ? ThemeBrush("AccentBrush")
-            : ThemeBrush("IconBorderBrush");
-        button.BorderThickness = new Thickness(active ? 2 : 1.2);
-        SetDockBaseScale(button, 1.0); // picker cells never move
-        if (button.Content is StackPanel panel)
-            foreach (var label in panel.Children.OfType<TextBlock>())
-                label.FontWeight = active ? FontWeights.Bold
-                                          : FontWeights.Normal;
-    }
-
-    // ----- Eraser modes (labelled picker) -----
+    internal static void SetPickerButtonActive(Button? button, bool active) =>
+        ToolIconFactory.SetPickerButtonActive(button, active,
+            SetDockBaseScale);
     private void SetEraserMode(EraserMode mode)
     {
         _eraserMode = mode;
@@ -2672,6 +2610,7 @@ PenBtn.Content = MakeExactPickerIcon(penKey);
         SetEraserMode(EraserMode.Stroke);
     private void EraserClear_Click(object sender, RoutedEventArgs e)
     {
+        if (!EraserModuleEnabled) return;
         // Clear all acts at once on this tap: only the CURRENT
         // single page's annotation is removed (undoable), then
         // back to Partial so a stray tap never wipes twice.
@@ -2682,6 +2621,7 @@ PenBtn.Content = MakeExactPickerIcon(penKey);
     }
     private void EraserClearWhole_Click(object sender, RoutedEventArgs e)
     {
+        if (!EraserModuleEnabled) return;
         ClosePopovers();
         // Clear WHOLE annotation from the document (every page),
         // guarded by two confirmations, Yes/No/Cancel each. No or
@@ -2792,6 +2732,169 @@ PenBtn.Content = MakeExactPickerIcon(penKey);
         }
     }
 
+    /// <summary>Class Type select in Shapes: General keeps the
+    /// existing grid untouched; a subject lazy-loads its pack DLL
+    /// and shows only that subject's shapes (mini vector preview
+    /// + name, big touch target).</summary>
+    private void BuildClassTypePanel()
+    {
+        foreach (var type in Enum.GetValues<ClassType>())
+        {
+            var button = new Button
+            {
+                Style = (Style)Application.Current.Resources["LabelButton"],
+                Content = type.ToString(),
+                MinHeight = 44,
+                Margin = new Thickness(3),
+                FontSize = 12.5,
+                ToolTip = type == ClassType.General
+                    ? "General shapes (existing)"
+                    : type + " class shapes"
+            };
+            var captured = type;
+            button.Click += (_, _) => SetClassType(captured);
+            _classTypeButtons.Add((button, type));
+            ClassTypePanel?.Children.Add(button);
+        }
+        UpdateClassTypeButtons();
+    }
+
+    private void SetClassType(ClassType type)
+    {
+        _classType = type;
+        if (SubjectShapePanel != null)
+            SubjectShapePanel.Children.Clear();
+        _subjectShapeButtons.Clear();
+        bool subject = SubjectShapePolicy.ShouldLoad(type);
+        if (SubjectShapeBorder != null)
+            SubjectShapeBorder.Visibility = subject
+                ? Visibility.Visible : Visibility.Collapsed;
+        if (subject)
+        {
+            foreach (var info in SubjectSvc.List(type))
+            {
+                var button = new Button
+                {
+                    Style = (Style)Application.Current
+                        .Resources["LabelButton"],
+                    Content = MakeSubjectShapePreview(info),
+                    MinHeight = 62,
+                    Margin = new Thickness(3),
+                    ToolTip = info.Name + " — drag the box on the page"
+                };
+                var captured = info;
+                button.Click += (_, _) =>
+                {
+                    _shape = ShapeKind.Subject;
+                    _subjectShapeId = captured.Id;
+                    _intelligentShapes = false;
+                    if (Canvas != null)
+                    {
+                        Canvas.CurrentShape = ShapeKind.Subject;
+                        Canvas.CurrentSubjectShapeId = captured.Id;
+                        Canvas.IntelligentShapes = false;
+                    }
+                    SelectTool(ToolKind.Shapes, keepPopover: true);
+                    UpdateShapeButtons();
+                };
+                _subjectShapeButtons.Add((button, info.Id));
+                SubjectShapePanel?.Children.Add(button);
+            }
+            DiagSvc.Artefact(
+                ToolArtefact.SubjectShapesLoaded,
+                $"class={type} shapes={_subjectShapeButtons.Count} dllLoaded={SubjectSvc.IsLoaded}");
+        }
+        UpdateClassTypeButtons();
+        UpdateShapeButtons();
+    }
+
+    private FrameworkElement MakeSubjectShapePreview(
+        SubjectShapeInfo info)
+    {
+        var panel = new StackPanel();
+        // Real 3D icon preview (Fluent Emoji, MIT); vector
+        // preview below is the fallback.
+        var icon = Services.SubjectIconImage.For(info.Id);
+        if (icon != null)
+        {
+            panel.Children.Add(new System.Windows.Controls.Image
+            {
+                Source = icon, Width = 44, Height = 44,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                Stretch = Stretch.Uniform
+            });
+            panel.Children.Add(new TextBlock
+            {
+                Text = info.Name, FontSize = 10.5,
+                TextAlignment = TextAlignment.Center,
+                TextWrapping = TextWrapping.Wrap, MaxWidth = 76
+            });
+            return panel;
+        }
+        var canvas = new System.Windows.Controls.Canvas
+        {
+            Width = 40, Height = 40,
+            HorizontalAlignment = HorizontalAlignment.Center
+        };
+        var prims = SubjectSvc.Primitives(info.Id);
+        foreach (var prim in prims)
+        {
+            if (prim.Points.Count < 2) continue;
+            var (sr, sg, sb) = SubjectShapePolicy.ShadeRgb(
+                37, 99, 235, prim.Shade);
+            var brush = new SolidColorBrush(
+                Color.FromRgb(sr, sg, sb));
+            brush.Freeze();
+            if (prim.Closed && prim.Points.Count >= 3)
+            {
+                var poly = new System.Windows.Shapes.Polygon
+                {
+                    Fill = brush,
+                    Stroke = Brushes.White,
+                    StrokeThickness = 0.7
+                };
+                foreach (var p in prim.Points)
+                    poly.Points.Add(new Point(
+                        20 + p.X * 18, 20 + p.Y * 18));
+                canvas.Children.Add(poly);
+            }
+            else
+            {
+                var line = new System.Windows.Shapes.Polyline
+                {
+                    Stroke = brush,
+                    StrokeThickness = 1.8,
+                    StrokeLineJoin = PenLineJoin.Round
+                };
+                foreach (var p in prim.Points)
+                    line.Points.Add(new Point(
+                        20 + p.X * 18, 20 + p.Y * 18));
+                canvas.Children.Add(line);
+            }
+        }
+        panel.Children.Add(canvas);
+        panel.Children.Add(new TextBlock
+        {
+            Text = info.Name,
+            FontSize = 10.5,
+            TextAlignment = TextAlignment.Center,
+            TextWrapping = TextWrapping.Wrap,
+            MaxWidth = 76
+        });
+        return panel;
+    }
+
+    private void UpdateClassTypeButtons()
+    {
+        foreach (var (button, type) in _classTypeButtons)
+            SetPickerButtonActive(button, type == _classType);
+        foreach (var (button, id) in _subjectShapeButtons)
+            SetPickerButtonActive(button,
+                !_intelligentShapes &&
+                _shape == ShapeKind.Subject &&
+                id == _subjectShapeId);
+    }
+
     private void UpdateShapeButtons()
     {
         UpdateShapesPasteButton();
@@ -2800,6 +2903,7 @@ PenBtn.Content = MakeExactPickerIcon(penKey);
                 !_intelligentShapes && kind == _shape);
         SetPickerButtonActive(_intelligentCellButton,
                               _intelligentShapes);
+        UpdateClassTypeButtons();
         if (IntelligentToggleText != null)
             IntelligentToggleText.Text = _intelligentShapes
                 ? "Intelligent identification: On"
@@ -2841,11 +2945,22 @@ PenBtn.Content = MakeExactPickerIcon(penKey);
 
     private void InitColorWheel()
     {
-        _recentColors = RecentColorsStore.Load();
+        _recentColors = SettingsSvc.LoadRecentColors();
         RebuildRecentColors();
         foreach (var wheel in Wheels)
+        {
+            var capturedWheel = wheel;
             wheel.ColorPicked += hex =>
-                ApplyInkColor(hex, pushRecent: false, editSlot: true);
+            {
+                _colourContext =
+                    capturedWheel == ShapeColorWheelControl
+                        ? ToolKind.Shapes
+                        : capturedWheel == HlColorWheelControl
+                            ? ToolKind.Highlighter : ToolKind.Pen;
+                ApplyInkColor(hex, pushRecent: false,
+                              editSlot: true, liveGesture: true);
+            };
+        }
         foreach (var slider in BrightnessSliders)
             slider.ValueChanged += (_, e) =>
             {
@@ -2873,7 +2988,8 @@ PenBtn.Content = MakeExactPickerIcon(penKey);
     /// unless a slot was explicitly armed with its pencil badge,
     /// in which case exactly that slot is rewritten.</summary>
     private void ApplyInkColor(string hex, bool pushRecent, bool editSlot,
-                               bool liveGesture = false)
+                               bool liveGesture = false,
+                               bool recolourSelection = true)
     {
         string? parsed = ColorMath.ParseHex(hex);
         if (parsed == null) return;
@@ -2893,7 +3009,7 @@ PenBtn.Content = MakeExactPickerIcon(penKey);
                 else _customColor = parsed;
             }
         }
-        if (_tool == ToolKind.Highlighter)
+        if (_colourContext == ToolKind.Highlighter)
         {
             _highlighterColor = parsed;
             if (Canvas != null) Canvas.HighlighterColor = parsed;
@@ -2906,18 +3022,20 @@ PenBtn.Content = MakeExactPickerIcon(penKey);
         // Selected shape/art + live drag preview recolour in
         // real time. Brightness drags preview per sample and
         // commit as one undo; a discrete pick commits at once.
-        if (Canvas != null)
+        if (Canvas != null && recolourSelection)
         {
             Canvas.PreviewSelectionStyle(
-                Canvas.PenModule.ColourGesture, parsed, null);
+                Canvas.PenModule.ColourGesture, parsed, null,
+                colourContext: _colourContext);
             _pendingColourCommit = true;
+            _pendingColourCoalesce = liveGesture;
             if (liveGesture) ScheduleThicknessCommit();
             else FlushThicknessCommit();
         }
         if (pushRecent)
         {
             _recentColors = ColorMath.PushRecent(_recentColors, parsed);
-            RecentColorsStore.Save(_recentColors);
+            SettingsSvc.SaveRecentColors(_recentColors);
             RebuildRecentColors();
         }
         UpdateColorDots();
@@ -3053,10 +3171,15 @@ PenBtn.Content = MakeExactPickerIcon(penKey);
 
     private void EscapeGeometryForChromePress(object? source)
     {
-        if (Canvas == null
-            || !GeometryToolPolicy.IsSticky(Canvas.ActiveGeoTool))
-            return;
+        if (Canvas == null) return;
         var target = ClassifyGeometryPressTarget(source);
+        // Toolbar press always wins over stale canvas
+        // capture/owner (lost lift trapped toolbar taps).
+        if (target != GeometryPressTarget.Canvas)
+            Canvas.ReleaseStaleCaptureForToolbarPress(
+                target == GeometryPressTarget.ToolbarOrPopover);
+        if (!GeometryToolPolicy.IsSticky(Canvas.ActiveGeoTool))
+            return;
         if (GeometryEscapeModule.ShouldEscape(
                 Canvas.ActiveGeoTool, target))
         {
@@ -3084,7 +3207,8 @@ PenBtn.Content = MakeExactPickerIcon(penKey);
             if (name is "CountBtn" or "PrevPageBtn" or "NextPageBtn"
                 or "PageSlider" or "ThumbsPanel" or "ThumbsList")
                 return GeometryPressTarget.PageControls;
-            if (name is "ToolbarPill" or "ShapesPop" or "GeometryPop" or "PenPop"
+            if (name is "Toolbar" or "ToolbarGlass" or "ToolbarContent"
+                or "ToolbarPill" or "ShapesPop" or "GeometryPop" or "PenPop"
                 or "HighlighterPop" or "EraserPop" or "SelectPop"
                 or "TopBarContent")
                 return GeometryPressTarget.ToolbarOrPopover;
@@ -3100,7 +3224,7 @@ PenBtn.Content = MakeExactPickerIcon(penKey);
             Canvas.ForceReleaseGeometryCapture(
                 GeometryEscapeReason.SameInstrument.ToString());
             Canvas.SetGeoTool(GeoToolKind.None);
-            Services.DiagnosticsLog.Artefact(
+            DiagSvc.Artefact(
                 ToolArtefact.GeometryDeselected,
                 $"{kind} reason={GeometryEscapeReason.SameInstrument}");
             SelectTool(_toolBeforeGeometry);
@@ -3180,12 +3304,11 @@ PenBtn.Content = MakeExactPickerIcon(penKey);
     private void About_Click(object sender, RoutedEventArgs e)
     {
         if (AboutVersionText != null)
-            AboutVersionText.Text = $"Version {UpdateService.CurrentVersion}";
+            AboutVersionText.Text = $"Version {UpdateSvc.CurrentVersion}";
         // Live tier read: verifies the GPU is actually in use.
         if (AboutGraphicsText != null)
-            AboutGraphicsText.Text = Services.GraphicsInfo.Label +
-                "\n" + _frameTelemetry.Describe() +
-                "\nDiagnostics: %AppData%\\AnyInk\\diagnostics-summary.txt";
+            AboutGraphicsText.Text = GraphicsSvc.Label +
+                "\n" + _frameTelemetry.Describe();
         if (AboutOverlay != null) AboutOverlay.Visibility = Visibility.Visible;
     }
 
@@ -3321,7 +3444,7 @@ PenBtn.Content = MakeExactPickerIcon(penKey);
         AnchorToolbar();
         if (wasTap)
         {
-            Services.DiagnosticsLog.Artefact(
+            DiagSvc.Artefact(
                 ToolArtefact.BubbleControlTapped, "main toolbar bubble");
             CollapseToolbar();
         }

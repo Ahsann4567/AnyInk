@@ -66,6 +66,30 @@ public partial class MainWindow
     // (ApplyResponsive) to stay crisp under the LayoutTransform.
     private System.Windows.Media.BitmapCache? _toolbarCache;
 
+    private System.Windows.Rect _lastToolbarExclusion = System.Windows.Rect.Empty;
+    private void UpdateToolbarExclusion()
+    {
+        try
+        {
+            if (Canvas == null || ToolbarGlass == null) return;
+            System.Windows.Rect rect = System.Windows.Rect.Empty;
+            if (Toolbar != null
+                && Toolbar.Visibility == Visibility.Visible
+                && ToolbarGlass.ActualWidth > 0)
+            {
+                var tl = ToolbarGlass.TranslatePoint(
+                    new Point(0, 0), Canvas);
+                rect = new System.Windows.Rect(tl.X, tl.Y,
+                    ToolbarGlass.ActualWidth,
+                    ToolbarGlass.ActualHeight);
+            }
+            if (rect == _lastToolbarExclusion) return;
+            _lastToolbarExclusion = rect;
+            Canvas.SetToolbarExclusion(rect);
+        }
+        catch { /* layout transient */ }
+    }
+
     private void InitToolbarCache()
     {
         if (Toolbar == null) return;
@@ -73,8 +97,7 @@ public partial class MainWindow
         // shadow already off there, and every label/state change
         // re-rastered the entire toolbar before tap feedback
         // showed. Direct rendering dirties only the changed part.
-        if (!RenderPolicy.ToolbarBitmapCacheEnabled(
-                Services.GraphicsInfo.Profile.IsWeak))
+        if (!RenderPolicy.ToolbarBitmapCacheEnabled(false))
         {
             StripPopupShadows();
             return;
@@ -82,7 +105,7 @@ public partial class MainWindow
         _toolbarCache = new System.Windows.Media.BitmapCache
         {
             RenderAtScale = RenderPolicy.CacheRenderAtScale(
-                _uiScale, Services.GraphicsInfo.Profile.ToolbarCacheMaxScale),
+                _uiScale, GraphicsSvc.Profile.ToolbarCacheMaxScale),
             EnableClearType = false, // translucent glass: ClearType off
             SnapsToDevicePixels = true,
         };
@@ -92,8 +115,9 @@ public partial class MainWindow
         // iGPU with 4 GB RAM is weak here even though the old
         // tier-only rule kept every BlurRadius-24/30 shadow.
         if (!GeometryCapturePolicy.PopupShadowEnabled(
-                Services.GraphicsInfo.Tier,
-                Services.GraphicsInfo.Profile.IsWeak))
+                GraphicsSvc.Tier,
+                GraphicsSvc.Profile.IsWeak
+                || !GraphicsSvc.Profile.ShadowsEnabled))
             StripPopupShadows();
     }
 
@@ -125,15 +149,15 @@ public partial class MainWindow
                    RestoreBanner, UpdateBanner, BatchOverlay })
             Strip(pop);
         if (stripped > 0)
-            DiagnosticsLog.Artefact(ToolArtefact.PopupShadowStripped,
-                $"tier={Services.GraphicsInfo.Tier} weak={Services.GraphicsInfo.Profile.IsWeak} stripped={stripped}");
+            DiagSvc.Artefact(ToolArtefact.PopupShadowStripped,
+                $"tier={GraphicsSvc.Tier} one-path stripped={stripped}");
     }
 
     private void InitChrome()
     {
         InitToolbarCache();
         InitDock();
-        _clockEnabled = ClockStore.Load();
+        _clockEnabled = ClockSvc.LoadEnabled();
         UpdateClockUi();
         _clockTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
         _clockTimer.Tick += (_, _) => UpdateClockText();
@@ -192,7 +216,7 @@ public partial class MainWindow
             Stage?.ActualWidth ?? 0, Stage?.ActualHeight ?? 0,
             rememberedY: _pillPos?.Y);
         PlacePill(x, y);
-        Services.DiagnosticsLog.Artefact(
+        DiagSvc.Artefact(
             Models.ToolArtefact.ToolbarBubbleCollapsed,
             $"side={(_toolbarFlipped ? "right" : "left")} flipped={_toolbarFlipped}");
     }
@@ -206,7 +230,7 @@ public partial class MainWindow
         Toolbar.Visibility = Visibility.Visible;
         // Orientation is the persisted flip state, unchanged by
         // collapse/expand: same side logic every round trip.
-        Services.DiagnosticsLog.Artefact(
+        DiagSvc.Artefact(
             Models.ToolArtefact.ToolbarBubbleExpanded,
             $"flipped={_toolbarFlipped}");
     }
@@ -320,7 +344,7 @@ public partial class MainWindow
     internal void ToggleClock()
     {
         _clockEnabled = !_clockEnabled;
-        ClockStore.Save(_clockEnabled);
+        ClockSvc.SaveEnabled(_clockEnabled);
         if (_clockEnabled) { _clockTimer?.Start(); _lastClockColourAt = DateTime.MinValue; }
         else _clockTimer?.Stop();
         UpdateClockUi();
@@ -369,11 +393,17 @@ public partial class MainWindow
     private void UpdateClockColour()
     {
         if (ClockText == null || !_clockEnabled || _closing) return;
+        // Pixel sampling never competes with writing; the
+        // next ViewChanged / page swap refreshes it.
+        if (InkSvc.ShouldDeferUiWork(
+                Models.WetInkSegmentLogic.UiWorkKind.ChromeSync,
+                inkActive: Canvas?.IsInkActive == true))
+            return;
         // Pan/zoom fires ViewChanged per move; sampling allocates a
         // pixel buffer each call. 120 ms throttle is invisible.
         var now = DateTime.UtcNow;
         if ((now - _lastClockColourAt).TotalMilliseconds <
-            Services.GraphicsInfo.Profile.ClockSampleThrottleMs) return;
+            GraphicsSvc.Profile.ClockSampleThrottleMs) return;
         _lastClockColourAt = now;
         try
         {
@@ -433,7 +463,7 @@ public partial class MainWindow
         {
             // Cosmetic, but never invisible again: log instead of the
             // silent swallow that hid the always-white bug.
-            Services.ErrorLog.Append(ex, "UpdateClockColour");
+            DiagSvc.AppendError(ex, "UpdateClockColour");
         }
     }
 

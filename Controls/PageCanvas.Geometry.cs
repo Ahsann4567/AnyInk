@@ -201,9 +201,9 @@ public sealed partial class PageCanvas
             _setSquareCenter = mid + new Vector(-60, 40);
             _drafterCenter = mid;
         }
-        DiagnosticsLog.Artefact(ToolArtefact.GeometrySelected,
+        DiagSvc.Artefact(ToolArtefact.GeometrySelected,
             $"{previousGeo}->{kind}");
-        DiagnosticsLog.Log("geometry", $"geo={kind} centre={_compassCentre} dividerA={_dividerA} size={ActualWidth:0}x{ActualHeight:0}");
+        DiagSvc.Log("geometry", $"geo={kind} centre={_compassCentre} dividerA={_dividerA} size={ActualWidth:0}x{ActualHeight:0}");
         InvalidateVisual();
         GeoToolChanged?.Invoke();
     }
@@ -246,13 +246,13 @@ public sealed partial class PageCanvas
             touch.Capture(null);
         if (ReferenceEquals(Stylus.Captured, this))
             Stylus.Capture(null);
-        DiagnosticsLog.ArtefactCount(
+        DiagSvc.ArtefactCount(
             ToolArtefact.GeometryCaptureReleased);
         if (reason == GeometryEscapeReason.CaptureWatchdog.ToString())
-            DiagnosticsLog.Artefact(ToolArtefact.CaptureWatchdogReleased,
+            DiagSvc.Artefact(ToolArtefact.CaptureWatchdogReleased,
                 $"reason={reason} geo={ActiveGeoTool}");
         else
-            DiagnosticsLog.Artefact(ToolArtefact.GeometryCaptureReleased,
+            DiagSvc.Artefact(ToolArtefact.GeometryCaptureReleased,
                 $"reason={reason} geo={ActiveGeoTool}");
         return true;
     }
@@ -280,7 +280,7 @@ public sealed partial class PageCanvas
         _geoTouchId = null;
         _geoStylusId = null;
         _geoMouseOwned = false;
-        DiagnosticsLog.Artefact(ToolArtefact.StaleGeoOwnerCleared,
+        DiagSvc.Artefact(ToolArtefact.StaleGeoOwnerCleared,
             $"flavour={flavour} geo={ActiveGeoTool} ms={ms:0} dist={dist:0}");
         return true;
     }
@@ -295,14 +295,14 @@ public sealed partial class PageCanvas
     private void InvalidateGeometryDrag()
     {
         if (!GeometryCapturePolicy.CoalesceGeometryRepaint(
-                GraphicsInfo.Tier, GraphicsInfo.Profile.IsWeak))
+                GraphicsSvc.Tier, GraphicsSvc.Profile.IsWeak))
         {
             InvalidateVisual();
             return;
         }
         if (_geometryRepaintScheduled)
         {
-            DiagnosticsLog.ArtefactCount(
+            DiagSvc.ArtefactCount(
                 ToolArtefact.GeometryRepaintCoalesced);
             return;
         }
@@ -379,9 +379,9 @@ public sealed partial class PageCanvas
         var was = ActiveGeoTool;
         ForceReleaseGeometryCapture(reason.ToString());
         SetGeoTool(GeoToolKind.None);
-        DiagnosticsLog.Artefact(ToolArtefact.GeometryDeselected,
+        DiagSvc.Artefact(ToolArtefact.GeometryDeselected,
             $"{was} reason={reason}");
-        DiagnosticsLog.Artefact(ToolArtefact.GeometryDismissed,
+        DiagSvc.Artefact(ToolArtefact.GeometryDismissed,
             $"{was} reason={reason}");
         StickyGeometryDismissed?.Invoke();
         return true;
@@ -392,7 +392,7 @@ public sealed partial class PageCanvas
         DividerLocked = locked;
         if (locked && _dividerA is { } a && _dividerB is { } b)
             _dividerLockedPt = GeometryHardeningModule.ClampDividerDistance(
-                GeometryMath.Distance(a.X, a.Y, b.X, b.Y),
+                GeometrySvc.Distance(a.X, a.Y, b.X, b.Y),
                 PageSizePt.Width, PageSizePt.Height);
         InvalidateVisual();
         GeoToolChanged?.Invoke();
@@ -415,7 +415,7 @@ public sealed partial class PageCanvas
         if (ActiveGeoTool != GeoToolKind.Compass) return false;
         ForceReleaseGeometryCapture(GeometryEscapeReason.RightClick.ToString());
         SetGeoTool(GeoToolKind.None);
-        DiagnosticsLog.Artefact(ToolArtefact.GeometryDeselected,
+        DiagSvc.Artefact(ToolArtefact.GeometryDeselected,
             $"Compass reason={GeometryEscapeReason.RightClick}");
         CompassCancelled?.Invoke();
         return true;
@@ -439,9 +439,9 @@ public sealed partial class PageCanvas
         _compassSweepStarted = false;
         _compassDragDip = 0;
         _sweepAccumulated = 0;
-        DiagnosticsLog.Artefact(ToolArtefact.GeometryUseEnded,
+        DiagSvc.Artefact(ToolArtefact.GeometryUseEnded,
             $"Compass ink={completed} sticky={ActiveGeoTool}");
-        DiagnosticsLog.Log("geometry",
+        DiagSvc.Log("geometry",
             $"compass use ended ink={completed} sticky={GeometryToolPolicy.StaysSelectedAfterUse(ActiveGeoTool)} geo={ActiveGeoTool}");
         InvalidateVisual();
         CompassUseEnded?.Invoke(completed);
@@ -472,10 +472,10 @@ public sealed partial class PageCanvas
 
     private (Point A, Point B, Point C) SetSquareScreenVertices()
     {
-        var (a, b, c) = GeometryMath.SetSquareVertices(SetSquareIs45, SetSquareLongLeg);
+        var (a, b, c) = GeometrySvc.SetSquareVertices(SetSquareIs45, SetSquareLongLeg);
         Point Map((double X, double Y) p)
         {
-            var (x, y) = GeometryMath.Transform(p.X, p.Y,
+            var (x, y) = GeometrySvc.Transform(p.X, p.Y,
                 _setSquareCenter.X, _setSquareCenter.Y, _setSquareAngleDeg);
             return new Point(x, y);
         }
@@ -484,7 +484,7 @@ public sealed partial class PageCanvas
 
     private Point DrafterToScreen(Point local)
     {
-        var (x, y) = GeometryMath.Transform(local.X, local.Y,
+        var (x, y) = GeometrySvc.Transform(local.X, local.Y,
             _drafterCenter.X, _drafterCenter.Y, _drafterAngleDeg);
         return new Point(x, y);
     }
@@ -503,14 +503,14 @@ public sealed partial class PageCanvas
 
     private bool InsideSetSquare(Point screen, bool excludeHole)
     {
-        var local = GeometryMath.InverseTransform(screen.X, screen.Y,
+        var local = GeometrySvc.InverseTransform(screen.X, screen.Y,
             _setSquareCenter.X, _setSquareCenter.Y, _setSquareAngleDeg);
-        var (a, b, c) = GeometryMath.SetSquareVertices(SetSquareIs45, SetSquareLongLeg);
-        if (!GeometryMath.InsideTriangle(local.X, local.Y, a, b, c)) return false;
+        var (a, b, c) = GeometrySvc.SetSquareVertices(SetSquareIs45, SetSquareLongLeg);
+        if (!GeometrySvc.InsideTriangle(local.X, local.Y, a, b, c)) return false;
         if (excludeHole)
         {
             var hole = HoleVertices(a, b, c);
-            if (GeometryMath.InsideTriangle(local.X, local.Y, hole.A, hole.B, hole.C))
+            if (GeometrySvc.InsideTriangle(local.X, local.Y, hole.A, hole.B, hole.C))
                 return false;
         }
         return true;
@@ -527,7 +527,7 @@ public sealed partial class PageCanvas
 
     private bool InsideDrafter(Point screen)
     {
-        var local = GeometryMath.InverseTransform(screen.X, screen.Y,
+        var local = GeometrySvc.InverseTransform(screen.X, screen.Y,
             _drafterCenter.X, _drafterCenter.Y, _drafterAngleDeg);
         if (Math.Abs(local.X) > DrafterLength / 2) return false;
         return Math.Abs(Math.Abs(local.Y) - DrafterGap / 2) <= DrafterWidth / 2;
@@ -545,7 +545,7 @@ public sealed partial class PageCanvas
         {
             case GeoToolKind.Compass:
             {
-                DiagnosticsLog.Artefact(ToolArtefact.CompassClickDot,
+                DiagSvc.Artefact(ToolArtefact.CompassClickDot,
                     $"tool={Tool} pos={pos.X:0},{pos.Y:0} armed={_compassArmed} centre={_compassCentre}");
                 var page = ScreenToPage(pos);
                 double pw = PageSizePt.Width, ph = PageSizePt.Height;
@@ -555,7 +555,7 @@ public sealed partial class PageCanvas
                 bool onHub = _compassCentre is { } hc
                     && (pos - PageToScreen(hc.X, hc.Y)).Length <= 40;
                 double pressRadius = _compassCentre is { } rc
-                    ? GeometryMath.Distance(rc.X, rc.Y, page.X, page.Y)
+                    ? GeometrySvc.Distance(rc.X, rc.Y, page.X, page.Y)
                     : 0;
                 var pressKind = GeometryHardeningModule.ClassifyArmedPress(
                     _compassArmed, centreSane, onHub, pressRadius, pw, ph);
@@ -586,10 +586,10 @@ public sealed partial class PageCanvas
                     // from a centre the teacher cannot see.
                     if (_compassArmed && _compassCentre != null)
                     {
-                        DiagnosticsLog.Artefact(
+                        DiagSvc.Artefact(
                             ToolArtefact.GeometryRadiusRejected,
                             $"centre={_compassCentre} radiusPt={pressRadius:0.0} maxPt={GeometryHardeningModule.MaxRadiusPt(pw, ph):0.0}");
-                        DiagnosticsLog.Artefact(
+                        DiagSvc.Artefact(
                             ToolArtefact.GeometryRecentred,
                             $"page={page.X:0},{page.Y:0}");
                     }
@@ -607,7 +607,7 @@ public sealed partial class PageCanvas
             }
             case GeoToolKind.Divider:
             {
-                DiagnosticsLog.Artefact(ToolArtefact.DividerClickDot,
+                DiagSvc.Artefact(ToolArtefact.DividerClickDot,
                     $"tool={Tool} pos={pos.X:0},{pos.Y:0} locked={DividerLocked} a={_dividerA} b={_dividerB}");
                 var page = ScreenToPage(pos);
                 if (_dividerA is { } sa && _dividerB is { } sb
@@ -615,7 +615,7 @@ public sealed partial class PageCanvas
                         sa.X, sa.Y, sb.X, sb.Y,
                         PageSizePt.Width, PageSizePt.Height))
                 {
-                    DiagnosticsLog.Artefact(
+                    DiagSvc.Artefact(
                         ToolArtefact.GeometryRadiusRejected,
                         $"divider a={sa} b={sb}");
                     _dividerA = null;
@@ -693,10 +693,10 @@ public sealed partial class PageCanvas
         _compassDragDip = Math.Max(_compassDragDip, _geoDragDip);
         var page = ScreenToPage(pos);
         if (_geoDrag is GeoDrag.CompassCentre or GeoDrag.CompassSweep)
-            DiagnosticsLog.ArtefactCount(ToolArtefact.CompassDragLine);
+            DiagSvc.ArtefactCount(ToolArtefact.CompassDragLine);
         else if (_geoDrag is GeoDrag.DividerPlace
                  or GeoDrag.DividerMoveA or GeoDrag.DividerMoveB)
-            DiagnosticsLog.ArtefactCount(ToolArtefact.DividerDragLine);
+            DiagSvc.ArtefactCount(ToolArtefact.DividerDragLine);
         switch (_geoDrag)
         {
             case GeoDrag.CompassMoveCentre:
@@ -710,7 +710,7 @@ public sealed partial class PageCanvas
                 {
                     _compassDragDip = Math.Max(_compassDragDip,
                         (pos - PageToScreen(dragCentre.X, dragCentre.Y)).Length);
-                    double dist = GeometryMath.Distance(
+                    double dist = GeometrySvc.Distance(
                         dragCentre.X, dragCentre.Y, page.X, page.Y);
                     if (dist >= CompassGesture.MinRadiusPt)
                     {
@@ -724,7 +724,7 @@ public sealed partial class PageCanvas
                         }
                         else
                         {
-                            _sweepAccumulated = GeometryMath.AccumulateSweep(
+                            _sweepAccumulated = GeometrySvc.AccumulateSweep(
                                 _sweepAccumulated, _sweepPrevAngle, angle);
                             _sweepPrevAngle = angle;
                         }
@@ -743,7 +743,7 @@ public sealed partial class PageCanvas
                     // so the circle can be made smaller/bigger to the
                     // size needed before release (was fixed at the
                     // press distance: resize was impossible).
-                    double dist = GeometryMath.Distance(
+                    double dist = GeometrySvc.Distance(
                         centre.X, centre.Y, page.X, page.Y);
                     (_compassRadiusPt, _) = CompassGesture.RadiusAfterMove(
                         _compassRadiusPt, dist, _sweepAccumulated, false);
@@ -755,7 +755,7 @@ public sealed partial class PageCanvas
                     if (dist >= CompassGesture.MinRadiusPt)
                     {
                         double angle = Math.Atan2(page.Y - centre.Y, page.X - centre.X);
-                        _sweepAccumulated = GeometryMath.AccumulateSweep(
+                        _sweepAccumulated = GeometrySvc.AccumulateSweep(
                             _sweepAccumulated, _sweepPrevAngle, angle);
                         _sweepPrevAngle = angle;
                     }
@@ -787,7 +787,7 @@ public sealed partial class PageCanvas
                 bool drafter = ActiveGeoTool == GeoToolKind.Drafter;
                 var center = drafter ? _drafterCenter : _setSquareCenter;
                 double angle = Math.Atan2(pos.Y - center.Y, pos.X - center.X) * 180 / Math.PI;
-                angle = GeometryMath.SnapAngleDeg(angle);
+                angle = GeometrySvc.SnapAngleDeg(angle);
                 if (drafter) _drafterAngleDeg = angle;
                 else _setSquareAngleDeg = angle;
                 break;
@@ -839,12 +839,12 @@ public sealed partial class PageCanvas
                     Width = ShapeThickness,
                     Opacity = 1,
                     PressureSensitive = false,
-                    Points = GeometryMath.CompassArcPoints(
+                    Points = GeometrySvc.CompassArcPoints(
                         centre.X, centre.Y, _compassRadiusPt,
                         _sweepStartAngle, CompassGesture.SnapSweep(_sweepAccumulated, arcMode: drag == GeoDrag.CompassSweep))
                 };
                 StrokeCompleted?.Invoke(stroke);
-                DiagnosticsLog.Artefact(ToolArtefact.CompassInkCommitted,
+                DiagSvc.Artefact(ToolArtefact.CompassInkCommitted,
                     $"radiusPt={_compassRadiusPt:0.0} stickyGeo={ActiveGeoTool}");
                 // Arc stays selected for colour/thickness/Duplicate;
                 // compass ALSO stays selected for the next use.
@@ -860,20 +860,20 @@ public sealed partial class PageCanvas
             _dividerB = DividerLocked && _dividerLockedPt > 0
                 ? PointAtDistance(a, page, _dividerLockedPt)
                 : page;
-            if (GeometryMath.Distance(a.X, a.Y, _dividerB.Value.X, _dividerB.Value.Y) < 2)
+            if (GeometrySvc.Distance(a.X, a.Y, _dividerB.Value.X, _dividerB.Value.Y) < 2)
                 _dividerB = null;
             else if (DividerLocked)
-                _dividerLockedPt = GeometryMath.Distance(
+                _dividerLockedPt = GeometrySvc.Distance(
                     a.X, a.Y, _dividerB.Value.X, _dividerB.Value.Y);
         }
         if (drag is GeoDrag.DividerPlace or GeoDrag.DividerMoveA
                 or GeoDrag.DividerMoveB)
         {
-            DiagnosticsLog.Artefact(ToolArtefact.DividerUseEnded,
+            DiagSvc.Artefact(ToolArtefact.DividerUseEnded,
                 $"sticky={ActiveGeoTool} locked={DividerLocked}");
-            DiagnosticsLog.Artefact(ToolArtefact.GeometryUseEnded,
+            DiagSvc.Artefact(ToolArtefact.GeometryUseEnded,
                 $"Divider sticky={ActiveGeoTool}");
-            DiagnosticsLog.Log("geometry",
+            DiagSvc.Log("geometry",
                 $"divider use ended sticky={GeometryToolPolicy.StaysSelectedAfterUse(ActiveGeoTool)} geo={ActiveGeoTool}");
         }
         FlushGeometryRepaint();
@@ -889,13 +889,13 @@ public sealed partial class PageCanvas
             case GeoToolKind.SetSquare60:
                 if (!InsideSetSquare(pos, excludeHole: false) &&
                     (pos - SetSquareRotateHandle()).Length > 30) return false;
-                _setSquareAngleDeg = GeometryMath.SnapAngleDeg(_setSquareAngleDeg + step);
+                _setSquareAngleDeg = GeometrySvc.SnapAngleDeg(_setSquareAngleDeg + step);
                 InvalidateVisual();
                 return true;
             case GeoToolKind.Drafter:
                 if (!InsideDrafter(pos) &&
                     (pos - DrafterRotateHandle()).Length > 30) return false;
-                _drafterAngleDeg = GeometryMath.SnapAngleDeg(_drafterAngleDeg + step);
+                _drafterAngleDeg = GeometrySvc.SnapAngleDeg(_drafterAngleDeg + step);
                 InvalidateVisual();
                 return true;
             default:
@@ -914,7 +914,7 @@ public sealed partial class PageCanvas
     /// <summary>Stamps a small tick cross at the point (equal-length mark).</summary>
     private void StampDividerTickLogged(Point page)
     {
-        DiagnosticsLog.Artefact(ToolArtefact.DividerTickStamped,
+        DiagSvc.Artefact(ToolArtefact.DividerTickStamped,
             $"page={page.X:0},{page.Y:0} lockedPt={_dividerLockedPt:0.0}");
         StampDividerTick(page);
     }
@@ -1149,7 +1149,7 @@ public sealed partial class PageCanvas
         // sweeping); armed/hover preview follows the cursor.
         double radiusPt = dragging
             ? _compassRadiusPt
-            : GeometryMath.Distance(centrePage.X, centrePage.Y, cursorPage.X, cursorPage.Y);
+            : GeometrySvc.Distance(centrePage.X, centrePage.Y, cursorPage.X, cursorPage.Y);
         // Pencil point stays under the finger (circle grows with the
         // drag); only the two-step sweep press tracks the arc end.
         double pencilAngle = _geoDrag == GeoDrag.CompassSweep
@@ -1173,7 +1173,7 @@ public sealed partial class PageCanvas
                 DashStyle = null
             };
             double sweep = CompassGesture.SnapSweep(_sweepAccumulated, arcMode: _geoDrag == GeoDrag.CompassSweep);
-            var points = GeometryMath.CompassArcPoints(
+            var points = GeometrySvc.CompassArcPoints(
                 centrePage.X, centrePage.Y, radiusPt,
                 dragging ? _sweepStartAngle : pencilAngle, sweep);
             var geo = new StreamGeometry();
@@ -1229,7 +1229,7 @@ public sealed partial class PageCanvas
 
         // Small radius readout only while dragging.
         if (dragging && radiusPt >= CompassGesture.MinRadiusPt)
-            DrawReadout(dc, $"r = {GeometryMath.PtToCm(radiusPt):0.0} cm",
+            DrawReadout(dc, $"r = {GeometrySvc.PtToCm(radiusPt):0.0} cm",
                 centre + new Vector(0, -34));
     }
 
@@ -1242,7 +1242,7 @@ public sealed partial class PageCanvas
         if (_dividerB == null && DividerLocked && _dividerLockedPt > 0)
             bPage = PointAtDistance(aPage, bPage, _dividerLockedPt);
         var b = PageToScreen(bPage.X, bPage.Y);
-        double distPt = GeometryMath.Distance(aPage.X, aPage.Y, bPage.X, bPage.Y);
+        double distPt = GeometrySvc.Distance(aPage.X, aPage.Y, bPage.X, bPage.Y);
 
         double span = (b - a).Length;
         var hinge = new Point((a.X + b.X) / 2,
@@ -1277,15 +1277,15 @@ public sealed partial class PageCanvas
             Color.FromRgb(147, 197, 253), Color.FromRgb(29, 78, 216));
 
         DrawReadout(dc, DividerLocked
-            ? $"{GeometryMath.PtToCm(distPt):0.0} cm · locked"
-            : $"{GeometryMath.PtToCm(distPt):0.0} cm",
+            ? $"{GeometrySvc.PtToCm(distPt):0.0} cm · locked"
+            : $"{GeometrySvc.PtToCm(distPt):0.0} cm",
             hinge + new Vector(0, -52));
     }
 
     private void DrawSetSquare(DrawingContext dc)
     {
         bool is45 = SetSquareIs45;
-        var (a, b, c) = GeometryMath.SetSquareVertices(is45, SetSquareLongLeg);
+        var (a, b, c) = GeometrySvc.SetSquareVertices(is45, SetSquareLongLeg);
         var hole = HoleVertices(a, b, c);
 
         dc.PushTransform(new TranslateTransform(_setSquareCenter.X, _setSquareCenter.Y));

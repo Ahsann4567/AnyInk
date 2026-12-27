@@ -1,7 +1,9 @@
+using System;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using AhsAnnotate.Models;
+using AhsAnnotate.Foundation;
 
 namespace AhsAnnotate;
 
@@ -13,6 +15,17 @@ namespace AhsAnnotate;
 /// </summary>
 public partial class BubbleWindow : Window
 {
+    protected override void OnSourceInitialized(EventArgs e)
+    {
+        base.OnSourceInitialized(e);
+        // Same all-gestures/feedback block as the main window.
+        AnyInkServices.Resolve<IGestureBlockService>()
+            .ApplyEarly(
+            (PresentationSource.FromVisual(this)
+                as System.Windows.Interop.HwndSource)
+                ?.Handle ?? IntPtr.Zero);
+    }
+
     public bool AllowClose { get; set; }
     public event Action? Tapped;
     public event Action? BackToAppRequested;

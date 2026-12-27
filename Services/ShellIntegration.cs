@@ -1,5 +1,6 @@
 using System.IO;
 using System.Runtime.InteropServices;
+using AhsAnnotate.Foundation;
 using Microsoft.Win32;
 
 namespace AhsAnnotate.Services;
@@ -180,9 +181,29 @@ public static class ShellIntegration
             string dest = ShellLogic.IconPath(
                 AnnotationStore.AppDataDir, fileName);
             Directory.CreateDirectory(Path.GetDirectoryName(dest)!);
-            var uri = new Uri(
-                "pack://application:,,,/Assets/" + fileName,
-                UriKind.Absolute);
+            // Item 4: on a UHD panel the extracted file-type
+            // icon carries the full 256px frame from the lazy
+            // UHD pack; otherwise the default pack's icon
+            // (frames to 128px). Same artwork; any failure
+            // falls back to the default pack URI.
+            string uriString =
+                Models.ResourceModule.AssetUriString(fileName);
+            try
+            {
+                if (AnyInkServices.TryResolve<
+                        IUhdResourceService>(out var uhd)
+                    && uhd != null)
+                {
+                    var profile = GraphicsInfo.Profile;
+                    uhd.EnsureForPanel(profile.DisplayWidthPx,
+                                       profile.DisplayHeightPx);
+                    uriString = uhd.AssetUriString(
+                        fileName, profile.DisplayWidthPx,
+                        profile.DisplayHeightPx);
+                }
+            }
+            catch { /* default pack icon below */ }
+            var uri = new Uri(uriString, UriKind.Absolute);
             var info = System.Windows.Application.GetResourceStream(uri);
             if (info == null) return "";
             using var input = info.Stream;

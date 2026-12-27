@@ -5,17 +5,47 @@ using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Threading;
 using AhsAnnotate.Services;
+using AhsAnnotate.Foundation;
 
 namespace AhsAnnotate;
 
 public partial class App : Application
 {
+    // Foundation services (item 3), resolved once after the
+    // composition root runs in OnStartup.
+    private static IDiagnosticsService? _diag;
+    private static IDiagnosticsService Diag =>
+        _diag ??= AnyInkServices.Resolve<IDiagnosticsService>();
+    private static IGraphicsService? _graphics;
+    private static IGraphicsService Graphics =>
+        _graphics ??= AnyInkServices.Resolve<IGraphicsService>();
+    private static IBackendWorkerService? _backend;
+    private static IBackendWorkerService Backend =>
+        _backend ??=
+            AnyInkServices.Resolve<IBackendWorkerService>();
+    private static IGestureBlockService? _gesture;
+    private static IGestureBlockService Gesture =>
+        _gesture ??=
+            AnyInkServices.Resolve<IGestureBlockService>();
+
     private MainWindow? _window;
     private Mutex? _singleInstanceMutex;
     private const string SingleInstancePipe = "AnyInk.SingleInstance.v1";
 
+    internal static double StartupElapsedMs =>
+        Models.AppStartupClock.ElapsedMs;
+
     protected override void OnStartup(StartupEventArgs e)
     {
+        // Foundation composition root (item 3): register every
+        // service as a lazy factory before any window exists.
+        // Constructs nothing, no I/O, loads no lazy module
+        // (PPTX/SubjectShapes/ScreenUi stay lazy). The gesture
+        // service registers here because its implementation is
+        // in WindowsInput, which Platform cannot reference.
+        FoundationComposition.RegisterAll();
+        FoundationWindowsInputDefaults.Register(
+            AnyInkServices.Current);
         if (UpdateService.TryRunApplyUpdateHelper(e.Args))
         { Shutdown(); return; }
 
@@ -24,7 +54,7 @@ public partial class App : Application
         if (BackendWorker.TryParseWorkerArgs(e.Args, out string pipeName))
         {
             try { BackendWorker.RunWorker(pipeName); }
-            catch (Exception ex) { ErrorLog.Append(ex, "BackendWorker.Run"); }
+            catch (Exception ex) { Diag.AppendError(ex, "BackendWorker.Run"); }
             Shutdown();
             return;
         }
@@ -37,15 +67,15 @@ public partial class App : Application
         try
         {
             RenderOptions.ProcessRenderMode = RenderMode.Default;
-            DiagnosticsLog.Start(GraphicsInfo.Describe());
-            ErrorLog.AppendInfo(
-                $"{GraphicsInfo.Label}; {GraphicsInfo.Describe()}; " +
+            Diag.Start(Graphics.Describe());
+            Diag.AppendInfo(
+                $"{Graphics.Label}; {Graphics.Describe()}; " +
                 "ProcessRenderMode=Default",
                 "Startup");
             // Weak PC only: managed-heap cap (see GraphicsInfo).
-            GraphicsInfo.ApplyGcLimitIfWeak();
+            Graphics.ApplyGcSafetyLimit();
             RenderCapability.TierChanged += (_, _) =>
-                ErrorLog.AppendInfo(GraphicsInfo.Label, "TierChanged");
+                Diag.AppendInfo(Graphics.Label, "TierChanged");
         }
         catch { /* diagnostics must never block startup */ }
 
@@ -60,7 +90,7 @@ public partial class App : Application
             Shutdown();
             return;
         }
-        WindowsTouchGestures.RestoreStaleJournal();
+        Gesture.RestoreStaleJournal();
         base.OnStartup(e);
 
         // Last-resort safety: on any unhandled exception, try to autosave
@@ -72,16 +102,22 @@ public partial class App : Application
             // Process is going down (IsTerminating) or a background
             // thread faulted: log + best-effort save only. No dialog,
             // no Shutdown call from a dying/foreign thread.
-            ErrorLog.Append(args.ExceptionObject as Exception, "AppDomain.UnhandledException");
+            Diag.AppendError(args.ExceptionObject as Exception, "AppDomain.UnhandledException");
             EmergencySave();
         };
         TaskScheduler.UnobservedTaskException += (_, args) =>
         {
-            ErrorLog.Append(args.Exception, "UnobservedTaskException");
+            Diag.AppendError(args.Exception, "UnobservedTaskException");
             args.SetObserved();
             // A faulted background task is normally survivable; only
-            // a fatal fault (OOM etc.) closes the app, via the UI
-            // thread so save + shutdown stay ordered.
+            // a fatal fault closes the app, via the UI thread so
+            // save + shutdown stay ordered. Item 5: a first OOM
+            // sheds caches + emergency-autosaves and continues;
+            // a repeat OOM still takes the fatal path.
+            if (IsOutOfMemory(args.Exception)
+                && TryOomRecovery(args.Exception,
+                                  "UnobservedTaskException"))
+                return;
             if (IsFatal(args.Exception))
                 BeginFatalClose(args.Exception, "UnobservedTaskException");
             else
@@ -90,17 +126,35 @@ public partial class App : Application
 
         try
         {
+            double ctorStart = StartupElapsedMs;
             _window = new MainWindow(e?.Args is { Length: > 0 } ? e.Args[0] : null);
             MainWindow = _window;
+            Diag.Phase(true, "windowCtor",
+                StartupElapsedMs - ctorStart);
+            _window.ContentRendered += (_, _) =>
+            {
+                Diag.Phase(true, "firstPaint",
+                    StartupElapsedMs);
+                // Deferred diagnostics file I/O starts only now.
+                Dispatcher.BeginInvoke(
+                    System.Windows.Threading.DispatcherPriority.Background,
+                    () => Diag.Activate());
+            };
             _window.Show();
+            Diag.Phase(true, "windowShow", StartupElapsedMs);
             _ = ListenForForwardedFilesAsync();
-            // Warm the backend worker off-thread so the first
-            // autosave/export never pays process-start cost.
-            BackendWorker.WarmUp(e?.Args is { Length: > 0 } ? 3000 : 0);
+            // Warm the backend worker later: spawning a second
+            // exe during first paint competes with opening,
+            // above all on weak PCs. First real job starts it
+            // on demand regardless.
+            Backend.WarmUp(Models.OpenClosePolicy
+                .WorkerWarmUpDelayMs(
+                    Graphics.Profile.IsWeak,
+                    e?.Args is { Length: > 0 }));
         }
         catch (Exception ex)
         {
-            ErrorLog.Append(ex, "OnStartup");
+            Diag.AppendError(ex, "OnStartup");
             try
             {
                 MessageBox.Show(
@@ -125,7 +179,7 @@ public partial class App : Application
             writer.WriteLine(args.Length > 0 ? args[0] : "");
         }
         catch (Exception ex)
-        { ErrorLog.Append(ex, "SingleInstance:forward"); }
+        { Diag.AppendError(ex, "SingleInstance:forward"); }
     }
 
     private async Task ListenForForwardedFilesAsync()
@@ -153,7 +207,7 @@ public partial class App : Application
             }
             catch (Exception ex)
             {
-                ErrorLog.Append(ex, "SingleInstance:listen");
+                Diag.AppendError(ex, "SingleInstance:listen");
                 await Task.Delay(1000);
             }
         }
@@ -161,8 +215,8 @@ public partial class App : Application
 
     protected override void OnExit(ExitEventArgs e)
     {
-        try { DiagnosticsLog.Shutdown(); } catch { }
-        try { BackendWorker.Shutdown(); } catch { }
+        try { Diag.Shutdown(); } catch { }
+        try { Backend.Shutdown(); } catch { }
         try { _singleInstanceMutex?.Dispose(); } catch { }
         base.OnExit(e);
     }
@@ -203,9 +257,60 @@ public partial class App : Application
             {
                 // Timeout / dispatcher gone / save itself faulted:
                 // log (ErrorLog never throws) and give up quietly.
-                ErrorLog.Append(ex, "EmergencySave");
+                Diag.AppendError(ex, "EmergencySave");
             }
         }
+    }
+
+    private static bool IsOutOfMemory(Exception? ex)
+    {
+        for (var e = ex; e != null; e = e.InnerException)
+        {
+            if (e is OutOfMemoryException) return true;
+            if (e is AggregateException agg
+                && agg.InnerExceptions.Any(IsOutOfMemory))
+                return true;
+        }
+        return false;
+    }
+
+    // Item 5 allocation-failure recovery: first OOM in a
+    // 10-minute window sheds every sheddable cache (preview,
+    // thumbnail, page neighbours, PPTX disk — never ink,
+    // autosave or the current page), emergency-autosaves, and
+    // the app continues with the warning deferred to idle. A
+    // second OOM inside the window means shedding was not
+    // enough: caller takes the existing fatal path (save +
+    // explain + close), so ink is still never silently lost.
+    private DateTime _lastOomRecoveryUtc = DateTime.MinValue;
+    private bool TryOomRecovery(Exception? ex, string context)
+    {
+        var now = DateTime.UtcNow;
+        if (now - _lastOomRecoveryUtc < TimeSpan.FromMinutes(10))
+            return false;
+        _lastOomRecoveryUtc = now;
+        Diag.AppendError(ex, context + ":oom-recovery");
+        try
+        {
+            if (_window != null && Dispatcher.CheckAccess())
+                _window.TryRecoverFromAllocationFailure();
+            else if (_window != null
+                     && !Dispatcher.HasShutdownStarted
+                     && !Dispatcher.HasShutdownFinished)
+                Dispatcher.Invoke(
+                    () => _window?.TryRecoverFromAllocationFailure(),
+                    DispatcherPriority.Send,
+                    CancellationToken.None,
+                    TimeSpan.FromSeconds(5));
+        }
+        catch (Exception shedEx)
+        {
+            Diag.AppendError(shedEx, context + ":oom-shed");
+        }
+        EmergencySave();
+        Diag.Log("memory",
+            $"oomRecovery context={context} continued=true");
+        return true;
     }
 
     /// <summary>Faults the app cannot safely continue past: memory
@@ -240,7 +345,7 @@ public partial class App : Application
     private void BeginFatalClose(Exception? ex, string context)
     {
         if (Interlocked.Exchange(ref _fatalClosing, 1) != 0) return;
-        ErrorLog.Append(ex, context + ":fatal-close");
+        Diag.AppendError(ex, context + ":fatal-close");
         EmergencySave();
         void CloseOnUi()
         {
@@ -315,6 +420,10 @@ public partial class App : Application
                      (e.Exception?.Message ?? "");
         var now = DateTime.UtcNow;
 
+        if (IsOutOfMemory(e.Exception)
+            && TryOomRecovery(e.Exception,
+                              "DispatcherUnhandledException"))
+            return; // caches shed + autosaved; warning deferred
         if (IsFatal(e.Exception) || IsRepeatedFault(key, now))
         {
             BeginFatalClose(e.Exception, "DispatcherUnhandledException");
@@ -324,7 +433,7 @@ public partial class App : Application
         // Small error: log it, autosave, keep running. The save is
         // throttled so a burst of small faults cannot turn into a
         // disk-write storm; the first fault always saves at once.
-        ErrorLog.Append(e.Exception, "DispatcherUnhandledException");
+        Diag.AppendError(e.Exception, "DispatcherUnhandledException");
         if (now - _lastEmergencySaveUtc >= TimeSpan.FromSeconds(2))
         {
             _lastEmergencySaveUtc = now;

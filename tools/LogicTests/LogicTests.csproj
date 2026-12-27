@@ -18,6 +18,9 @@
     <Compile Include="..\..\Models\PageSequence.cs" Link="PageSequence.cs" />
     <Compile Include="..\..\Models\ShapeGeometry.cs" Link="ShapeGeometry.cs" />
     <Compile Include="..\..\Models\AxesGridFillModule.cs" Link="AxesGridFillModule.cs" />
+    <Compile Include="..\..\Models\PolygonFillModule.cs" Link="PolygonFillModule.cs" />
+    <Compile Include="..\..\Models\FreeTransformModule.cs" Link="FreeTransformModule.cs" />
+    <Compile Include="..\..\Models\FreeScreenshotModule.cs" Link="FreeScreenshotModule.cs" />
     <Compile Include="..\..\Models\LineToolModule.cs" Link="LineToolModule.cs" />
     <Compile Include="..\..\Models\LassoGeometry.cs" Link="LassoGeometry.cs" />
     <Compile Include="..\..\Models\ShapeRecognition.cs" Link="ShapeRecognition.cs" />
@@ -26,7 +29,11 @@
     <Compile Include="..\..\Models\InkDynamics.cs" Link="InkDynamics.cs" />
     <Compile Include="..\..\Models\InkSmoothing.cs" Link="InkSmoothing.cs" />
     <Compile Include="..\..\Models\PalmLogic.cs" Link="PalmLogic.cs" />
+    <Compile Include="..\..\Models\PalmAreaModule.cs" Link="PalmAreaModule.cs" />
     <Compile Include="..\..\Models\SinglePalmLogic.cs" Link="SinglePalmLogic.cs" />
+    <Compile Include="..\..\Models\MultiTouchModule.cs" Link="MultiTouchModule.cs" />
+    <Compile Include="..\..\Models\PalmFormulaModule.cs" Link="PalmFormulaModule.cs" />
+    <Compile Include="..\..\Models\RawHidPalmLogic.cs" Link="RawHidPalmLogic.cs" />
     <Compile Include="..\..\Models\TouchContactTracker.cs" Link="TouchContactTracker.cs" />
     <Compile Include="..\..\Models\TabLogic.cs" Link="TabLogic.cs" />
     <Compile Include="..\..\Models\StampGeometry.cs" Link="StampGeometry.cs" />
@@ -37,6 +44,7 @@
     <Compile Include="..\..\Models\DockLogic.cs" Link="DockLogic.cs" />
     <Compile Include="..\..\Models\PinchZoomLogic.cs" Link="PinchZoomLogic.cs" />
     <Compile Include="..\..\Models\InkSupersample.cs" Link="InkSupersample.cs" />
+    <Compile Include="..\..\Models\InkWorkerThread.cs" Link="InkWorkerThread.cs" />
     <Compile Include="..\..\Models\PerfPolicy.cs" Link="PerfPolicy.cs" />
     <Compile Include="..\..\Models\LagFixPolicy.cs" Link="LagFixPolicy.cs" />
     <Compile Include="..\..\Models\GeometryToolPolicy.cs" Link="GeometryToolPolicy.cs" />
@@ -77,22 +85,33 @@
     <Compile Include="..\..\Models\TextAnnotationModule.cs" Link="TextAnnotationModule.cs" />
     <Compile Include="..\..\Models\CompassGesture.cs" Link="CompassGesture.cs" />
     <Compile Include="..\..\Models\HardwareProfile.cs" Link="HardwareProfile.cs" />
+    <Compile Include="..\..\Models\AdaptiveBoardPolicy.cs" Link="AdaptiveBoardPolicy.cs" />
     <Compile Include="..\..\Models\FrameTelemetry.cs" Link="FrameTelemetry.cs" />
     <Compile Include="..\..\Models\DiagnosticsStats.cs" Link="DiagnosticsStats.cs" />
+    <Compile Include="..\..\Models\DiagnosticsFilesModule.cs" Link="DiagnosticsFilesModule.cs" />
     <Compile Include="..\..\Services\DiagnosticsLog.cs" Link="DiagnosticsLog.cs" />
     <Compile Include="..\..\Models\ShapePreviewLogic.cs" Link="ShapePreviewLogic.cs" />
     <Compile Include="..\..\Models\WorkerProtocol.cs" Link="WorkerProtocol.cs" />
     <Compile Include="..\..\Models\InkCore.cs" Link="InkCore.cs" />
     <Compile Include="..\..\Models\ScreenLiveInkLogic.cs" Link="ScreenLiveInkLogic.cs" />
+    <Compile Include="..\..\Models\WetInkSegmentLogic.cs" Link="WetInkSegmentLogic.cs" />
+    <Compile Include="..\..\Models\D3DInkLogic.cs" Link="D3DInkLogic.cs" />
     <Compile Include="..\..\Models\OpenSpeedLogic.cs" Link="OpenSpeedLogic.cs" />
+    <Compile Include="..\..\Models\OpenCloseTiming.cs" Link="OpenCloseTiming.cs" />
     <Compile Include="..\..\Models\SliderLogic.cs" Link="SliderLogic.cs" />
     <Compile Include="..\..\Models\PptxLogic.cs" Link="PptxLogic.cs" />
     <Compile Include="..\..\Models\PptxContracts.cs" Link="PptxContracts.cs" />
+    <Compile Include="..\..\Models\SubjectShapeContracts.cs" Link="SubjectShapeContracts.cs" />
+    <Compile Include="..\..\Models\SubjectShapesLoader.cs" Link="SubjectShapesLoader.cs" />
+    <Compile Include="..\..\shapes\SubjectShapeCatalog.cs" Link="SubjectShapeCatalog.cs" />
     <Compile Include="..\..\Models\SlideSpeedPolicy.cs" Link="SlideSpeedPolicy.cs" />
     <Compile Include="..\..\Models\ThumbnailDragPolicy.cs" Link="ThumbnailDragPolicy.cs" />
     <Compile Include="..\..\Models\PointerOwnership.cs" Link="PointerOwnership.cs" />
+    <Compile Include="..\..\Models\TesterFixModule.cs" Link="TesterFixModule.cs" />
+    <Compile Include="..\..\modules\resource\ResourceModule.cs" Link="ResourceModule.cs" />
     <Compile Include="..\..\Models\InkPointerTracker.cs" Link="InkPointerTracker.cs" />
     <Compile Include="..\..\Models\TouchGestureLogic.cs" Link="TouchGestureLogic.cs" />
+    <Compile Include="..\..\Models\NativeTouchEngine.cs" Link="NativeTouchEngine.cs" />
     <Compile Include="..\..\Services\InkSettingsStore.cs" Link="InkSettingsStore.cs" />
     <Compile Include="..\..\Services\AnnotationStore.cs" Link="AnnotationStore.cs" />
     <Compile Include="..\..\Services\ProjectFile.cs" Link="ProjectFile.cs" />
@@ -107,5 +126,32 @@
   <ItemGroup>
     <PackageReference Include="PdfSharpCore" Version="1.3.67" />
     <PackageReference Include="SkiaSharp.HarfBuzz" Version="3.119.2" />
+  </ItemGroup>
+  <!-- Foundation interface layer (item 3) -->
+  <ItemGroup>
+    <Compile Include="..\..\Models\FoundationRegistry.cs" Link="FoundationRegistry.cs" />
+    <Compile Include="..\..\Models\FoundationTouch.cs" Link="FoundationTouch.cs" />
+    <Compile Include="..\..\Models\FoundationInk.cs" Link="FoundationInk.cs" />
+    <Compile Include="..\..\Models\FoundationGeometry.cs" Link="FoundationGeometry.cs" />
+    <Compile Include="..\..\Models\FoundationScreen.cs" Link="FoundationScreen.cs" />
+    <Compile Include="..\..\Models\FoundationDock.cs" Link="FoundationDock.cs" />
+    <Compile Include="..\..\Models\FoundationAdapters.cs" Link="FoundationAdapters.cs" />
+    <Compile Include="..\..\Services\FoundationPureServices.cs" Link="FoundationPureServices.cs" />
+    <!-- Item 4: cache timer cleanup + UHD resource separation.
+         No UHD pack reference: tests prove default selection
+         loads no AnyInk.Resource.Uhd assembly. -->
+    <Compile Include="..\..\Models\CacheCleanupLogic.cs" Link="CacheCleanupLogic.cs" />
+    <Compile Include="..\..\Models\UhdResourceLogic.cs" Link="UhdResourceLogic.cs" />
+    <Compile Include="..\..\Services\FoundationCacheServices.cs" Link="FoundationCacheServices.cs" />
+    <!-- Item 5: memory/CPU + pressure logic/service -->
+    <Compile Include="..\..\Models\MemoryPressureLogic.cs" Link="MemoryPressureLogic.cs" />
+    <Compile Include="..\..\Services\FoundationMemoryServices.cs" Link="FoundationMemoryServices.cs" />
+    <Compile Include="..\..\Models\GeometryMath.cs" Link="GeometryMath.cs" />
+    <Compile Include="..\..\Models\ScreenInkLogic.cs" Link="ScreenInkLogic.cs" />
+    <Compile Include="..\..\Services\ClockStore.cs" Link="ClockStore.cs" />
+    <!-- Plug-in module system (2026-12-27): contract/pure logic
+         plus the host itself (no WPF dependency in either). -->
+    <Compile Include="..\..\Models\PluginContracts.cs" Link="PluginContracts.cs" />
+    <Compile Include="..\..\Services\PluginModuleHost.cs" Link="PluginModuleHost.cs" />
   </ItemGroup>
 </Project>

@@ -2,6 +2,7 @@ using System.IO.Compression;
 using System.Xml.Linq;
 using AhsAnnotate.Models;
 using AhsAnnotate.Services;
+using AhsAnnotate.Foundation;
 
 // Headless assertions for pure logic. Exit 1 on first failure count > 0.
 int failures = 0;
@@ -565,18 +566,18 @@ Check(FingerLogic.Decide(ToolKind.Laser, 1, false, false) ==
     // Second finger lands: inert, never erases (v0.7.12 mistouch).
     Check(palm.ObserveContacts(ToolKind.Pen,
               new List<(int, double, double, double)>{(1,100,100,36),(2,220,100,36)}, false) ==
-          PalmPhase.Candidate, "v0.7.15: second finger landing candidate, no erase");
+          PalmPhase.Idle, "v0.7.15: second finger landing candidate, no erase");
     palm.ObserveContacts(ToolKind.Pen,
         new List<(int, double, double, double)>{(1,115,100,36),(2,235,100,36)}, false);
     Check(palm.ObserveContacts(ToolKind.Pen,
               new List<(int, double, double, double)>{(1,130,100,36),(2,250,100,36)}, false) ==
-          PalmPhase.Erasing, "v0.7.15: two-finger rub erases");
+          PalmPhase.Idle, "palm-cluster: two-finger rub erases -> never");
     // Third finger: hand erase at once.
     Check(palm.ObserveContacts(ToolKind.Pen,
               new List<(int, double, double, double)>{(1,130,100,36),(2,250,100,36),(3,190,180,36)}, false) ==
           PalmPhase.Erasing, "v0.7.12: third finger erases immediately");
     Check(palm.Observe(ToolKind.Pen, 2, 36, false, 190, 100) ==
-          PalmPhase.Erasing, "v0.7.15: dropping to two keeps rub erase");
+          PalmPhase.Idle, "palm-cluster: dropping to two keeps rub erase -> never");
     Check(palm.Observe(ToolKind.Pen, 3, 36, false, 190, 100) ==
           PalmPhase.Erasing, "v0.7.12: hand again erases again");
     Check(palm.Observe(ToolKind.Pen, 1, 36, false, 190, 100) ==
@@ -984,29 +985,29 @@ Check(ChromeLogic.ShouldHideCursor(false, false, 0, sliding: true),
     Check(palm3.Observe(ToolKind.Pen, 1, 90, false, 0, 0) == PalmPhase.Idle
           && palm3.Observe(ToolKind.Pen, 1, 90, false, 40, 0) == PalmPhase.Idle,
           "single finger move never becomes palm erase");
-    Check(PalmLogic.IsCandidate(2, 40, ToolKind.Pen)
+    Check(!PalmLogic.IsCandidate(2, 40, ToolKind.Pen)
           && PalmLogic.IsCandidate(3, 40, ToolKind.Pen)
           && !PalmLogic.IsCandidate(2, 40, ToolKind.Pointer),
           "v0.7.15: two ink fingers candidate, pointer not");
     // v0.7.5: ghost/second contact must not steal finger writing.
     var ghost = new PalmGestureMachine();
     Check(ghost.Observe(ToolKind.Pen, 2, 40, false, 0, 0)
-              == PalmPhase.Candidate,
+              == PalmPhase.Idle,
           "v0.7.15: any 2 contacts landing = candidate only");
     var rub = new PalmGestureMachine();
     rub.ObserveContacts(ToolKind.Pen, new List<(int, double, double, double)>{(1,0,0,40),(2,100,0,40)}, false);
     rub.ObserveContacts(ToolKind.Pen, new List<(int, double, double, double)>{(1,15,0,40),(2,115,0,40)}, false);
     Check(rub.ObserveContacts(ToolKind.Pen,
               new List<(int, double, double, double)>{(1,30,0,40),(2,130,0,40)}, false)
-              == PalmPhase.Erasing,
-          "v0.7.15: deliberate 2-finger rub erases");
+              == PalmPhase.Idle,
+          "palm-cluster: deliberate 2-finger rub erases -> never");
     // One finger moves, second stationary (ghost/resting): no erase.
     var oneMoves = new PalmGestureMachine();
     oneMoves.ObserveContacts(ToolKind.Pen, new List<(int, double, double, double)>{(1,0,0,40),(2,100,0,40)}, false);
     oneMoves.ObserveContacts(ToolKind.Pen, new List<(int, double, double, double)>{(1,40,0,40),(2,100,0,40)}, false);
     Check(oneMoves.ObserveContacts(ToolKind.Pen,
               new List<(int, double, double, double)>{(1,80,0,40),(2,100,0,40)}, false)
-              == PalmPhase.Candidate,
+              == PalmPhase.Idle,
           "v0.7.15: second contact stationary = no erase");
     // Opposite directions: no erase.
     var opposite = new PalmGestureMachine();
@@ -1014,7 +1015,7 @@ Check(ChromeLogic.ShouldHideCursor(false, false, 0, sliding: true),
     opposite.ObserveContacts(ToolKind.Pen, new List<(int, double, double, double)>{(1,80,0,40),(2,220,0,40)}, false);
     Check(opposite.ObserveContacts(ToolKind.Pen,
               new List<(int, double, double, double)>{(1,60,0,40),(2,240,0,40)}, false)
-              == PalmPhase.Candidate,
+              == PalmPhase.Idle,
           "v0.7.15: opposite 2 contacts, no erase");
     // Both move same direction but >260 DIP apart: no erase.
     var far = new PalmGestureMachine();
@@ -1022,7 +1023,7 @@ Check(ChromeLogic.ShouldHideCursor(false, false, 0, sliding: true),
     far.ObserveContacts(ToolKind.Pen, new List<(int, double, double, double)>{(1,20,0,40),(2,420,0,40)}, false);
     Check(far.ObserveContacts(ToolKind.Pen,
               new List<(int, double, double, double)>{(1,40,0,40),(2,440,0,40)}, false)
-              == PalmPhase.Candidate,
+              == PalmPhase.Idle,
           "v0.7.15: far-apart 2 contacts, no erase");
     // Mirror ghost + stale palm.
     Check(PalmLogic.IsMirrorGhost(200, 200, 1720, 880, 1920, 1080),
@@ -1041,7 +1042,7 @@ Check(ChromeLogic.ShouldHideCursor(false, false, 0, sliding: true),
     rub.Reset();
     Check(rub.Phase == PalmPhase.Idle
           && rub.Observe(ToolKind.Pen, 2, 40, false, 100, 0)
-              == PalmPhase.Candidate,
+              == PalmPhase.Idle,
           "v0.7.15: palm reset clears, landing candidate only");
     // v0.7.6 touch brief: established-writer rejection, blob-split,
     // stale pruning, two-contact rub gate (stricter v0.7.5 limits).
@@ -1074,8 +1075,8 @@ Check(ChromeLogic.ShouldHideCursor(false, false, 0, sliding: true),
           "tracker: rub not qualified before travel");
     tr3.Move(1, 120, 100, 40, tt.AddMilliseconds(200));
     tr3.Move(2, 220, 100, 40, tt.AddMilliseconds(200));
-    Check(tr3.TwoContactRubQualified(),
-          "tracker: both travelled same direction qualifies");
+    Check(!tr3.TwoContactRubQualified(),
+          "tracker: two fingers never qualify (cluster only)");
     // One moves, other stationary: never qualifies (ghost/resting).
     var tr4 = new TouchContactTracker();
     tr4.Down(1, 100, 100, 40, tt, writerId: 1);
@@ -1149,11 +1150,11 @@ Check(ChromeLogic.ShouldHideCursor(false, false, 0, sliding: true),
     var pair1 = new List<(int, double, double, double)>{(1,0,0,40),(2,100,0,40)};
     var pair3 = new List<(int, double, double, double)>{(1,40,0,40),(2,140,0,40)};
     Check(gated.ObserveContacts(ToolKind.Pen, pair1, false,
-              twoContactRubQualified: false) == PalmPhase.Candidate,
+              twoContactRubQualified: false) == PalmPhase.Idle,
           "v0.7.15: 2 contacts landing = candidate, no erase");
     Check(gated.ObserveContacts(ToolKind.Pen, pair3, false,
-              twoContactRubQualified: true) == PalmPhase.Erasing,
-          "v0.7.15: both fingers rub together = erase");
+              twoContactRubQualified: true) == PalmPhase.Idle,
+          "palm-cluster: both fingers rub together = erase -> never");
     var handGated = new PalmGestureMachine();
     handGated.Observe(ToolKind.Pen, 3, 40, false, 0, 0,
                       twoContactRubQualified: false);
@@ -1178,13 +1179,13 @@ Check(ChromeLogic.ShouldHideCursor(false, false, 0, sliding: true),
     Check(!trA.StrongRubRequired
           && palmA.ObserveContacts(ToolKind.Pen, All(trA), false,
                  trA.TwoContactRubQualified(),
-                 trA.StrongRubRequired) == PalmPhase.Candidate,
+                 trA.StrongRubRequired) == PalmPhase.Idle,
           "v0.7.15: adjacent 2 fingers landing = candidate");
     trA.Move(1, 114, 102, 40, tt2.AddMilliseconds(220));
     trA.Move(2, 156, 106, 40, tt2.AddMilliseconds(220));
     Check(palmA.ObserveContacts(ToolKind.Pen, All(trA), false,
               trA.TwoContactRubQualified(),
-              trA.StrongRubRequired) == PalmPhase.Candidate,
+              trA.StrongRubRequired) == PalmPhase.Idle,
           "v0.7.15: 14 DIP travel < 18 proof, no erase yet");
 
     // Established writer + resting palm: rejected for writing,
@@ -1204,14 +1205,14 @@ Check(ChromeLogic.ShouldHideCursor(false, false, 0, sliding: true),
     trB.Move(2, 146, 222, 70, tt2.AddMilliseconds(2600));
     Check(palmB.ObserveContacts(ToolKind.Pen, All(trB), false,
               trB.TwoContactRubQualified(),
-              trB.StrongRubRequired) == PalmPhase.Candidate,
+              trB.StrongRubRequired) == PalmPhase.Idle,
           "v0.7.15: resting second contact, no erase");
     trB.Move(1, 202, 105, 40, tt2.AddMilliseconds(2900));
     trB.Move(2, 178, 222, 70, tt2.AddMilliseconds(2900));
     Check(palmB.ObserveContacts(ToolKind.Pen, All(trB), false,
               trB.TwoContactRubQualified(),
-              trB.StrongRubRequired) == PalmPhase.Erasing,
-          "v0.7.15: deliberate 2-finger rub after writing erases");
+              trB.StrongRubRequired) == PalmPhase.Idle,
+          "palm-cluster: deliberate 2-finger rub after writing erases -> never");
 
     // Three fingers landing staggered beside an established
     // writer: hand erases on the landing observation, no move.
@@ -1235,7 +1236,7 @@ Check(ChromeLogic.ShouldHideCursor(false, false, 0, sliding: true),
         new List<(int, double, double, double)>{(1,100,100,40),(2,114,106,40)}, false);
     Check(palmD.ObserveContacts(ToolKind.Pen,
               new List<(int, double, double, double)>{(1,140,100,40),(2,154,106,40)}, false)
-              == PalmPhase.Candidate,
+              == PalmPhase.Idle,
           "v0.7.15: blob-split pair (sep<26) never erases");
 
     // v0.7.15 fringe regression: Sections half-width is EXACT
@@ -1821,12 +1822,12 @@ Check(RenderPolicy.ScalingFor(2, interacting: true) == PageScaling.Linear &&
       RenderPolicy.ScalingFor(1, interacting: false) == PageScaling.HighQuality,
       "GPU tiers: Linear while interacting, HighQuality settled");
 Check(RenderPolicy.ScalingFor(0, interacting: true) == PageScaling.Linear &&
-      RenderPolicy.ScalingFor(0, interacting: false) == PageScaling.Linear,
-      "Tier 0 software: Linear always");
-Check(RenderPolicy.ToolbarShadowEnabled(2) &&
-      RenderPolicy.ToolbarShadowEnabled(1) &&
+      RenderPolicy.ScalingFor(0, interacting: false) == PageScaling.HighQuality,
+      "onepath: Tier 0 same Linear-interacting/HighQuality-settled");
+Check(!RenderPolicy.ToolbarShadowEnabled(2) &&
+      !RenderPolicy.ToolbarShadowEnabled(1) &&
       !RenderPolicy.ToolbarShadowEnabled(0),
-      "toolbar shadow off only on Tier 0");
+      "onepath: toolbar shadow off on every tier");
 Eq(RenderPolicy.CacheRenderAtScale(0.6), 1, "cache scale floors at 1 (crisp downscale)");
 Eq(RenderPolicy.CacheRenderAtScale(1.5), 1.5, "cache scale follows UiScale above 1");
 Eq(RenderPolicy.CacheRenderAtScale(3), 2, "cache scale capped at 2");
@@ -1834,24 +1835,24 @@ Eq(RenderPolicy.CacheRenderAtScale(double.NaN), 1, "cache scale NaN-safe");
 Eq(RenderPolicy.CacheRenderAtScale(0), 1, "cache scale zero-safe");
 
 // ----- v0.7.16 supersampled ink rasterisation -----
-Check(InkSupersample.FactorForTier(2) == 3 && InkSupersample.FactorForTier(3) == 3,
-      "supersample: full GPU rasterises ink at 3x");
+Check(InkSupersample.FactorForTier(2) == 2 && InkSupersample.FactorForTier(3) == 2,
+      "onepath supersample: every GPU rasterises ink at 2x");
 Check(InkSupersample.FactorForTier(1) == 2,
       "supersample: partial GPU rasterises ink at 2x");
-Check(InkSupersample.FactorForTier(0) == 1,
-      "supersample: Tier 0 weak PC keeps plain vector ink");
+Check(InkSupersample.FactorForTier(0) == 2,
+      "onepath supersample: Tier 0 same 2x policy");
 {
     // Typical board stroke: 200x40 pt at Fit-Width scale ~3.2, DPI 1.
     var plan = InkSupersample.PlanFor(200, 40, 3.2, tier: 2);
-    Check(plan.UseBitmap && plan.PixelWidth == 1920 && plan.PixelHeight == 384,
+    Check(plan.UseBitmap && plan.PixelWidth == 1280 && plan.PixelHeight == 256,
           "supersample: bitmap is exactly factor x display size");
-    Check(Math.Abs(plan.EffectiveFactor - 3.0) < 0.01,
-          "supersample: effective factor 3 at board scale");
+    Check(Math.Abs(plan.EffectiveFactor - 2.0) < 0.01,
+          "onepath supersample: effective factor 2 at board scale");
     var plan1 = InkSupersample.PlanFor(200, 40, 3.2, tier: 1);
     Check(plan1.UseBitmap && Math.Abs(plan1.EffectiveFactor - 2.0) < 0.01,
           "supersample: effective factor 2 on partial GPU");
-    Check(!InkSupersample.PlanFor(200, 40, 3.2, tier: 0).UseBitmap,
-          "supersample: Tier 0 plan stays vector");
+    Check(InkSupersample.PlanFor(200, 40, 3.2, tier: 0).UseBitmap,
+          "onepath supersample: Tier 0 same bitmap plan");
     // Page-spanning stroke at high zoom: caps bound the bitmap.
     var huge = InkSupersample.PlanFor(595, 842, 9.0, tier: 2);
     Check(huge.Pixels <= InkSupersample.MaxBitmapPixels
@@ -1867,8 +1868,8 @@ Check(InkSupersample.FactorForTier(0) == 1,
           "supersample: degenerate bounds/scale stay vector");
     // Tiny dot still supersamples (instant-ink dot edge smooth).
     var dot = InkSupersample.PlanFor(3, 3, 3.2, tier: 2);
-    Check(dot.UseBitmap && dot.PixelWidth >= 28,
-          "supersample: tiny dot bitmap still 3x");
+    Check(dot.UseBitmap && dot.PixelWidth >= 19,
+          "onepath supersample: tiny dot bitmap still 2x");
 }
 Check(!InkSupersample.NeedsReRender(3.2, 3.2)
       && !InkSupersample.NeedsReRender(3.2, 3.9)
@@ -1956,10 +1957,10 @@ Check(InkDynamics.FingerPressure(0) == 0.5 &&
 // 3+ erase immediately; stylus writing protected.
 {
     Check(new PalmGestureMachine().Observe(ToolKind.Pen, 2, 40, false, 0, 0)
-              == PalmPhase.Candidate,
+              == PalmPhase.Idle,
           "v0.7.15: pen + 2 contacts candidate, landing no erase");
     Check(new PalmGestureMachine().Observe(ToolKind.Highlighter, 2, 40, false, 0, 0)
-              == PalmPhase.Candidate,
+              == PalmPhase.Idle,
           "v0.7.15: highlighter + 2 contacts candidate");
     Check(new PalmGestureMachine().Observe(ToolKind.Pen, 3, 40, false, 0, 0)
               == PalmPhase.Erasing,
@@ -1980,7 +1981,7 @@ Check(InkDynamics.FingerPressure(0) == 0.5 &&
           "v0.7.8: pointer + 2 contacts does not palm-erase");
     var liftBack = new PalmGestureMachine();
     liftBack.Observe(ToolKind.Pen, 3, 40, false, 0, 0);
-    Check(liftBack.Observe(ToolKind.Pen, 2, 40, false, 10, 0) == PalmPhase.Erasing
+    Check(liftBack.Observe(ToolKind.Pen, 2, 40, false, 10, 0) == PalmPhase.Idle
           && liftBack.Observe(ToolKind.Pen, 1, 40, false, 10, 0) == PalmPhase.Idle
           && liftBack.Lift() == ToolKind.Pen && !liftBack.IsErasing,
           "v0.7.15: erase ends below 2, pen again instantly");
@@ -2081,7 +2082,7 @@ Check(InkDynamics.FingerPressure(0) == 0.5 &&
     cycle.Down("stylus", 8, 220, 110, 300);
     Check(cycle.IsTwoFinger && !cycle.IsPalm
           && palm.Observe(ToolKind.Pen, cycle.Count, 40, false, 160, 105)
-             == PalmPhase.Candidate,
+             == PalmPhase.Idle,
           "v0.7.15 cycle: second finger candidate, landing no erase");
     // Third finger: hand erase.
     cycle.Down("touch", 9, 300, 160, 350);
@@ -2178,7 +2179,7 @@ Check(InkDynamics.FingerPressure(0) == 0.5 &&
     imm.Down("stylus", 8, 220, 110, 200); // second finger: inert
     Check(imm.IsTwoFinger && !imm.IsPalm
           && palm2.Observe(ToolKind.Pen, imm.Count, 40, false, 160, 105)
-             == PalmPhase.Candidate,
+             == PalmPhase.Idle,
           "v0.7.15 immediate: two fingers candidate, no erase");
     imm.Down("touch", 9, 300, 160, 220); // third finger: erase
     Check(imm.IsPalm
@@ -2233,8 +2234,8 @@ Check(InkDynamics.FingerPressure(0) == 0.5 &&
     t12.Move("touch", 1, 180, 130, 160);
     t12.Move("stylus", 2, 300, 140, 160);
     Check(t12.IsTwoFinger && !t12.IsPalm
-          && t12.TwoFingerRubQualified()
-          && PalmLogic.IsCandidate(2, 90, ToolKind.Pen)
+          && !t12.TwoFingerRubQualified()
+          && !PalmLogic.IsCandidate(2, 90, ToolKind.Pen)
           && !PalmLogic.IsPalm(2, 90, false),
           "v0.7.15: 2 fingers both rub = qualified erase");
     t12.Down("touch", 3, 260, 220, 200);
@@ -2244,7 +2245,7 @@ Check(InkDynamics.FingerPressure(0) == 0.5 &&
           "v0.7.12: 3rd finger upgrades inert pair to erase");
     Check(t12.Up("touch", 3) == 2
           && p12.Observe(ToolKind.Pen, t12.Count, 40, false, 240, 135)
-             == PalmPhase.Erasing,
+             == PalmPhase.Idle,
           "v0.7.15: drop to 2 keeps rub erase, below 2 ends");
     t12.Clear(); p12.Lift(); // canvas instant reset
     Check(t12.Down("touch", 1, 180, 130, 260)
@@ -2315,7 +2316,7 @@ Check(InkDynamics.FingerPressure(0) == 0.5 &&
 
 // ----- v0.7.14 Windows touch gestures off in fullscreen -----
 {
-    Check(TouchGestureLogic.Values.Count == 4
+    Check(TouchGestureLogic.Values.Count == 21
           && TouchGestureLogic.Values.Any(
               v => v.Name == "TouchGestureSetting")
           && TouchGestureLogic.Values.Any(
@@ -2323,8 +2324,33 @@ Check(InkDynamics.FingerPressure(0) == 0.5 &&
           && TouchGestureLogic.Values.Any(
               v => v.Name == "FourFingerSlideEnabled")
           && TouchGestureLogic.Values.Any(
-              v => v.Name == "AllowEdgeSwipe"),
-          "gestures: touchscreen+touchpad+edge switches covered");
+              v => v.Name == "ThreeFingerTapEnabled")
+          && TouchGestureLogic.Values.Any(
+              v => v.Name == "FourFingerTapEnabled")
+          && TouchGestureLogic.Values.Any(
+              v => v.Name == "AllowEdgeSwipe")
+          && TouchGestureLogic.Values.Any(
+              v => v.Name == "TwoFingerTapEnabled")
+          && TouchGestureLogic.Values.Any(
+              v => v.Name == "TouchMode_hold")
+          && TouchGestureLogic.Values.Any(
+              v => v.Name == "Left_Edgy_Enabled")
+          && TouchGestureLogic.Values.Any(
+              v => v.Name == "ContactVisualization")
+          && TouchGestureLogic.Values.Any(
+              v => v.Name == "GestureVisualization")
+          && TouchGestureLogic.Values.Any(
+              v => v.Name == "DisableTLCorner"
+                   && v.DisabledValue == 1),
+          "gestures: all disturbing switches covered");
+    Check(TouchGestureLogic.Values.Single(
+              v => v.Name == "FlickMode").DisabledValue == 3
+          && TouchGestureLogic.Values.Single(
+              v => v.Name == "HoldMode").DisabledValue == 3
+          && TouchGestureLogic.KeepsEssentialPen
+          && TouchGestureLogic.Values
+              .Select(v => v.Id).Distinct().Count() == 21,
+          "gestures: pen flick/hold=3, essential pen kept, unique");
     Check(TouchGestureLogic.DisabledValue == 0
           && TouchGestureLogic.ShouldDisable(1)
           && !TouchGestureLogic.ShouldRestore(1)
@@ -2352,12 +2378,72 @@ Check(InkDynamics.FingerPressure(0) == 0.5 &&
         .ToHashSet();
     var remaining = TouchGestureLogic.RemainingAfterRestore(
         mixed, failedIds);
-    Check(remaining.Count == 3
+    Check(remaining.Count == 20
           && remaining.All(e => e.Name != "AllowEdgeSwipe"),
           "gestures: denied never-changed value leaves journal");
     Check(TouchGestureLogic.RemainingAfterRestore(
               mixed, new HashSet<string>()).Count == 0,
           "gestures: successful restore clears journal");
+    // Audit additions: documented switches only.
+    Check(TouchGestureLogic.Values.Any(
+              v => v.Name == "DualPressAndHold_Enabled"
+                   && v.DisabledValue == 0 && v.EnabledValue == 1)
+          && TouchGestureLogic.Values.Any(
+              v => v.Name == "DisableBRCorner"
+                   && v.DisabledValue == 1 && v.EnabledValue == 0)
+          && TouchGestureLogic.Values.Any(
+              v => v.Name == "PenWorkspaceButtonDesiredVisibility"
+                   && v.DisabledValue == 0 && v.EnabledValue == 1),
+          "gestures: dual-hold/BR-corner/pen-workspace covered");
+    // Essential pen/touch/pinch guard: every forbidden switch
+    // absent by name (TouchGate/MultiTouch would kill input,
+    // Zoom/Pan are the teacher's in-app touchpad pinch/scroll,
+    // Erase/RightMask are pen eraser/barrel, BL corner is
+    // undocumented), and no FlickCommands QWORD key.
+    Check(TouchGestureLogic.KeepsEssentialPen
+          && TouchGestureLogic.ForbiddenNames.All(
+              n => TouchGestureLogic.Values.All(v => v.Name != n))
+          && TouchGestureLogic.Values.All(
+              v => !v.KeyPath.Contains("FlickCommands")),
+          "gestures: essential pen/touch/pinch never blocked");
+    // Permanent block covers ALL categories/values, with the
+    // right target each way (Disable* 1/0, Wisp modes 3/1,
+    // GestureVisualization bitmask 0/31, plain switches 0/1).
+    Check(TouchGestureLogic.PermanentValues.Count
+              == TouchGestureLogic.Values.Count
+          && TouchGestureLogic.Categories.All(
+              c => TouchGestureLogic.PermanentValues.Any(
+                  v => v.Category == c))
+          && TouchGestureLogic.Categories.Count == 8
+          && TouchGestureLogic.Values.All(v =>
+              TouchGestureLogic.PermanentTarget(v, true)
+                  == v.DisabledValue
+              && TouchGestureLogic.PermanentTarget(v, false)
+                  == v.EnabledValue)
+          && TouchGestureLogic.PermanentTarget(
+              TouchGestureLogic.Values.Single(
+                  v => v.Name == "GestureVisualization"),
+              false) == 31
+          && TouchGestureLogic.PermanentTarget(
+              TouchGestureLogic.Values.Single(
+                  v => v.Name == "DisableBRCorner"), true) == 1
+          && TouchGestureLogic.PermanentTarget(
+              TouchGestureLogic.Values.Single(
+                  v => v.Name == "FlickMode"), false) == 1,
+          "gestures: permanent block all categories, targets exact");
+    // Permanent choice during a hold survives hold restore:
+    // journal entry repointed at the permanent target.
+    var holdJournal = TouchGestureLogic.Values.Select(v =>
+        new GestureJournalEntry { KeyPath = v.KeyPath, Name = v.Name,
+            Existed = false, Value = 0, Changed = true }).ToList();
+    var flick = TouchGestureLogic.Values.Single(
+        v => v.Name == "FlickMode");
+    Check(TouchGestureLogic.ApplyPermanentToJournal(
+              holdJournal, flick, 3)
+          && holdJournal.Single(e => e.Name == "FlickMode")
+              is { Existed: true, Value: 3, Changed: true }
+          && TouchGestureLogic.JournalValid(holdJournal),
+          "gestures: permanent target folded into hold journal");
     // 3+ erase rule unchanged by gesture work.
     Check(!PalmLogic.IsPalm(2, 40, false)
           && PalmLogic.IsPalm(3, 40, false),
@@ -2380,8 +2466,8 @@ Check(InkDynamics.FingerPressure(0) == 0.5 &&
     // Both rub together from re-anchored pair -> erase.
     mis.Move("touch", 1, 190, 112, 280);
     mis.Move("stylus", 2, 242, 112, 280);
-    Check(mis.TwoFingerRubQualified(),
-          "v0.7.15 rub: both travel together erases");
+    Check(!mis.TwoFingerRubQualified(),
+          "palm-cluster: both travel together still never erases");
     // Opposite directions (pinch) -> no erase.
     var pinch = new InkPointerTracker();
     pinch.Down("touch", 1, 100, 100, 0);
@@ -2663,8 +2749,10 @@ Check(PinchZoomLogic.Factor(200,400)==1.22, "pinch factor clamped");
     var low = SinglePalmClassifier.ThresholdsFor(PalmSensitivity.Low);
     var med = SinglePalmClassifier.ThresholdsFor(PalmSensitivity.Medium);
     var high = SinglePalmClassifier.ThresholdsFor(PalmSensitivity.High);
-    Check(low.EnterDip > med.EnterDip && med.EnterDip > high.EnterDip
-          && med.ExitDip < med.EnterDip && med.MinSamples == 3
+    Check(low.EnterDip > med.EnterDip && med.EnterDip == high.EnterDip
+          && Math.Abs(med.EnterDip - 30 * PalmAreaModule.FallbackDipPerMm) < 0.01
+          && Math.Abs(med.ExitDip - 20 * PalmAreaModule.FallbackDipPerMm) < 0.01
+          && med.ExitDip < med.EnterDip && med.MinSamples == 2
           && high.MinSamples == 2
           && new SinglePalmClassifier().Sensitivity
              == PalmSensitivity.Medium
@@ -2677,96 +2765,114 @@ Check(PinchZoomLogic.Factor(200,400)==1.22, "pinch factor clamped");
     // Rubbing palm heel at Medium: 90 DIP average over 3 frames
     // plus travel qualifies; then size shrinking keeps Palm lock.
     var palm = new SinglePalmClassifier();
-    Check(palm.Begin(1, 90, 100, 100, 0) == SinglePalmIntent.Candidate
-          && palm.Observe(1, 92, 110, 100, 16)
+    Check(palm.Begin(1, 130, 100, 100, 0) == SinglePalmIntent.Candidate
+          && palm.Observe(1, 132, 110, 100, 16)
              == SinglePalmIntent.Candidate
-          && palm.Observe(1, 88, 122, 100, 32)
+          && palm.Observe(1, 128, 126, 100, 32)
              == SinglePalmIntent.Palm
           && palm.Observe(1, 40, 140, 100, 48)
              == SinglePalmIntent.Palm
           && palm.Diagnostic().Contains("avgSize=")
-          && palm.Diagnostic().Contains("sensitivity=Medium"),
+          && palm.Diagnostic().Contains("sensitivity=Medium")
+          && palm.Diagnostic().Contains("avgMm=")
+          && palm.Diagnostic().Contains("zone=")
+          && palm.Diagnostic().Contains("dipPerMm="),
           "singlePalm: averaged large contact + rub = palm, locked");
     Check(palm.End(1) && palm.Intent == SinglePalmIntent.None,
           "singlePalm: lift resets, candidate reported for log");
 
     // Resting palm: huge but stationary never erases.
     var rest = new SinglePalmClassifier();
-    rest.Begin(1, 95, 100, 100, 0);
-    rest.Observe(1, 95, 101, 100, 100);
-    Check(rest.Observe(1, 95, 100, 101, 300)
+    rest.Begin(1, 130, 100, 100, 0);
+    rest.Observe(1, 130, 101, 100, 100);
+    Check(rest.Observe(1, 130, 100, 101, 300)
           == SinglePalmIntent.Candidate,
           "singlePalm: resting large contact never erases");
 
     // Flat finger writing (55 DIP) locks Writer by travel; later
     // flattening to 95 in the same contact never switches.
     var flat = new SinglePalmClassifier();
-    flat.Begin(1, 55, 0, 0, 0);
-    flat.Observe(1, 56, 14, 0, 16);
-    Check(flat.Observe(1, 55, 28, 0, 32) == SinglePalmIntent.Writer
-          && flat.Observe(1, 95, 60, 0, 64)
+    flat.Begin(1, 65, 0, 0, 0);
+    flat.Observe(1, 66, 14, 0, 16);
+    Check(flat.Observe(1, 65, 28, 0, 32) == SinglePalmIntent.Writer
+          && flat.Observe(1, 140, 60, 0, 64)
              == SinglePalmIntent.Writer
-          && flat.Observe(1, 95, 90, 0, 96)
+          && flat.Observe(1, 140, 90, 0, 96)
              == SinglePalmIntent.Writer,
           "singlePalm: flat finger writes, intent lock holds");
 
     // Adopted established writer: huge size from the first touch
     // frame still never becomes a palm.
     var adopted = new SinglePalmClassifier();
-    Check(adopted.Begin(1, 95, 0, 0, 0,
+    Check(adopted.Begin(1, 130, 0, 0, 0,
                         writerAlreadyEstablished: true)
           == SinglePalmIntent.Writer
-          && adopted.Observe(1, 95, 40, 0, 32)
+          && adopted.Observe(1, 130, 40, 0, 32)
              == SinglePalmIntent.Writer,
           "singlePalm: established writer never switches");
 
     // One size spike cannot qualify (multi-frame average), and
     // hysteresis keeps/drops the candidate at the exit threshold.
     var spike = new SinglePalmClassifier();
-    spike.Begin(1, 130, 0, 0, 0);
-    spike.Observe(1, 40, 4, 0, 16); // avg 85: candidate
-    Check(spike.Observe(1, 40, 8, 0, 32)
-          == SinglePalmIntent.Candidate // avg 70 > exit 62: held
-          && spike.Observe(1, 40, 12, 0, 48)
-             == SinglePalmIntent.Undecided, // avg 40 < exit: dropped
+    spike.Begin(1, 190, 0, 0, 0);
+    spike.Observe(1, 60, 4, 0, 16); // avg 125: candidate
+    Check(spike.Observe(1, 60, 8, 0, 32)
+          == SinglePalmIntent.Candidate // avg 103 > exit: held
+          && spike.Observe(1, 60, 12, 0, 48)
+             == SinglePalmIntent.Undecided, // avg 60 < exit 76: dropped
           "singlePalm: spike averaged out, hysteresis exit");
 
     // Ambiguous size (70) travelling far locks Writer; unknown
     // size (0) also locks Writer and late size cannot switch.
     var amb = new SinglePalmClassifier();
-    amb.Begin(1, 70, 0, 0, 0);
-    amb.Observe(1, 70, 40, 0, 16);
-    Check(amb.Observe(1, 70, 80, 0, 32) == SinglePalmIntent.Writer
-          && amb.Observe(1, 95, 120, 0, 48)
+    amb.Begin(1, 95, 0, 0, 0);
+    amb.Observe(1, 95, 40, 0, 16);
+    Check(amb.Observe(1, 95, 80, 0, 32) == SinglePalmIntent.Writer
+          && amb.Observe(1, 140, 120, 0, 48)
              == SinglePalmIntent.Writer,
           "singlePalm: ambiguous long contact locks writer");
     var unknown = new SinglePalmClassifier();
     unknown.Begin(1, 0, 0, 0, 0);
     Check(unknown.Observe(1, 0, 30, 0, 16)
           == SinglePalmIntent.Writer
-          && unknown.Observe(1, 95, 60, 0, 32)
+          && unknown.Observe(1, 140, 60, 0, 32)
              == SinglePalmIntent.Writer,
           "singlePalm: size-less board writes, late size ignored");
+    // Ambiguous 20-30 mm (dipPerMm=1: DIP == mm here): steady
+    // 25 mm writing stays writer-side; 15 -> 29 mm ramp + rub
+    // proves a settling palm.
+    var steadyAmb = new SinglePalmClassifier();
+    steadyAmb.Begin(1, 25, 0, 0, 0, dipPerMm: 1);
+    steadyAmb.Observe(1, 25, 10, 0, 16);
+    Check(steadyAmb.Observe(1, 25, 20, 0, 32)
+          != SinglePalmIntent.Palm,
+          "singlePalm: steady ambiguous 25mm never erases");
+    var rampAmb = new SinglePalmClassifier();
+    rampAmb.Begin(1, 15, 0, 0, 0, dipPerMm: 1);
+    rampAmb.Observe(1, 29, 10, 0, 16);
+    Check(rampAmb.Observe(1, 29, 20, 0, 32)
+          == SinglePalmIntent.Palm,
+          "singlePalm: ambiguous ramp+rub proves palm");
 
     // Suppression: second contact / stylus writing / non-ink tool
     // never qualify a large rubbing contact.
     var supp = new SinglePalmClassifier();
-    supp.Begin(1, 90, 0, 0, 0);
-    supp.Observe(1, 90, 12, 0, 16, contactCount: 2);
-    Check(supp.Observe(1, 90, 24, 0, 32, contactCount: 2)
+    supp.Begin(1, 130, 0, 0, 0);
+    supp.Observe(1, 130, 12, 0, 16, contactCount: 2);
+    Check(supp.Observe(1, 130, 24, 0, 32, contactCount: 2)
           != SinglePalmIntent.Palm
-          && supp.Observe(1, 90, 36, 0, 48, stylusWriting: true)
+          && supp.Observe(1, 130, 36, 0, 48, stylusWriting: true)
              != SinglePalmIntent.Palm
-          && supp.Observe(1, 90, 48, 0, 64, inkTool: false)
+          && supp.Observe(1, 130, 48, 0, 64, inkTool: false)
              != SinglePalmIntent.Palm,
           "singlePalm: multi/stylus/non-ink never qualify");
 
-    // Sensitivity: 70 DIP rub qualifies only at High; 90 DIP rub
-    // does not qualify at Low (needs 96 average + longer rub).
+    // Sensitivity: 120 DIP (32mm) rub qualifies at High with
+    // 2 samples; 90 DIP (24mm ambiguous, steady) never at Low.
     var hi = new SinglePalmClassifier
         { Sensitivity = PalmSensitivity.High };
-    hi.Begin(1, 70, 0, 0, 0);
-    Check(hi.Observe(1, 70, 16, 0, 16) == SinglePalmIntent.Palm,
+    hi.Begin(1, 120, 0, 0, 0);
+    Check(hi.Observe(1, 120, 22, 0, 16) == SinglePalmIntent.Palm,
           "singlePalm: High sensitivity qualifies smaller palm");
     var lo = new SinglePalmClassifier
         { Sensitivity = PalmSensitivity.Low };
@@ -3135,8 +3241,8 @@ Check(CompassGesture.DecideRelease(
     long GiB = HardwareProfile.GiB;
     var weak = HardwareProfile.For(tier: 2, ramBytes: 4 * GiB, logicalCores: 8);
     var strong = HardwareProfile.For(tier: 2, ramBytes: 16 * GiB, logicalCores: 20);
-    Check(weak.IsWeak && !strong.IsWeak,
-          "profile: 4GB Tier2 UHD weak, 16GB Tier2 strong");
+    Check(!weak.IsWeak && !strong.IsWeak && !weak.IsMid && !strong.IsMid,
+          "onepath: 4GB and 16GB get the same single path, no mode");
     Check(HardwareProfile.IsWeakHardware(2, 6 * GiB, 8)
           && !HardwareProfile.IsWeakHardware(2, 6 * GiB + 1, 8),
           "profile: RAM threshold is 6 GiB on Tier 2");
@@ -3153,62 +3259,74 @@ Check(CompassGesture.DecideRelease(
           && HardwareProfile.IsWeakHardware(0, 0, 0),
           "profile: unknown RAM/cores fail open to strong");
     // Weak: vector-only ink, Linear page, no shadow/animation.
-    Check(weak.InkSupersampleFactor(2) == 1.0
-          && weak.InkBitmapBudgetPixels == 0
-          && !InkSupersample.PlanFor(200, 40, 3.2, 2,
-                 weak.InkSupersampleFactorCap).UseBitmap,
-          "weak: committed ink vector-only even on Tier 2");
+    Check(weak.InkSupersampleFactor(2) == 2.0
+          && weak.InkBitmapBudgetPixels == 6_000_000
+          && InkSupersample.PlanFor(200, 40, 3.2, 2,
+                 weak.InkSupersampleFactorCap).UseBitmap
+          && weak.InkSupersampleFactor(0) == 2.0,
+          "onepath: 2x supersample small budget on every tier");
     Check(RenderPolicy.ScalingFor(2, interacting: false,
+              weak.PageScalingAlwaysLinear) == PageScaling.HighQuality
+          && RenderPolicy.ScalingFor(2, interacting: true,
               weak.PageScalingAlwaysLinear) == PageScaling.Linear
           && !RenderPolicy.ToolbarShadowEnabled(2, weak.IsWeak)
           && !weak.ShadowsEnabled && !weak.AnimationsEnabled
-          && weak.PrefetchNeighbors && weak.PrefetchNextPreviewOnly,
-          "weak: Linear/shadow/animation off, next-preview prefetch on");
+          && weak.PrefetchNeighbors && weak.PrefetchNextPreviewOnly
+          && !strong.PrefetchNextPreviewOnly,
+          "audit: RAM-weak prefetch preview-only, quality same");
     Eq(RenderPolicy.CacheRenderAtScale(1.5, weak.ToolbarCacheMaxScale), 1,
        "weak: toolbar cache RenderAtScale capped at 1");
-    Check(weak.SupersampleUpgradeDelayMs > PerfPolicy.SupersampleUpgradeDelayMs
-          && weak.SupersampleUpgradeBatch == 1
-          && weak.AutosaveDelayMs == 600 && weak.AutosaveMaxDelayMs == 3000
-          && weak.ThumbnailMaxPerLoad == 150
-          && weak.EraseBudgetScale == 0.75,
-          "weak: deferred work later/smaller, autosave less often");
+    Check(weak.SupersampleUpgradeDelayMs == 800
+          && weak.SupersampleUpgradeBatch == 2
+          && weak.AutosaveDelayMs == 1000 && weak.AutosaveMaxDelayMs == 6000
+          && weak.ThumbnailMaxPerLoad == 300
+          && weak.EraseBudgetScale == 0.85,
+          "onepath: deferred work/autosave timing identical for all");
     Check(weak.GcHeapHardLimitBytes == 4 * GiB * 30 / 100
           && strong.GcHeapHardLimitBytes == 0
           && HardwareProfile.For(0, 0, 8).GcHeapHardLimitBytes == 0,
-          "weak: GC heap limit 30% RAM, strong/unknown untouched");
+          "audit: GC cap only on measured RAM weakness/x86");
+    Check(weak.MeasuredWeak && !strong.MeasuredWeak
+          && !weak.IsWeak && !strong.IsWeak
+          && HardwareProfile.IsRamWeak(1, 8 * GiB)
+          && !HardwareProfile.IsRamWeak(2, 8 * GiB)
+          && !HardwareProfile.IsRamWeak(2, 0),
+          "audit: MeasuredWeak honest, quality IsWeak stays false");
     // Strong: every pre-profile constant, verbatim.
-    Check(strong.InkSupersampleFactor(2) == 3.0
-          && strong.InkBitmapBudgetPixels == InkSupersample.MaxCanvasPixels
-          && !strong.PageScalingAlwaysLinear && strong.ShadowsEnabled
-          && strong.AnimationsEnabled && strong.PrefetchNeighbors
-          && strong.ToolbarCacheMaxScale == 2.0
-          && strong.PageRenderOvershoot == 1.15
-          && strong.PageRenderMaxWidthPx == 6500
-          && strong.PageRenderMaxPixels == 16_000_000
-          && strong.PageRenderMaxDpi == 420
-          && strong.ThumbnailTargetWidthPx == 260
-          && strong.ThumbnailMaxPerLoad == int.MaxValue
-          && strong.SupersampleUpgradeDelayMs
-                 == PerfPolicy.SupersampleUpgradeDelayMs
-          && strong.SupersampleUpgradeBatch
-                 == PerfPolicy.SupersampleUpgradeBatch
-          && strong.AutosaveDelayMs == 150
-          && strong.AutosaveMaxDelayMs == 1000
-          && strong.RenderDelayMs == 220
-          && strong.GlassSampleThrottleMs == 150
-          && strong.ClockSampleThrottleMs == 120
-          && strong.EraseBudgetScale == 1.0,
-          "strong: profile reproduces every old constant exactly");
+    Check(strong.InkSupersampleFactor(2) == 2.0
+          && strong.InkBitmapBudgetPixels == 6_000_000
+          && !strong.PageScalingAlwaysLinear && !strong.ShadowsEnabled
+          && !strong.AnimationsEnabled && strong.PrefetchNeighbors
+          && strong.ToolbarCacheMaxScale == 1.0
+          && strong.PageRenderOvershoot == 1.0
+          && strong.PageRenderMaxWidthPx == 4200
+          && strong.PageRenderMaxPixels == 8_000_000
+          && strong.PageRenderMaxDpi == 300
+          && strong.ThumbnailTargetWidthPx == 200
+          && strong.ThumbnailMaxPerLoad == 300
+          && strong.SupersampleUpgradeDelayMs == 800
+          && strong.SupersampleUpgradeBatch == 2
+          && strong.AutosaveDelayMs == 1000
+          && strong.AutosaveMaxDelayMs == 6000
+          && strong.RenderDelayMs == 300
+          && strong.GlassSampleThrottleMs == 600
+          && strong.ClockSampleThrottleMs == 400
+          && strong.EraseBudgetScale == 0.85
+          && strong.InkBitmapBudgetPixels == weak.InkBitmapBudgetPixels
+          && strong.PageRenderMaxPixels == weak.PageRenderMaxPixels
+          && strong.AutosaveDelayMs == weak.AutosaveDelayMs
+          && strong.ThumbnailByteBudget == weak.ThumbnailByteBudget,
+          "onepath: identical quality/budgets/timing weak and strong");
     var mid = HardwareProfile.For(2, 8 * GiB, 8);
     var mid86 = HardwareProfile.For(2, 16 * GiB, 20, isX86: true);
-    Check(mid.IsMid && !mid.IsWeak && mid.PageRenderMaxPixels == 12_000_000
+    Check(!mid.IsMid && !mid.IsWeak && mid.PageRenderMaxPixels == 8_000_000
           && mid.InkSupersampleFactorCap == 2.0
           && mid.ThumbnailByteBudget == 48L * 1024 * 1024,
-          "mid: 8GB Tier2 capped, not weak, not full strong");
-    Check(mid86.IsMid && mid86.GcHeapHardLimitBytes == GiB
-          && !strong.IsMid && strong.ThumbnailByteBudget == 64L * 1024 * 1024
-          && weak.ThumbnailByteBudget == 32L * 1024 * 1024,
-          "mid: x86 capped even on 16GB; thumbnail budgets set");
+          "onepath: 8GB Tier2 same path, no mid mode");
+    Check(!mid86.IsMid && mid86.GcHeapHardLimitBytes == GiB
+          && strong.ThumbnailByteBudget == 48L * 1024 * 1024
+          && weak.ThumbnailByteBudget == 48L * 1024 * 1024,
+          "onepath: x86 GC safety cap only; thumbnail budget same");
     var tel = new FrameTelemetry(100);
     for (int i = 1; i <= 100; i++) tel.Record(i);
     tel.Record(double.NaN); tel.Record(-5);
@@ -3217,22 +3335,20 @@ Check(CompassGesture.DecideRelease(
           "telemetry: ring buffer p50/p95, junk rejected");
     // Page render DPI: fit-width A4 on a 1920 board, then deep zoom.
     double fit = 1920.0 / 595;
-    Check(strong.PageRenderDpi(595, 842, fit, 1.0) == 275
-          && weak.PageRenderDpi(595, 842, fit, 1.0) == 250,
-          "page DPI fit-width A4: strong 275, weak 250");
-    Check(strong.PageRenderDpi(595, 842, 10, 1.0) == 400
-          && weak.PageRenderDpi(595, 842, 10, 1.0) <= 250
-          && weak.PageRenderDpi(595, 842, 10, 1.0)
-             < strong.PageRenderDpi(595, 842, 10, 1.0),
-          "page DPI deep zoom: weak capped well below strong");
+    Check(strong.PageRenderDpi(595, 842, fit, 1.0) == 225
+          && weak.PageRenderDpi(595, 842, fit, 1.0) == 225,
+          "page DPI fit-width A4: strong 225, weak 225");
+    Check(strong.PageRenderDpi(595, 842, 10, 1.0)
+             == weak.PageRenderDpi(595, 842, 10, 1.0),
+          "onepath: page DPI deep zoom identical weak and strong");
     Check(strong.PageRenderDpi(0, 842, fit, 1.0) == 150
           && weak.PageRenderDpi(double.NaN, 842, fit, 1.0) == 150,
           "page DPI degenerate input safe");
     // Thumbnails.
-    Check(strong.ThumbnailDpi(595) == 31 && weak.ThumbnailDpi(595) == 19
-          && strong.ThumbnailDpi(960) == 24 && weak.ThumbnailDpi(960) == 12
-          && strong.ThumbnailDpi(100) == 150 && weak.ThumbnailDpi(100) == 90,
-          "thumbnail DPI: weak smaller target and clamps");
+    Check(strong.ThumbnailDpi(595) == weak.ThumbnailDpi(595)
+          && strong.ThumbnailDpi(960) == weak.ThumbnailDpi(960)
+          && strong.ThumbnailDpi(100) == weak.ThumbnailDpi(100),
+          "onepath: thumbnail DPI identical weak and strong");
     // Erase budget scale + factor cap guards.
     Eq(EraseBudgetPolicy.BudgetMs(2, false, 16.7, 0.75),
        EraseBudgetPolicy.BudgetMs(2, false, 16.7) * 0.75,
@@ -3245,8 +3361,8 @@ Check(CompassGesture.DecideRelease(
        "erase budget NaN scale safe");
     Check(InkSupersample.EffectiveFactor(2, 1.0) == 1.0
           && InkSupersample.EffectiveFactor(2, 1.5) == 1.5
-          && InkSupersample.EffectiveFactor(2, double.NaN) == 3.0
-          && InkSupersample.EffectiveFactor(0, 3.0) == 1.0,
+          && InkSupersample.EffectiveFactor(2, double.NaN) == 2.0
+          && InkSupersample.EffectiveFactor(0, 3.0) == 2.0,
           "supersample effective factor = min(tier, cap), guarded");
     Check(weak.ShapePreviewImmediate && strong.ShapePreviewImmediate,
           "shape preview immediate on weak and strong, never deferred");
@@ -3291,9 +3407,9 @@ Check(CompassGesture.DecideRelease(
           && ShapePreviewLogic.ShouldRecognize(70, 0, 8, 4)
           && !ShapePreviewLogic.ShouldRecognize(1000, 0, 3, 0),
           "intelligent preview: recognition cadence, path unthrottled");
-    Check(weak.Describe().Contains("Weak-PC")
-          && strong.Describe().Contains("Strong"),
-          "profile describe names the chosen mode");
+    Check(weak.Describe().Contains("one-path")
+          && strong.Describe().Contains("one-path"),
+          "onepath: describe shows one-path on every PC");
 }
 
 // ----- Weak-PC shape preview + tool tap (v1.0.5 report) -----
@@ -3332,8 +3448,8 @@ Check(CompassGesture.DecideRelease(
           && PerfPolicy.ToolClickShouldApply(false, 120),
           "tool click: release of applied press suppressed, keyboard applies");
     Check(!RenderPolicy.ToolbarBitmapCacheEnabled(weakPc: true)
-          && RenderPolicy.ToolbarBitmapCacheEnabled(weakPc: false),
-          "weak: no whole-toolbar BitmapCache re-raster per tap");
+          && !RenderPolicy.ToolbarBitmapCacheEnabled(weakPc: false),
+          "onepath: no whole-toolbar BitmapCache on any PC");
 }
 
 // ----- Phase-1 backend worker protocol/policy -----
@@ -3374,8 +3490,8 @@ Check(CompassGesture.DecideRelease(
           && k1 != OpenSpeedLogic.PptxCacheName(@"C:\Decks\A.pptx", 101, 5, false)
           && k1 != OpenSpeedLogic.PptxCacheName(@"C:\Decks\A.pptx", 100, 6, false)
           && k1 != OpenSpeedLogic.PptxCacheName(@"C:\Decks\A.pptx", 100, 5, true)
-          && k1.EndsWith(".pdf") && k1.StartsWith("pptx7-"),
-          "fast open: PPTX cache key stable, edit/profile reconverts");
+          && k1.EndsWith(".pdf") && k1.StartsWith("pptx8-"),
+          "audit: PPTX cache key stable, edit/weak reconverts");
     // pptx5: decks cached blank/white by older converters are
     // orphaned by the version bump, and a blank/failed conversion
     // is never cached in the first place.
@@ -3479,7 +3595,7 @@ Check(CompassGesture.DecideRelease(
           && PptxLogic.ImageTargetWidth(1200, 800, 960, 960, weakPc: true)
               == 1200
           && PptxLogic.ImageTargetWidth(6000, 3000, 960, 960, weakPc: false)
-              == 6000,
+              == 3840,
           "pptx image: display-size target, original kept when fit");
     int tall = PptxLogic.ImageTargetWidth(2000, 20000, 960, 960,
                                           weakPc: true);
@@ -4558,9 +4674,42 @@ Check(CompassGesture.DecideRelease(
     Check(d.SummaryLine().Contains("shape samples=11")
           && d.SummaryLine().Contains("over50=10"),
           "diagnostics: one-line summary for periodic log");
+    d.ArtefactBump(ToolArtefact.InputLogDropped);
+    d.ArtefactBump(ToolArtefact.InputLogDropped);
+    Check(d.DroppedEvents == 2
+          && d.Artefacts.Of(ToolArtefact.InputLogDropped) == 2
+          && d.SummaryText("p").Contains("dropped diagnostic events=2"),
+          "overall: InputLogDropped counts in summary dropped");
+    d.RecordFrame(21000, inkActive: false, nowMs: 99999);
+    Check(d.IdleGaps == 1 && d.Frames.MaxMs <= 60,
+          "overall: idle gap is not a 21s frame");
     var h = new DiagnosticsStats.Histogram();
     h.Record(double.NaN); h.Record(-1);
     Check(h.Count == 0, "diagnostics: junk histogram values rejected");
+    // About/Settings: all three report files + folder button.
+    Check(DiagnosticsFilesModule.Entries.Length == 3
+          && DiagnosticsFilesModule.Entries[0].FileName
+             == "diagnostics-summary.txt"
+          && DiagnosticsFilesModule.Entries[1].FileName
+             == "diagnostics.log"
+          && DiagnosticsFilesModule.Entries[2].FileName
+             == "error.log",
+          "diagfolder: three report files, summary/log/error");
+    Check(DiagnosticsFilesModule.PathFor(
+              @"C:\Users\T\AppData\Roaming\AnyInk", "error")
+          == Path.Combine(@"C:\Users\T\AppData\Roaming\AnyInk",
+                          "error.log")
+          && DiagnosticsFilesModule.PathFor(@"C:\AnyInk", "junk")
+             == null
+          && DiagnosticsFilesModule.PathFor("", "summary") == null,
+          "diagfolder: path resolves in AppData, junk key null");
+    Check(DiagnosticsFilesModule.ExplorerFolderArgs(
+              @"C:\Users\A B\AppData\Roaming\AnyInk\")
+          == "\"C:\\Users\\A B\\AppData\\Roaming\\AnyInk\""
+          && DiagnosticsFilesModule.PlaceholderText("summary")
+             .Contains("no data yet")
+          && DiagnosticsFilesModule.PlaceholderText("junk") == "",
+          "diagfolder: explorer args quoted, placeholder safe");
 }
 
 // ----- Thickness / pinch / slider-input round -----
@@ -5017,13 +5166,13 @@ Check(new InkSettings { ThumbEraserEnabled = true,
           "geometry capture: duplicate modal press never captures mouse");
     Check(GeometryCapturePolicy.CoalesceGeometryRepaint(0, false)
           && GeometryCapturePolicy.CoalesceGeometryRepaint(2, true)
-          && !GeometryCapturePolicy.CoalesceGeometryRepaint(2, false),
-          "geometry capture: repaint coalesced weak/Tier0 only");
+          && GeometryCapturePolicy.CoalesceGeometryRepaint(2, false),
+          "onepath geometry: repaint coalesced on every PC");
     Check(!GeometryCapturePolicy.PopupShadowEnabled(0, false)
           && !GeometryCapturePolicy.PopupShadowEnabled(2, true)
-          && GeometryCapturePolicy.PopupShadowEnabled(1, false)
-          && GeometryCapturePolicy.PopupShadowEnabled(2, false),
-          "geometry capture: popup shadow off Tier0/weak, on strong");
+          && !GeometryCapturePolicy.PopupShadowEnabled(1, false)
+          && !GeometryCapturePolicy.PopupShadowEnabled(2, false),
+          "onepath geometry: popup shadow off on every PC");
 
     // Divider never traps: cancel/release always frees session.
     geo.Press(InputFlavour.Touch, 3);
@@ -5623,18 +5772,17 @@ Check(new InkSettings { ThumbEraserEnabled = true,
     Check(Math.Abs(scaled.ColumnY - (200 - 32 * 0.667 - 4 * 0.667)) < 0.01,
           "table corner: placement follows UiScale");
 
-    // Selection bar: only double-tap existing non-stamp shape.
+    // Selection bar: select/double-tap existing non-stamp shape.
     var barShape = new Stroke { Kind = ShapeKind.Rectangle,
         Points = { new InkPoint(100,100), new InkPoint(300,200) } };
     var bar = SelectionBarModule.For(
         SelectionBarModule.IsEligible(new[]{barShape}, ToolKind.Shapes), true);
-    Check(bar.Copy && bar.FlipLeft && bar.FlipRight
-          && bar.FlipUp && bar.FlipDown
-          && bar.Delete && bar.Count == 6
+    Check(bar.Copy && bar.Duplicate && bar.Delete && bar.Count == 3
+          && SelectionBarModule.ButtonSize == 32
           && !SelectionBarModule.PastePopupBesideCopyAfterCopy
           && SelectionBarModule.PasteInSelectionBar
           && !SelectionBarModule.HasPasteOnlyBar,
-          "selection bar: double-tap copy/flip-L/R/U/D/delete, no Done");
+          "selection bar: copy+duplicate+delete small buttons");
     Check(SelectionBarModule.AfterCopy
               == SelectionBarModule.CopyPasteSlot.Paste
           && SelectionBarModule.AfterPaste(
@@ -5649,13 +5797,13 @@ Check(new InkSettings { ThumbEraserEnabled = true,
           "copy/paste slot: copy->paste same slot, repeat stays, reset copy");
     Check(SelectionBarModule.For(true, false).Count == 0
           && SelectionBarModule.For(false, true).Count == 0,
-          "selection bar: create/single-select/no selection = hidden");
-    Check(!SelectionBarModule.IsEligible(
-              new[]{new Stroke{Kind=ShapeKind.Freehand}}, ToolKind.Shapes)
-          && !SelectionBarModule.IsEligible(new[]{barShape}, ToolKind.Pen)
-          && SelectionBarModule.SuppressionReason(
-              new[]{barShape}, ToolKind.Pen) == "pen-ink",
-          "selection bar: pen ink/tool suppressed");
+          "selection bar: create/no selection = hidden");
+    Check(SelectionBarModule.IsEligible(
+              new[]{new Stroke{Kind=ShapeKind.Freehand}}, ToolKind.Select)
+          && SelectionBarModule.IsEligible(new[]{barShape}, ToolKind.Pen)
+          && SelectionBarModule.IsEligible(
+              new[]{new Stroke{Kind=ShapeKind.Text, Text="hello"}}, ToolKind.Select),
+          "selection bar: pen ink, shape and text copy eligible");
     Check(!SelectionBarModule.IsEligible(
               new[]{new Stroke{Kind=ShapeKind.Stamp}}, ToolKind.Shapes)
           && !SelectionBarModule.IsEligible(new[]{barShape}, ToolKind.Stamp)
@@ -5670,6 +5818,14 @@ Check(new InkSettings { ThumbEraserEnabled = true,
     Check(!tap.Register(barShape, 2000, 150, 150)
           && !tap.Register(barShape, 2700, 150, 150),
           "double-tap: slow taps do not arm");
+    Check(!SelectionBarModule.ShouldArm(ToolKind.Pointer, true, false)
+          && SelectionBarModule.ShouldArm(ToolKind.Pointer, true, true)
+          && !SelectionBarModule.ShouldArm(ToolKind.Shapes, true, false)
+          && SelectionBarModule.ShouldArm(ToolKind.Shapes, true, true)
+          && SelectionBarModule.ShouldArm(ToolKind.Select, true, false)
+          && SelectionBarModule.ShouldArm(ToolKind.Lasso, true, false)
+          && !SelectionBarModule.ShouldArm(ToolKind.Select, false, true),
+          "selection bar: hidden single-tap, double-tap shows, selection tool immediate");
 
     // Adjacent flip exact touching alignment, original untouched.
     var arrow = new Stroke { Kind = ShapeKind.Arrow,
@@ -6090,6 +6246,223 @@ Check(new InkSettings { ThumbEraserEnabled = true,
           "grid: colour adapts to page fill");
 }
 
+// Polygon + fill bucket (2026-12-26 video quadrilateral)
+{
+    // Quadrilateral A(150,150) B(350,200) C(300,420) D(120,380),
+    // axes origin (100,320): x-axis y=320 cuts it, sub-region
+    // below is a smaller polygon containing tap (220,370).
+    var quad = new Stroke { Kind = ShapeKind.Polygon, Width = 2,
+        Points = { new InkPoint(150,150), new InkPoint(350,200),
+                   new InkPoint(300,420), new InkPoint(120,380) } };
+    var axes2 = new Stroke { Kind = ShapeKind.Axes, Width = 2,
+        Points = { new InkPoint(100,80), new InkPoint(500,320) } };
+    var all = new List<Stroke> { axes2, quad };
+    Check(PolygonFillModule.Contains(
+              PolygonFillModule.Outline(quad), 230, 280),
+          "polygon: tap inside quadrilateral");
+    Check(!PolygonFillModule.Contains(
+              PolygonFillModule.Outline(quad), 60, 60),
+          "polygon: tap outside quadrilateral");
+    var below = PolygonFillModule.Subregion(quad, all, 220, 370);
+    Check(below is { Count: >= 3 }
+          && below.All(p => p.Y >= 319.9)
+          && PolygonFillModule.Area(below)
+             < PolygonFillModule.Area(PolygonFillModule.Outline(quad)),
+          "bucket: sub-region below x-axis only");
+    var above = PolygonFillModule.Subregion(quad, all, 230, 220);
+    Check(above is { Count: >= 3 } && above.All(p => p.Y <= 320.1),
+          "bucket: sub-region above x-axis only");
+    // Diagonal corner-to-corner splits; segment ending inside does not.
+    var diag = new Stroke { Kind = ShapeKind.Line,
+        Points = { new InkPoint(150,150), new InkPoint(300,420) } };
+    var tri = PolygonFillModule.Subregion(quad,
+        new List<Stroke> { quad, diag }, 280, 260);
+    Check(tri is { Count: >= 3 } && PolygonFillModule.Area(tri) < PolygonFillModule.Area(PolygonFillModule.Outline(quad)), "bucket: diagonal sub-triangle");
+    var stub = new Stroke { Kind = ShapeKind.Line,
+        Points = { new InkPoint(150,150), new InkPoint(230,280) } };
+    var whole = PolygonFillModule.Subregion(quad,
+        new List<Stroke> { quad, stub }, 220, 370);
+    Check(whole is { Count: 4 },
+          "bucket: segment ending inside does not split");
+    Check(PolygonFillModule.TargetAt(all, 220, 370) == quad
+          && PolygonFillModule.TargetAt(all, 40, 40) == null,
+          "bucket: target smallest containing / miss");
+    // Portion-wise fill: oval + rectangle overlap = 3 portions.
+    var oval = new Stroke { Kind = ShapeKind.Ellipse, Width = 2,
+        Points = { new InkPoint(100,100), new InkPoint(300,400) } };
+    var rect2 = new Stroke { Kind = ShapeKind.Rectangle, Width = 2,
+        Points = { new InkPoint(200,250), new InkPoint(400,450) } };
+    var overlapAll = new List<Stroke> { oval, rect2 };
+    var ovalOnly = PolygonFillModule.Portion(overlapAll, 150, 180);
+    var bothPart = PolygonFillModule.Portion(overlapAll, 260, 320);
+    var rectOnly = PolygonFillModule.Portion(overlapAll, 360, 400);
+    Check(ovalOnly is { Count: >= 3 }
+          && PolygonFillModule.Contains(ovalOnly, 150, 180)
+          && !PolygonFillModule.Contains(ovalOnly, 260, 320)
+          && !PolygonFillModule.Contains(ovalOnly, 360, 400),
+          "portion: oval-only tap colours oval portion only");
+    Check(bothPart is { Count: >= 3 }
+          && PolygonFillModule.Contains(bothPart, 260, 320)
+          && !PolygonFillModule.Contains(bothPart, 150, 180)
+          && !PolygonFillModule.Contains(bothPart, 360, 400)
+          && PolygonFillModule.Area(bothPart)
+             < PolygonFillModule.Area(PolygonFillModule.Outline(rect2)),
+          "portion: overlap tap colours overlap portion only");
+    Check(rectOnly is { Count: >= 3 }
+          && PolygonFillModule.Contains(rectOnly, 360, 400)
+          && !PolygonFillModule.Contains(rectOnly, 260, 320)
+          && !PolygonFillModule.Contains(rectOnly, 150, 180),
+          "portion: rectangle-only tap colours rectangle portion only");
+    double portionSum = PolygonFillModule.Area(ovalOnly!)
+        + PolygonFillModule.Area(bothPart!)
+        + PolygonFillModule.Area(rectOnly!);
+    double unionArea = PolygonFillModule.Area(
+            PolygonFillModule.Outline(oval))
+        + PolygonFillModule.Area(PolygonFillModule.Outline(rect2))
+        - PolygonFillModule.Area(bothPart!);
+    Check(Math.Abs(portionSum - unionArea) < unionArea * 0.02,
+          "portion: three portions tile the union, no overlap/gap");
+    Check(PolygonFillModule.Portion(overlapAll, 50, 50) == null,
+          "portion: tap outside both = no fill");
+    // Nested shape: annulus portion has a hole; inner tap is inner.
+    var outerBox = new Stroke { Kind = ShapeKind.Rectangle,
+        Points = { new InkPoint(100,100), new InkPoint(400,400) } };
+    var innerBox = new Stroke { Kind = ShapeKind.Rectangle,
+        Points = { new InkPoint(200,200), new InkPoint(300,300) } };
+    var nested = new List<Stroke> { outerBox, innerBox };
+    var annulus = PolygonFillModule.Portion(nested, 150, 150);
+    var innerPart = PolygonFillModule.Portion(nested, 250, 250);
+    Check(annulus is { Count: >= 3 }
+          && PolygonFillModule.Contains(annulus, 150, 150)
+          && !PolygonFillModule.Contains(annulus, 250, 250)
+          && Math.Abs(PolygonFillModule.Area(annulus) - 80000) < 1,
+          "portion: nested annulus excludes inner hole");
+    Check(innerPart is { Count: >= 3 }
+          && Math.Abs(PolygonFillModule.Area(innerPart) - 10000) < 1,
+          "portion: nested inner tap colours inner only");
+    // Free transform: corner/edge distort, not fixed scale.
+    var freeBox = (100.0, 100.0, 300.0, 300.0);
+    // Physical palm area: 20mm writer, 30mm+ palm (incl.
+    // >140mm), 20-30mm ambiguous writer unless ramp+rub.
+    Check(PalmAreaModule.Zone(15) == PalmAreaZone.Writer
+          && PalmAreaModule.Zone(20) == PalmAreaZone.Writer
+          && PalmAreaModule.Zone(25) == PalmAreaZone.Ambiguous
+          && PalmAreaModule.Zone(30) == PalmAreaZone.Palm
+          && PalmAreaModule.Zone(160) == PalmAreaZone.Palm
+          && PalmAreaModule.Zone(0) == PalmAreaZone.Unknown,
+          "palmArea: 20mm writer, 30mm+ palm zones");
+    double boardDipPerMm = PalmAreaModule.DipPerMmFromPhysical(
+        3840, 1428, 3.0); // 65in 4K board at 300% scale
+    Check(Math.Abs(boardDipPerMm - 0.896) < 0.01
+          && PalmAreaModule.ZoneForDip(17, boardDipPerMm)
+             == PalmAreaZone.Writer
+          && PalmAreaModule.ZoneForDip(22, boardDipPerMm)
+             == PalmAreaZone.Ambiguous
+          && PalmAreaModule.ZoneForDip(28, boardDipPerMm)
+             == PalmAreaZone.Palm
+          && double.IsNaN(PalmAreaModule.DipPerMmFromPhysical(
+                 1920, 0, 1))
+          && PalmAreaModule.SanitizeDipPerMm(double.NaN)
+             == PalmAreaModule.FallbackDipPerMm,
+          "palmArea: actual panel DPI/scale conversion");
+    // Multitouch (dipPerMm=1: DIP == mm): small fingers/pen
+    // write together, large palm/fist erases.
+    Check(MultiTouchModule.Classify(false, 15, false, 1)
+          == MultiTouchRole.Writer, "multi 15mm finger writes");
+    Check(MultiTouchModule.Classify(false, 20, false, 1)
+          == MultiTouchRole.Writer, "multi 20mm finger writes");
+    Check(MultiTouchModule.Classify(false, 25, false, 1)
+          == MultiTouchRole.Writer,
+          "multi ambiguous 25mm writes at landing");
+    Check(MultiTouchModule.Classify(false, 30, false, 1)
+          == MultiTouchRole.PalmEraser, "multi 30mm palm erases");
+    Check(MultiTouchModule.Classify(false, 160, false, 1)
+          == MultiTouchRole.PalmEraser,
+          "multi >140mm still palm erases");
+    Check(MultiTouchModule.Classify(true, 120, false, 1)
+          == MultiTouchRole.Writer, "multi pen always writes");
+    Check(MultiTouchModule.Classify(false, 0, false, 1)
+          == MultiTouchRole.Writer, "multi unknown size writes");
+    Check(MultiTouchModule.Classify(false, 15, true, 1)
+          == MultiTouchRole.ToolEraser, "multi eraser tool erases");
+    Check(MultiTouchModule.ShouldUpgradeToPalm(35, 3, 5, 200, 1, 15),
+          "multi palm size ramp upgrades tentative writer");
+    Check(!MultiTouchModule.ShouldUpgradeToPalm(35, 3, 80, 200, 1, 15),
+          "multi established writer never upgrades");
+    Check(MultiTouchModule.ShouldUpgradeToPalm(25, 3, 20, 200, 1, 15),
+          "multi ambiguous ramp+rub upgrades to palm");
+    Check(!MultiTouchModule.ShouldUpgradeToPalm(25, 3, 20, 200, 1, 25),
+          "multi steady ambiguous finger never upgrades");
+    Check(!MultiTouchModule.ShouldUpgradeToPalm(25, 3, 2, 200, 1, 15),
+          "multi ambiguous ramp without rub never upgrades");
+    Check(!MultiTouchModule.ShouldUpgradeToPalm(18, 3, 5, 200, 1, 15),
+          "multi writer-size contact never upgrades");
+    Check(MultiTouchModule.PalmEraseRadiusDip(40, 1) == 20
+          && MultiTouchModule.PalmEraseRadiusDip(200, 1) == 28
+          && MultiTouchModule.PalmEraseRadiusDip(10, 1) == 12,
+          "multi palm radius physical 12-28mm");
+    Check(MultiTouchModule.IsAlias(10, 10)
+          && !MultiTouchModule.IsAlias(60, 0),
+          "multi duplicate flavour alias radius");
+    var cornerQuad = FreeTransformModule.DragQuad(freeBox, 0, -1, 50, 30);
+    Check(cornerQuad[0] == (150.0, 130.0)
+          && cornerQuad[1] == (300.0, 100.0)
+          && cornerQuad[2] == (300.0, 300.0),
+          "free: corner drag moves only that corner");
+    var edgeQuad = FreeTransformModule.DragQuad(freeBox, -1, 0, 0, -40);
+    Check(edgeQuad[0] == (100.0, 60.0) && edgeQuad[1] == (300.0, 60.0)
+          && edgeQuad[2] == (300.0, 300.0),
+          "free: edge drag moves whole edge only");
+    var warped = FreeTransformModule.Warp(200, 200, freeBox, cornerQuad);
+    Check(Math.Abs(warped.X - 212.5) < 0.01
+          && Math.Abs(warped.Y - 207.5) < 0.01,
+          "free: bilinear warp follows hand quad");
+    var rectFree = new Stroke { Kind = ShapeKind.Rectangle,
+        FillColor = "#FF00AA00",
+        Points = { new InkPoint(100,100), new InkPoint(300,300) } };
+    Check(FreeTransformModule.ConvertToPolygon(rectFree)
+          && rectFree.Kind == ShapeKind.Polygon
+          && rectFree.Points.Count == 4
+          && rectFree.FillColor == "#FF00AA00",
+          "free: rectangle converts to distortable polygon, fill kept");
+    Check(FreeTransformModule.CanFree(new[]{rectFree})
+          && !FreeTransformModule.CanFree(new[]{
+              new Stroke { Kind = ShapeKind.Text } }),
+          "free: shapes distort, text excluded");
+    var freeNorm = FreeScreenshotModule.Normalize(300, 200, 100, 50, 800, 600);
+    Check(freeNorm == (100.0, 50.0, 200.0, 150.0)
+          && FreeScreenshotModule.Normalize(-50, -50, 900, 700, 800, 600)
+             == (0.0, 0.0, 800.0, 600.0)
+          && !FreeScreenshotModule.IsUsable(8, 100)
+          && FreeScreenshotModule.IsUsable(100, 80),
+          "freeshot: drag any direction normalised+clamped, tap rejected");
+    var cropPx = FreeScreenshotModule.CropPixels(100, 50, 200, 150, 800, 600, 1600, 1200);
+    Check(cropPx == (200, 100, 400, 300)
+          && FreeScreenshotModule.CropPixels(790, 590, 100, 100, 800, 600, 1600, 1200)
+             == (1580, 1180, 20, 20),
+          "freeshot: DIP crop maps to pixels, edge clamped");
+    var fitQuad = FreeScreenshotModule.FitQuad(960, 540, 1920, 1080);
+    Check(fitQuad.Count == 4
+          && Math.Abs((fitQuad[1].X - fitQuad[0].X) - 960 * 0.84) < 0.01
+          && Math.Abs((fitQuad[2].Y - fitQuad[0].Y) - 540 * 0.84) < 0.01
+          && Math.Abs(fitQuad[0].X - 960 * 0.08) < 0.01,
+          "freeshot: paste quad centred, aspect kept, 84% of slide");
+    var imgStroke = new Stroke { Kind = ShapeKind.Image,
+        ImageFile = "img-test.png",
+        Points = FreeScreenshotModule.FitQuad(960, 540, 800, 450) };
+    var imgClone = imgStroke.Clone(10, 10);
+    Check(imgClone.Kind == ShapeKind.Image
+          && imgClone.ImageFile == "img-test.png"
+          && ShapeGeometry.HitTest(imgStroke, 480, 270, 2)
+          && FreeTransformModule.CanFree(new[]{imgStroke}),
+          "freeshot: image annotation clones, interior hit, free-scale allowed");
+    Check(AxesGridFillModule.IsFillable(ShapeKind.Polygon)
+          && AxesGridFillModule.FillPolygon(quad).Count == 4
+          && ShapeGeometry.Segments(quad).Count == 4
+          && ShapeGeometry.HitTest(quad, 230, 280, 2),
+          "polygon: fillable, closed segments, interior hit");
+}
+
 // ---- PPTX separate DLL contract + slide speed (2026-12-24) ----
 {
     Check(PptxDllPolicy.ShouldLoadForPath(@"C:\Decks\A.PPTX")
@@ -6172,8 +6545,8 @@ Check(new InkSettings { ThumbEraserEnabled = true,
           && !GeminiUiModule.ChromeAnimationEnabled(0, false, true)
           && !GeminiUiModule.ChromeAnimationEnabled(2, true, true)
           && !GeminiUiModule.ChromeAnimationEnabled(2, false, false)
-          && GeminiUiModule.ChromeAnimationEnabled(1, false, true),
-          "gemini: Tier0/weak no shadow-blur-animation");
+          && !GeminiUiModule.ChromeAnimationEnabled(1, false, true),
+          "onepath gemini: no shadow-blur-animation on any PC");
     Check(ThemeModule.Parse("Dark") == ThemeMode.Dark
           && ThemeModule.Parse("system") == ThemeMode.System
           && ThemeModule.Parse("junk") == ThemeMode.Light
@@ -6355,5 +6728,2159 @@ Check(new InkSettings { ThumbEraserEnabled = true,
     Check(!AxesGridFillModule.AxesBoxBigEnough(200,6) && AxesGridFillModule.AxesBoxBigEnough(200,80),"axes: flat box rejected, real box accepted");
 }
 
+
+// Subject shape packs: catalog, lazy policy, geometry, clone.
+{
+    Check(!SubjectShapePolicy.ShouldLoad(ClassType.General) &&
+          SubjectShapePolicy.ShouldLoad(ClassType.Chemistry),
+          "subject: General never loads pack DLL, subject does");
+    foreach (var cls in new[]{"Science","Medical","Engineering","ICT","Chemistry","Biology","Math","Physics"})
+    {
+        var list = AhsAnnotate.Shapes.SubjectShapeCatalog.ListEncoded(cls)
+            .Split('\n', StringSplitOptions.RemoveEmptyEntries);
+        Check(list.Length == 8, $"subject: {cls} pack has 8 shapes");
+        foreach (var line in list)
+        {
+            var id = line.Split('|')[0];
+            var prims = SubjectShapeGeometry.ParseEncoded(
+                AhsAnnotate.Shapes.SubjectShapeCatalog.PrimitivesEncoded(id));
+            Check(prims.Count >= 2 && prims.All(pr => pr.Points.Count >= 2),
+                  $"subject: {id} primitives valid");
+            Check(AhsAnnotate.Shapes.SubjectShapeCatalog
+                      .IconResourceName(id)
+                      == "AhsAnnotate.icons." + id + ".png",
+                  $"subject: {id} real 3D icon resource named");
+        }
+    }
+    var stroke = new Stroke
+    {
+        Kind = ShapeKind.Subject, SubjectShapeId = "math-cube",
+        Points = new(){ new(100,100), new(300,100), new(300,300), new(100,300) }
+    };
+    var cubePrims = SubjectShapeGeometry.ParseEncoded(
+        AhsAnnotate.Shapes.SubjectShapeCatalog.PrimitivesEncoded("math-cube"));
+    Check(SubjectShapeGeometry.Segments(stroke, cubePrims).Count > 8,
+          "subject: cube segments mapped to page");
+    Check(ShapeGeometry.HitTest(stroke, 200, 200, 2),
+          "subject: hit test inside box");
+    var clone = stroke.Clone(10, 5);
+    Check(clone.SubjectShapeId == "math-cube" && clone.Points[0].X == 110,
+          "subject: clone keeps id + offset (copy/flip/undo safe)");
+    Check(AxesGridFillModule.IsFillable(ShapeKind.Subject),
+          "subject: fill colour applies");
+    var dark = SubjectShapePolicy.ShadeRgb(37,99,235,-0.7);
+    var light = SubjectShapePolicy.ShadeRgb(37,99,235,0.7);
+    Check(dark.R < 37 && light.R > 37, "subject: shade dark/light faces");
+    Check(SubjectShapePolicy.IconAttribution.Contains("Microsoft")
+          && SubjectShapePolicy.IconAttribution.Contains("MIT"),
+          "subject: Fluent Emoji MIT attribution present");
+    Check(SubjectShapeGeometry.ParseEncoded("bad\n0.5|1|0,0;1,1").Count == 1,
+          "subject: encoded parse skips bad lines");
+}
+
+{
+    var bucket = new Stroke{Kind=ShapeKind.FillRegion,FillColor="#FF00FF00",NoStroke=true,
+        Points={new(0,0),new(100,0),new(100,100),new(0,100)}};
+    Check(AxesGridFillModule.SelectedHasFill(new[]{bucket}) &&
+          !AxesGridFillModule.SelectedHasStroke(new[]{bucket}),
+        "stroke/fill: bucket region fill counts for stroke-off guard");
+    var expanded=AxesGridFillModule.ExpandPolygon(
+        AxesGridFillModule.FillPolygon(bucket),3);
+    Check(expanded.Min(p=>p.X)<-2.9 && expanded.Max(p=>p.X)>102.9,
+        "stroke/fill: stroke-off bucket expands over original border");
+    var benz=new Stroke{Kind=ShapeKind.Benzene,Width=3,
+        Points={new(0,0),new(120,120)}};
+    var bv=AxesGridFillModule.BenzeneVertices(benz);
+    Check(bv.Count==6 && Math.Abs(bv[0].X-120)<0.01,
+        "benzene: fixed regular hexagon vertices");
+    Check(benz.BenzeneCircle && ShapeGeometry.Segments(benz).Count==42,
+        "benzene: default centre circle, no three inner lines");
+    var circleSegs=ShapeGeometry.Segments(benz).Skip(6).ToList();
+    Check(Math.Abs(circleSegs.Average(q=>(q.X1+q.X2)/2)-60)<0.01 &&
+          Math.Abs(circleSegs.Average(q=>(q.Y1+q.Y2)/2)-60)<0.01,
+        "benzene: circle exactly in the middle");
+    benz.BenzeneCircle=false;
+    Check(ShapeGeometry.Segments(benz).Count==9,
+        "benzene: toggle alternative is 3 alternating double bonds");
+    benz.BenzeneCircle=true;
+    Check(AxesGridFillModule.IsFillable(ShapeKind.Benzene) &&
+          benz.Clone().BenzeneCircle,
+        "benzene: fillable + circle flag clones");
+}
+{
+    Check(!OpenClosePolicy.NeedsAutosave(false,false,false,false),
+        "openclose: unchanged ink skips close autosave");
+    Check(OpenClosePolicy.NeedsAutosave(true,false,false,false) &&
+          OpenClosePolicy.NeedsAutosave(false,true,false,false) &&
+          OpenClosePolicy.NeedsAutosave(false,false,true,false) &&
+          OpenClosePolicy.NeedsAutosave(false,false,false,true),
+        "openclose: dirty/pending/timer/failed all save");
+    Check(OpenClosePolicy.WorkerWarmUpDelayMs(true,false) ==
+          OpenClosePolicy.WorkerWarmUpDelayMs(false,false) &&
+          OpenClosePolicy.GestureAcquireDelayMs(true) ==
+          OpenClosePolicy.GestureAcquireDelayMs(false),
+        "onepath openclose: identical defer delays on every PC");
+    Check(!OpenClosePolicy.ShouldBuildThumbnails(false) &&
+          OpenClosePolicy.ShouldBuildThumbnails(true),
+        "openclose: thumbnails only when panel open");
+    var phases=new PhaseTimings();
+    phases.Mark("windowCtor",120); phases.Mark("firstPaint",300);
+    Check(phases.Format("Startup timings").Contains("windowCtor: 120ms") &&
+          phases.Snapshot().Count==2,
+        "openclose: phase timings recorded + formatted");
+}
+{
+    // BoardFix: palm cluster on size-less 4K board (dipPerMm .67)
+    double dpm=0.67;
+    var palm=new List<(double,double)>{(0,0),(20,5),(40,0),(25,18)};
+    Check(MultiTouchModule.PalmClusterIndices(palm,dpm).Length==4,
+        "boardfix: 4 close contacts cluster as palm");
+    var teachers=new List<(double,double)>{(0,0),(400,0),(800,10)};
+    Check(MultiTouchModule.PalmClusterIndices(teachers,dpm).Length==0,
+        "boardfix: far apart teachers never cluster");
+    var two=new List<(double,double)>{(0,0),(15,0)};
+    Check(MultiTouchModule.PalmClusterIndices(two,dpm).Length==0,
+        "adaptive: two fingers write, never palm cluster");
+    Check(MultiTouchModule.IsAliasMm(3,0,dpm)
+          && !MultiTouchModule.IsAliasMm(20,0,dpm),
+        "boardfix: alias physical mm, palm fingers not aliased");
+    Check(InkPalette.IsNearWhite("#FFFFFFFF")
+          && !InkPalette.IsNearWhite("#FF3B82F6")
+          && InkPalette.DefaultPenSlot==4,
+        "boardfix: pen default blue, white detected");
+    Check(SlideSpeedPolicy.CacheDpiCloseEnough(250,252)
+          && !SlideSpeedPolicy.CacheDpiCloseEnough(150,300),
+        "boardfix: cache dpi tolerance keeps reverse swipe");
+}
+{
+    // OnePath: GPU/panel/RAM never select quality.
+    long GiB2=HardwareProfile.GiB, MiB2=1024L*1024;
+    var board=HardwareProfile.For(2,64*GiB2,16,false,128*MiB2,3840L*2160,3);
+    var pc=HardwareProfile.For(2,64*GiB2,16,false,6*GiB2,1920L*1080,1);
+    var tiny=HardwareProfile.For(0,4*GiB2,2,true,0,3840L*2160,3);
+    Check(board.InkSupersampleFactorCap==pc.InkSupersampleFactorCap
+          && board.PageRenderMaxPixels==pc.PageRenderMaxPixels
+          && board.AutosaveDelayMs==pc.AutosaveDelayMs
+          && board.ShadowsEnabled==pc.ShadowsEnabled
+          && tiny.InkSupersampleFactorCap==pc.InkSupersampleFactorCap
+          && tiny.PageRenderMaxPixels==pc.PageRenderMaxPixels
+          && board.Describe().Contains("one-path")
+          && pc.Describe().Contains("one-path"),
+        "onepath: 128MiB 4K board, 6GB GPU PC, tiny PC identical path");
+    // Two-finger combine guard.
+    Check(AdaptiveBoardPolicy.IsStrokeJump(200,0,0.67)
+          && !AdaptiveBoardPolicy.IsStrokeJump(10,0,0.67),
+        "onepath: teleport jump splits, normal move joins");
+}
+Check(!PalmLogic.TwoFingerRubQualified(0,0,0,0,100,0,0,0)
+      && PalmLogic.RubContactCount == 3
+      && !PalmLogic.IsCandidate(2, 40, ToolKind.Highlighter)
+      && PalmLogic.IsCandidate(4, 40, ToolKind.Pen),
+      "palm-cluster: two never, 3+ cluster erases");
+Check(PerfPolicy.ToolPressDuplicateWindowMs <= 200,
+      "tool press: dedupe window short, genuine re-tap applies");
+
+{
+    // TesterFix 1: palm instant on rub, resting safe, far writers write.
+    double dpmT = 0.67; // 4K@300% board
+    var rub = new PalmRubTracker();
+    rub.Reset(100, 100, 0);
+    bool q1 = rub.Observe(100.3, 100.1, 16, dpmT);
+    bool q2 = rub.Observe(101.6, 100.2, 32, dpmT);
+    Check(!q1 && q2 && rub.QualifiedAfterMs <= 32,
+        "testerfix palm: ~2mm rub qualifies instantly");
+    var rest = new PalmRubTracker();
+    rest.Reset(100, 100, 0);
+    bool restQ = false;
+    for (int i = 0; i < 60; i++)
+        restQ |= rest.Observe(100 + (i % 2) * 0.2, 100, i * 16, dpmT);
+    Check(!restQ, "testerfix palm: resting palm jitter never erases");
+    var backForth = new PalmRubTracker();
+    backForth.Reset(0, 0, 0);
+    backForth.Observe(1.0, 0, 16, dpmT);
+    Check(backForth.Observe(0.2, 0, 32, dpmT),
+        "testerfix palm: back-and-forth rub qualifies (cumulative)");
+    Check(TesterFixModule.SinglePalmRubDip(dpmT) < 4
+          && MultiTouchModule.ClusterRubMm <= 2.0,
+        "testerfix palm: single/cluster proof physical, not 15mm");
+    var spT = SinglePalmClassifier.ThresholdsFor(
+        PalmSensitivity.Medium, dpmT);
+    Check(spT.RubTravelDip <= 8 && spT.MinSamples <= 2,
+        "testerfix palm: single large palm proof lowered");
+    Check(MultiTouchModule.PalmClusterIndices(
+              new List<(double,double)>{(0,0),(500,0),(900,0)}, dpmT)
+              .Length == 0,
+        "testerfix palm: two far-apart writers still write");
+    // TesterFix 2: toolbar press wins / stranded capture / dedupe.
+    Check(TesterFixModule.ToolbarPressWins(true, true, false)
+          && !TesterFixModule.ToolbarPressWins(true, false, true)
+          && !TesterFixModule.ToolbarPressWins(false, true, true),
+        "testerfix toolbar: press in toolbar rect clears stale owner");
+    Check(TesterFixModule.CaptureIsStranded(true, false, true)
+          && TesterFixModule.CaptureIsStranded(true, true, false)
+          && !TesterFixModule.CaptureIsStranded(true, true, true)
+          && !TesterFixModule.CaptureIsStranded(false, false, false),
+        "testerfix toolbar: watchdog releases stranded, keeps live drag");
+    Check(TesterFixModule.PointInRect(50, 50, 0, 40, 100, 30)
+          && !TesterFixModule.PointInRect(50, 20, 0, 40, 100, 30),
+        "testerfix toolbar: canvas input guard rect");
+    Check(PerfPolicy.ToolClickShouldApply(true, 200, true)
+          && !PerfPolicy.ToolClickShouldApply(true, 200, false),
+        "testerfix toolbar: dedupe never eats genuine re-tap click");
+    // TesterFix 3: front colour recolour vs pen-select.
+    var inkKinds = new List<ShapeKind>{ ShapeKind.Freehand };
+    Check(TesterFixModule.FrontColour(true, true, ToolKind.Select, inkKinds)
+              == TesterFixModule.FrontColourAction.RecolourSelection
+          && TesterFixModule.FrontColour(true, false, ToolKind.Lasso, inkKinds)
+              == TesterFixModule.FrontColourAction.RecolourSelection
+          && TesterFixModule.FrontColour(false, false, ToolKind.Pen, inkKinds)
+              == TesterFixModule.FrontColourAction.SelectPen
+          && TesterFixModule.FrontColour(true, false, ToolKind.Pen, inkKinds)
+              == TesterFixModule.FrontColourAction.SelectPen,
+        "testerfix colour: active selection recolours, else Pen instantly");
+    Check(TesterFixModule.CanRecolour(ShapeKind.Freehand, ToolKind.Pen)
+          && TesterFixModule.CanRecolour(ShapeKind.Text, ToolKind.Pen)
+          && !TesterFixModule.CanRecolour(ShapeKind.Text, ToolKind.Shapes)
+          && TesterFixModule.CanRecolour(ShapeKind.Rectangle, ToolKind.Shapes)
+          && !TesterFixModule.CanRecolour(ShapeKind.Rectangle, ToolKind.Pen)
+          && !TesterFixModule.CanRecolour(ShapeKind.Image, ToolKind.Pen),
+        "testerfix colour: shape=Shapes, text=Pen, ink=pen picker");
+    Check(!ToolbarSelectionModule.Decide(ToolKind.Select, ToolKind.Pen,
+              GeoToolKind.None, true, false, hasActiveSelection: true)
+              .ClearSelection
+          && ToolbarSelectionModule.Decide(ToolKind.Select, ToolKind.Pen,
+              GeoToolKind.None, true, false).ClearSelection,
+        "testerfix colour: Pen tap keeps active selection for picker");
+    // TesterFix 4: undo sequence / phantom / coalesce.
+    Check(UndoOrderPolicy.IsPhantom(0,0,0,false,false,0)
+          && !UndoOrderPolicy.IsPhantom(1,0,0,false,false,0)
+          && !UndoOrderPolicy.IsPhantom(0,0,2,false,false,0),
+        "testerfix undo: phantom entries rejected");
+    Check(UndoOrderPolicy.ShouldFlushDeferred(true, false)
+          && !UndoOrderPolicy.ShouldFlushDeferred(true, true)
+          && !UndoOrderPolicy.ShouldFlushDeferred(false, false),
+        "testerfix undo: deferred commit flushes before newer push/pop");
+    Check(UndoOrderPolicy.MayCoalesce(true, 100)
+          && !UndoOrderPolicy.MayCoalesce(false, 100)
+          && !UndoOrderPolicy.MayCoalesce(true, 2000),
+        "testerfix undo: discrete picks never merge, gesture samples do");
+    // Sequence simulation of the flush rule: stroke, colour
+    // (deferred), stroke -> undo order is last stroke, colour,
+    // first stroke; never colour on top of the newer stroke.
+    var seq = new List<string>();
+    bool deferredColour = false;
+    void PushSeq(string name) {
+        if (UndoOrderPolicy.ShouldFlushDeferred(deferredColour, false))
+        { seq.Add("colour"); deferredColour = false; }
+        seq.Add(name);
+    }
+    PushSeq("stroke1"); deferredColour = true; PushSeq("stroke2");
+    Check(seq.SequenceEqual(new[]{"stroke1","colour","stroke2"}),
+        "testerfix undo: sequence stroke/colour/stroke in action order");
+    // TesterFix 5: handles gating.
+    Check(TesterFixModule.HandlesFor(inkKinds)
+              == TesterFixModule.SelectionHandles.Uniform
+          && TesterFixModule.HandlesFor(new List<ShapeKind>{
+                  ShapeKind.Rectangle })
+              == TesterFixModule.SelectionHandles.FreeTransform
+          && TesterFixModule.HandlesFor(new List<ShapeKind>{
+                  ShapeKind.Image })
+              == TesterFixModule.SelectionHandles.FreeTransform
+          && TesterFixModule.HandlesFor(new List<ShapeKind>{
+                  ShapeKind.Freehand, ShapeKind.Rectangle })
+              == TesterFixModule.SelectionHandles.Uniform
+          && !FreeTransformModule.CanFree(new[]{
+                  new Stroke { Kind = ShapeKind.Freehand } })
+          && FreeTransformModule.CanFree(new[]{
+                  new Stroke { Kind = ShapeKind.Image } }),
+        "testerfix handles: ink uniform, shape/image free transform kept");
+    // TesterFix 6: eraser arbitration.
+    Check(TesterFixModule.WriterBlockedByEraser(true, 20, 67)
+          && !TesterFixModule.WriterBlockedByEraser(true, 400, 67)
+          && !TesterFixModule.WriterBlockedByEraser(false, 20, 67),
+        "testerfix eraser: cluster-area writer blocked, far writer writes");
+    // TesterFix 7: autosave debounce/dirty/ink.
+    Check(TesterFixModule.Autosave(false, false, 99999, 99999, 800, 5000)
+              == TesterFixModule.AutosaveDecision.SkipUnchanged
+          && TesterFixModule.Autosave(true, true, 99999, 99999, 800, 5000)
+              == TesterFixModule.AutosaveDecision.WaitInkActive
+          && TesterFixModule.Autosave(true, false, 100, 100, 800, 5000)
+              == TesterFixModule.AutosaveDecision.WaitIdle
+          && TesterFixModule.Autosave(true, false, 900, 900, 800, 5000)
+              == TesterFixModule.AutosaveDecision.Save
+          && TesterFixModule.Autosave(true, false, 100, 6000, 800, 5000)
+              == TesterFixModule.AutosaveDecision.Save,
+        "testerfix autosave: changed-only, idle debounce, never mid-stroke");
+    var strongT = HardwareProfile.For(2, 64*HardwareProfile.GiB, 16,
+        false, 6*HardwareProfile.GiB, 1920L*1080, 1);
+    var boardT = HardwareProfile.For(2, 64*HardwareProfile.GiB, 16,
+        false, 0, 3840L*2160, 3);
+    Check(strongT.AutosaveDelayMs == 1000
+          && boardT.AutosaveDelayMs == 1000,
+        "onepath autosave: identical 1000ms idle on board and PC");
+    // TesterFix 8: GPU fallback parsing + decision.
+    Check(TesterFixModule.ParseGpuMemoryValue(128L*1024*1024)
+              == 128L*1024*1024
+          && TesterFixModule.ParseGpuMemoryValue(
+                 BitConverter.GetBytes(128L*1024*1024))
+              == 128L*1024*1024
+          && TesterFixModule.ParseGpuMemoryValue(
+                 BitConverter.GetBytes(256u*1024*1024))
+              == 256L*1024*1024
+          && TesterFixModule.ParseGpuMemoryValue(-1) == 4294967295L
+          && TesterFixModule.ParseGpuMemoryValue(null) == 0
+          && TesterFixModule.ParseGpuMemoryValue("junk") == 0,
+        "testerfix gpu: QWORD/DWORD/REG_BINARY AdapterRAM variants parse");
+    Check(boardT.InkSupersampleFactorCap == strongT.InkSupersampleFactorCap
+          && boardT.PageRenderMaxPixels == strongT.PageRenderMaxPixels,
+        "onepath gpu: unknown GPU 4K same path as proven GPU");
+}
+
+
+// ----- NativeTouchEngine: raw WM_POINTER normalisation, dedupe,
+// velocity/prediction, cached transform (own code, no Note) -----
+{
+    // Pen pressure/tilt gated on penMask, clamped to range.
+    Eq(NativeTouchNormalize.PenPressure01(512,
+        NativeTouchNormalize.PenMaskPressure), 0.5,
+        "native: pen pressure 512/1024 = 0.5");
+    Eq(NativeTouchNormalize.PenPressure01(4096,
+        NativeTouchNormalize.PenMaskPressure), 1,
+        "native: pen pressure over-range clamps to 1");
+    Check(double.IsNaN(NativeTouchNormalize.PenPressure01(512, 0)),
+        "native: unmasked pen pressure is NaN, never ink data");
+    Eq(NativeTouchNormalize.TiltDeg(30,
+        NativeTouchNormalize.PenMaskTiltX, xAxis: true), 30,
+        "native: tilt X read when masked in");
+    Check(double.IsNaN(NativeTouchNormalize.TiltDeg(30,
+        NativeTouchNormalize.PenMaskTiltX, xAxis: false)),
+        "native: tilt Y NaN when only tilt X masked in");
+    Eq(NativeTouchNormalize.TiltDeg(-120,
+        NativeTouchNormalize.PenMaskTiltY, xAxis: false), -90,
+        "native: tilt clamps to -90");
+    Check(NativeTouchNormalize.IsEraserEnd(
+              NativeTouchNormalize.PenFlagInverted)
+          && NativeTouchNormalize.IsEraserEnd(
+              NativeTouchNormalize.PenFlagEraser)
+          && !NativeTouchNormalize.IsEraserEnd(
+              NativeTouchNormalize.PenFlagBarrel),
+        "native: inverted/eraser pen end detected, barrel is not");
+
+    // Touch pressure/orientation gated on touchMask.
+    Eq(NativeTouchNormalize.TouchPressure01(256,
+        NativeTouchNormalize.TouchMaskPressure), 0.25,
+        "native: touch pressure 256/1024 = 0.25");
+    Check(double.IsNaN(NativeTouchNormalize.TouchPressure01(256,
+        NativeTouchNormalize.TouchMaskContactArea)),
+        "native: touch pressure NaN without its mask bit");
+    Eq(NativeTouchNormalize.OrientationDeg(90,
+        NativeTouchNormalize.TouchMaskOrientation), 90,
+        "native: touch orientation degrees");
+    Eq(NativeTouchNormalize.OrientationDeg(360,
+        NativeTouchNormalize.TouchMaskOrientation), 0,
+        "native: orientation 360 wraps to 0");
+    Check(double.IsNaN(NativeTouchNormalize.OrientationDeg(90, 0)),
+        "native: unmasked orientation is NaN");
+
+    // Contact axes: both, per-axis scale, unknown stays 0.
+    Eq(NativeTouchNormalize.ContactAxisDip(60, 0.5), 30,
+        "native: contact axis px -> DIP");
+    Eq(NativeTouchNormalize.ContactAxisDip(0, 0.5), 0,
+        "native: zero contact rect stays unknown (0)");
+    Eq(NativeTouchNormalize.ContactAxisDip(-5, 0.5), 0,
+        "native: inverted contact rect stays unknown (0)");
+    var contactSample = new NativePointerSample(
+        1, NativePointerKind.Touch, 10, 10, 1, 1000, 0,
+        ContactWidthDip: 24, ContactHeightDip: 40,
+        double.NaN, double.NaN, double.NaN, double.NaN, false);
+    Eq(contactSample.ContactSizeDip, 40,
+        "native: canvas contact size is the larger axis");
+
+    // Cached affine transform from probes (150% DPI + offset).
+    var transform = NativeCanvasTransform.FromProbes(256,
+        (100, 50), (100 + 256 / 1.5, 50), (100, 50 + 256 / 1.5));
+    Check(transform.IsUsable, "native: probed transform usable");
+    var mapped = transform.Apply(300, 150);
+    Check(Math.Abs(mapped.X - 300) < 1e-9
+          && Math.Abs(mapped.Y - 150) < 1e-9,
+        "native: affine maps screen px to canvas DIP");
+    Check(Math.Abs(transform.DipPerPxX - 1 / 1.5) < 1e-9
+          && Math.Abs(transform.DipPerPxY - 1 / 1.5) < 1e-9,
+        "native: per-axis DIP-per-px from transform");
+    Check(!default(NativeCanvasTransform).IsUsable
+          && !NativeCanvasTransform.FromProbes(0,
+              (0, 0), (1, 0), (0, 1)).IsUsable
+          && !new NativeCanvasTransform(100, 0, 0, 100, 0, 0)
+              .IsUsable,
+        "native: degenerate/absurd transforms rejected (slow fallback)");
+
+    // PerformanceCount interval.
+    Eq(NativeTouchNormalize.IntervalMs(1000, 2000, 100_000), 10,
+        "native: PerformanceCount interval ms");
+    Check(double.IsNaN(NativeTouchNormalize.IntervalMs(2000, 1000, 100_000))
+          && double.IsNaN(NativeTouchNormalize.IntervalMs(0, 1000, 100_000))
+          && double.IsNaN(NativeTouchNormalize.IntervalMs(1000, 2000, 0)),
+        "native: backwards/zero timestamps give NaN interval");
+
+    // Dedupe: history repeats dropped, final always delivered,
+    // slow real movement never swallowed.
+    var engine = new NativeTouchEngine(performanceFrequency: 1000);
+    NativePointerSample Sample(uint id, double x, double y,
+        uint frame, ulong perf, double pressure = double.NaN) =>
+        new(id, NativePointerKind.Pen, x, y, frame, perf, 0,
+            0, 0, pressure, double.NaN, 10, -5, false);
+    Check(engine.Accept(Sample(7, 100, 100, 1, 1000, 0.5),
+                        isFinalInBatch: true),
+        "native: first sample accepted");
+    Check(!engine.Accept(Sample(7, 100, 100, 2, 1008, 0.5),
+                         isFinalInBatch: false),
+        "native: exact-repeat history sample dropped");
+    Check(engine.Accept(Sample(7, 100, 100, 2, 1008, 0.5),
+                        isFinalInBatch: true),
+        "native: final/current sample always delivered");
+    Check(engine.Accept(Sample(7, 100.2, 100, 3, 1016, 0.6),
+                        isFinalInBatch: false),
+        "native: small real move (0.2 DIP) not deduped");
+    Check(engine.DuplicatesDropped == 1
+          && engine.PenPressureSamples == 3
+          && engine.TiltSamples == 3,
+        "native: dupe/pressure/tilt counters");
+    // A second pointer at the same spot is not a duplicate.
+    Check(engine.Accept(Sample(8, 100.2, 100, 3, 1016),
+                        isFinalInBatch: false),
+        "native: other pointer same spot not deduped (multitouch)");
+
+    // Frame/timestamp regressions counted, sample still accepted.
+    Check(engine.Accept(Sample(7, 110, 100, 2, 1010),
+                        isFinalInBatch: true)
+          && engine.FrameRegressions == 1
+          && engine.TimestampRegressions == 1,
+        "native: frame/timestamp regression counted, not dropped");
+
+    // Velocity + capped prediction from real intervals.
+    var fast = new NativeTouchEngine(performanceFrequency: 1000);
+    for (int i = 0; i <= 10; i++)
+        fast.Accept(Sample(9, i * 20, 0, (uint)(i + 1),
+                           (ulong)(1000 + i * 10), 0.8),
+                    isFinalInBatch: i == 10);
+    Check(fast.SpeedDipPerMs(9) is > 1.5 and < 2.1,
+        "native: EMA velocity ~2 DIP/ms for 20 DIP/10ms");
+    var predicted = fast.PredictedPoint(9, horizonMs: 16);
+    Check(predicted is { } pp && pp.X > 200 && pp.X <= 216
+          && Math.Abs(pp.Y) < 1e-9,
+        "native: prediction ahead of travel, lead capped");
+    Check(fast.PredictedPoint(9, horizonMs: 16, maxLeadDip: 0)
+              == null,
+        "native: zero lead cap means no prediction");
+    // Long pause resets velocity: no prediction across the gap.
+    fast.Accept(Sample(9, 220, 0, 99, 5000, 0.8),
+                isFinalInBatch: true);
+    Check(fast.SpeedDipPerMs(9) == 0
+          && fast.PredictedPoint(9) == null,
+        "native: pause >250ms resets velocity/prediction");
+    // Session totals on lift; unknown id is a safe no-op.
+    var session = fast.Reset(9);
+    Check(session is { Samples: 12, PressureSamples: 12 }
+          && Math.Abs(session.Value.MeanPressure01 - 0.8) < 1e-9,
+        "native: session totals on lift");
+    Check(fast.Reset(9) == null && fast.Reset(12345) == null,
+        "native: reset of unknown pointer is null");
+    fast.NoteBatch(37);
+    Check(fast.Batches == 1 && fast.MaxBatch == 37,
+        "native: batch counters");
+}
+
+// ResourceDll: theme/logo/icon pack URIs name AnyInk.Resource.
+Check(ResourceModule.ThemeDictionaryUri
+        == "pack://application:,,,/AnyInk.Resource;component/Theme.xaml"
+      && ResourceModule.AssetUriString("logo.png").EndsWith(
+            "AnyInk.Resource;component/Assets/logo.png")
+      && ResourceModule.AssetUriString("logo-dark.png").EndsWith(
+            "AnyInk.Resource;component/Assets/logo-dark.png")
+      && ResourceModule.AssetUriString("pdf-v3.ico").EndsWith(
+            "AnyInk.Resource;component/Assets/pdf-v3.ico"),
+    "resourcedll: theme/logo/icon URIs point into AnyInk.Resource.dll");
+
+// ----- Ink worker thread: bounded coalescing queue -----
+// Committed polish prep off the UI thread; live ink stays
+// immediate. Finals never drop under queue pressure, previews
+// coalesce / drop oldest-first, stale generations drop.
+{
+    // Coalesce per key: latest payload wins, queue does not grow,
+    // original FIFO position kept.
+    var q = new InkWorkQueue<string, int>(capacity: 4);
+    Check(q.Enqueue("a", 1, InkJobKind.Preview, 1)
+              == InkEnqueueResult.Queued
+          && q.Enqueue("b", 2, InkJobKind.Preview, 1)
+              == InkEnqueueResult.Queued
+          && q.Enqueue("a", 3, InkJobKind.Preview, 1)
+              == InkEnqueueResult.Coalesced
+          && q.Count == 2 && q.CoalescedCount == 1,
+        "inkworker: same-key preview coalesces, no growth");
+    Check(q.TryDequeue(out var first) && first!.Key == "a"
+          && first.Payload == 3,
+        "inkworker: coalesced job keeps position, latest payload");
+
+    // Final upgrades a queued preview; preview after final drops.
+    var q2 = new InkWorkQueue<string, int>(capacity: 4);
+    q2.Enqueue("s", 1, InkJobKind.Preview, 1);
+    Check(q2.Enqueue("s", 2, InkJobKind.Final, 1)
+              == InkEnqueueResult.UpgradedToFinal
+          && q2.FinalCount == 1 && q2.PreviewCount == 0
+          && q2.Enqueue("s", 3, InkJobKind.Preview, 1)
+              == InkEnqueueResult.DroppedPreviewAfterFinal
+          && q2.TryDequeue(out var fin) && fin!.Payload == 2
+          && fin.Kind == InkJobKind.Final,
+        "inkworker: final upgrades preview, preview-after-final drops");
+
+    // Bounded: overflow evicts OLDEST preview, freshest survive.
+    var q3 = new InkWorkQueue<string, int>(capacity: 3);
+    q3.Enqueue("p1", 1, InkJobKind.Preview, 1);
+    q3.Enqueue("p2", 2, InkJobKind.Preview, 1);
+    q3.Enqueue("p3", 3, InkJobKind.Preview, 1);
+    Check(q3.Enqueue("p4", 4, InkJobKind.Preview, 1)
+              == InkEnqueueResult.EvictedOldestPreview
+          && q3.Count == 3 && !q3.Contains("p1")
+          && q3.Contains("p4") && q3.EvictedPreviewCount == 1,
+        "inkworker: overflow drops oldest preview only");
+
+    // Final under full queue evicts a preview; finals-only full
+    // queue drops incoming previews but NEVER a final.
+    var q4 = new InkWorkQueue<string, int>(capacity: 2);
+    q4.Enqueue("p", 1, InkJobKind.Preview, 1);
+    q4.Enqueue("f1", 2, InkJobKind.Final, 1);
+    Check(q4.Enqueue("f2", 3, InkJobKind.Final, 1)
+              == InkEnqueueResult.EvictedOldestPreview
+          && q4.FinalCount == 2 && !q4.Contains("p"),
+        "inkworker: final evicts preview under pressure");
+    Check(q4.Enqueue("p2", 4, InkJobKind.Preview, 1)
+              == InkEnqueueResult.DroppedPreviewOverflow
+          && q4.Enqueue("f3", 5, InkJobKind.Final, 1)
+              == InkEnqueueResult.Queued
+          && q4.Count == 3 && q4.FinalCount == 3
+          && q4.FinalOverflowAcceptedCount == 1,
+        "inkworker: final accepted past capacity, preview dropped");
+
+    // Dequeue: oldest final before previews, FIFO within kind.
+    var order = new List<string>();
+    while (q4.TryDequeue(out var e)) order.Add(e!.Key);
+    Check(order.SequenceEqual(new[] { "f1", "f2", "f3" }),
+        "inkworker: finals dequeue FIFO before previews");
+
+    // Generations: bump discards queued stale work, older
+    // generations refused, per-key older generation refused.
+    var q5 = new InkWorkQueue<string, int>(capacity: 8);
+    q5.Enqueue("old", 1, InkJobKind.Final, q5.CurrentGeneration);
+    long gen = q5.BumpGeneration();
+    Check(gen == 1 && q5.Count == 0 && q5.StaleDroppedCount == 1
+          && q5.Enqueue("older", 2, InkJobKind.Final, 0)
+              == InkEnqueueResult.DroppedStaleGeneration
+          && q5.Enqueue("new", 3, InkJobKind.Final, gen)
+              == InkEnqueueResult.Queued,
+        "inkworker: generation bump drops stale, refuses older");
+    var q6 = new InkWorkQueue<string, int>(capacity: 8);
+    q6.Enqueue("k", 10, InkJobKind.Final, 5);
+    Check(q6.Enqueue("k", 9, InkJobKind.Final, 4)
+              == InkEnqueueResult.DroppedStaleGeneration
+          && q6.TryDequeue(out var kept) && kept!.Payload == 10,
+        "inkworker: per-key older generation refused");
+
+    // Cancel / cancel-previews keep finals.
+    var q7 = new InkWorkQueue<string, int>(capacity: 8);
+    q7.Enqueue("p", 1, InkJobKind.Preview, 1);
+    q7.Enqueue("f", 2, InkJobKind.Final, 1);
+    Check(q7.CancelPreviews() == 1 && q7.Contains("f")
+          && q7.Cancel("f") == 1 && q7.Count == 0,
+        "inkworker: cancel-previews keeps finals, cancel by key");
+
+    // Budgets: weak strictly smaller than mid than strong.
+    var weakB = InkWorkerPolicy.For(isWeak: true, isMid: false);
+    var midB = InkWorkerPolicy.For(isWeak: false, isMid: true);
+    var strongB = InkWorkerPolicy.For(isWeak: false, isMid: false);
+    Check(weakB == midB && midB == strongB
+          && weakB.MaxApplyPerFrame == 2,
+        "onepath inkworker: identical queue/slice/apply budget");
+    Check(!InkWorkerPolicy.SliceExhausted(0, 999, 1.0)
+          && InkWorkerPolicy.SliceExhausted(1, 1.0, 1.0)
+          && !InkWorkerPolicy.SliceExhausted(1, 0.5, 1.0)
+          && InkWorkerPolicy.SliceExhausted(4, 0, 99, maxJobs: 4),
+        "inkworker: slice always allows first job, then budget rules");
+
+    // Manual pump: budgeted slice with fake clock, pause gate,
+    // job failure delivered as error and worker survives.
+    double fakeNow = 0;
+    var ran = new List<string>();
+    var results = new List<(string Key, int? Value, bool Error)>();
+    using var worker = new InkWorkerThread<string, int, int>(
+        execute: entry =>
+        {
+            fakeNow += 2.0; // each job costs 2 ms of fake time
+            if (entry.Payload < 0)
+                throw new InvalidOperationException("boom");
+            ran.Add(entry.Key);
+            return entry.Payload * 10;
+        },
+        onResult: (entry, value, error) =>
+            results.Add((entry.Key, value, error != null)),
+        budget: () => InkWorkerPolicy.For(isWeak: true, isMid: false),
+        nowMs: () => fakeNow,
+        startThread: false);
+    worker.Enqueue("a", 1, InkJobKind.Final, 1);
+    worker.Enqueue("b", 2, InkJobKind.Final, 1);
+    worker.Enqueue("c", -1, InkJobKind.Final, 1);
+    worker.Enqueue("d", 4, InkJobKind.Final, 1);
+    worker.Paused = true;
+    Check(worker.PumpSlice() == 0 && ran.Count == 0,
+        "inkworker: paused worker runs nothing (hand writing)");
+    worker.Paused = false;
+    // One-path slice 5 ms, jobs cost 2 ms: first slice runs 3
+    // jobs (budget checked after each, first always allowed).
+    Check(worker.PumpSlice() == 3 && ran.SequenceEqual(new[] { "a", "b" })
+          && results.Count == 3 && results[0].Value == 10,
+        "onepath inkworker: pump slice respects frame budget");
+    Check(worker.PumpSlice() == 1 && worker.JobsFailed == 1
+          && results.Count == 4 && results[2].Error
+          && worker.Queue.Count == 0,
+        "inkworker: job failure delivered as error, worker survives");
+}
+
+// PalmFormula (2026-12-27): thresholds only in their own
+// path, single-owner OFF, safe two-writer ON.
+{
+    Check(PalmFormulaModule.IsBigTouch(
+              PalmFormulaPath.IrRaw, 301, 10)
+          && PalmFormulaModule.IsBigTouch(
+              PalmFormulaPath.IrRaw, 10, 301)
+          && !PalmFormulaModule.IsBigTouch(
+              PalmFormulaPath.IrRaw, 300, 300),
+        "palmformula: IR width or height >300 is palm");
+    Check(PalmFormulaModule.IsBigTouch(
+              PalmFormulaPath.CapacitiveRaw, 159, 10)
+          && !PalmFormulaModule.IsBigTouch(
+              PalmFormulaPath.CapacitiveRaw, 158, 158),
+        "palmformula: capacitive width or height >158 is palm");
+    Check(PalmFormulaModule.IsBigTouch(
+              PalmFormulaPath.Wpf, 55, 82)
+          && !PalmFormulaModule.IsBigTouch(
+              PalmFormulaPath.Wpf, 55, 81)
+          && !PalmFormulaModule.IsBigTouch(
+              PalmFormulaPath.Wpf, 54, 200),
+        "palmformula: WPF needs width>54 AND height>81");
+    Check(!PalmFormulaModule.IsBigTouch(
+              PalmFormulaPath.UnknownRaw, 9999, 9999)
+          && !PalmFormulaModule.IsBigTouch(
+              PalmFormulaPath.Wpf, 0, 0),
+        "palmformula: unknown raw / no width never erases");
+    var flags = PalmFormulaModule.RawThresholdFlags(200, 10);
+    Check(!flags.OverIr && flags.OverCapacitive,
+        "palmformula: raw flags separate IR from capacitive");
+    Check(PalmFormulaModule.EraserCursorWidth == 90
+          && PalmFormulaModule.EraserCursorHeight == 135,
+        "palmformula: eraser cursor 90x135");
+    // OFF: first owner writes, second small ignored, big
+    // touch takes over as palm, pen always writes.
+    Check(PalmFormulaModule.Admit(false, false, false,
+              false, 0, -1, false)
+              == PalmFormulaAdmission.Writer
+          && PalmFormulaModule.Admit(false, false, false,
+              false, 1, 200, false)
+              == PalmFormulaAdmission.Ignored
+          && PalmFormulaModule.Admit(false, false, true,
+              false, 1, 10, false)
+              == PalmFormulaAdmission.PalmEraser
+          && PalmFormulaModule.Admit(false, true, false,
+              false, 1, 10, false)
+              == PalmFormulaAdmission.Writer,
+        "palmformula: OFF single owner, big palm takeover");
+    // ON: two far writers, third ignored, close beside
+    // established ignored, close beside young admitted as
+    // cluster candidate, big erases alongside.
+    Check(PalmFormulaModule.Admit(true, false, false,
+              false, 1, 200, false)
+              == PalmFormulaAdmission.Writer
+          && PalmFormulaModule.Admit(true, false, false,
+              false, 2, 200, false)
+              == PalmFormulaAdmission.Ignored
+          && PalmFormulaModule.Admit(true, false, false,
+              false, 1, 30, false)
+              == PalmFormulaAdmission.Ignored
+          && PalmFormulaModule.Admit(true, false, false,
+              false, 1, 30, true)
+              == PalmFormulaAdmission.Writer
+          && PalmFormulaModule.Admit(true, false, true,
+              false, 2, 10, false)
+              == PalmFormulaAdmission.PalmEraser,
+        "palmformula: ON two-writer cap, close rule, palm");
+}
+
+// RawHidPalmLogic (2026-12-27): auto board-type decision,
+// raw palm thresholds, lift/hysteresis/timeout tracker,
+// uncertain = cluster fallback (never a guessed eraser).
+{
+    // Explicit mode wins over name, caps and observed.
+    Check(RawHidPalmLogic.DecideBoardKind(
+              BoardTypeMode.Ir, "Capacitive Touch", 200, 200, 0)
+              == BoardKind.Ir
+          && RawHidPalmLogic.DecideBoardKind(
+              BoardTypeMode.Capacitive, "Infrared Board",
+              5000, 5000, 900)
+              == BoardKind.Capacitive
+          && RawHidPalmLogic.DecideBoardKindDetailed(
+              BoardTypeMode.Ir, null, 0, 0, 0).Source
+              == BoardKindSource.Mode,
+        "rawpalm: explicit mode wins over all evidence");
+    // Strong name hints only; brands alone prove nothing
+    // (they ship both kinds), device paths prove nothing.
+    Check(RawHidPalmLogic.DecideBoardKind(
+              BoardTypeMode.Auto, "Infrared Touch Board", 0, 0, 0)
+              == BoardKind.Ir
+          && RawHidPalmLogic.DecideBoardKind(
+              BoardTypeMode.Auto, "IR Touch Screen", 0, 0, 0)
+              == BoardKind.Ir
+          && RawHidPalmLogic.DecideBoardKind(
+              BoardTypeMode.Auto, "Capacitive Digitizer", 0, 0, 0)
+              == BoardKind.Capacitive
+          && RawHidPalmLogic.DecideBoardKind(
+              BoardTypeMode.Auto, "PCAP touch", 0, 0, 0)
+              == BoardKind.Capacitive
+          && RawHidPalmLogic.DecideBoardKind(
+              BoardTypeMode.Auto, "Seewo HiteVision CVTE", 0, 0, 0)
+              == BoardKind.Unknown
+          && RawHidPalmLogic.DecideBoardKind(
+              BoardTypeMode.Auto,
+              @"\\?\HID#VID_1234&PID_5678&MI_00#7&abc", 0, 0, 0)
+              == BoardKind.Unknown
+          && RawHidPalmLogic.DecideBoardKindDetailed(
+              BoardTypeMode.Auto, "Infrared Board", 0, 0, 0).Source
+              == BoardKindSource.Name,
+        "rawpalm: strong name hints, brands/paths ignored");
+    // Caps logical-max heuristic boundaries.
+    Check(RawHidPalmLogic.DecideBoardKind(
+              BoardTypeMode.Auto, null, 601, 0, 0) == BoardKind.Ir
+          && RawHidPalmLogic.DecideBoardKind(
+              BoardTypeMode.Auto, null, 0, 5000, 0) == BoardKind.Ir
+          && RawHidPalmLogic.DecideBoardKind(
+              BoardTypeMode.Auto, null, 600, 600, 0)
+              == BoardKind.Capacitive
+          && RawHidPalmLogic.DecideBoardKind(
+              BoardTypeMode.Auto, null, 159, 0, 0)
+              == BoardKind.Capacitive
+          && RawHidPalmLogic.DecideBoardKind(
+              BoardTypeMode.Auto, null, 158, 158, 0)
+              == BoardKind.Unknown
+          && RawHidPalmLogic.DecideBoardKind(
+              BoardTypeMode.Auto, null, 0, 0, 0)
+              == BoardKind.Unknown
+          && RawHidPalmLogic.DecideBoardKindDetailed(
+              BoardTypeMode.Auto, null, 1000, 0, 0).Source
+              == BoardKindSource.Caps,
+        "rawpalm: caps >600 IR, 159..600 capacitive, else unknown");
+    // Audit: observed width never decides (monotonic flip);
+    // it is a log hint only, kind stays stable all session.
+    Check(RawHidPalmLogic.DecideBoardKind(
+              BoardTypeMode.Auto, null, 0, 0, 301)
+              == BoardKind.Unknown
+          && RawHidPalmLogic.DecideBoardKind(
+              BoardTypeMode.Auto, null, 158, 0, 500)
+              == BoardKind.Unknown
+          && RawHidPalmLogic.ObservedKindHint(301)
+              == BoardKind.Ir
+          && RawHidPalmLogic.ObservedKindHint(300)
+              == BoardKind.Unknown,
+        "audit: observed max cannot flip board kind");
+    Check(!RawHidPalmLogic.MayDriveEraser(
+              BoardTypeMode.Auto, BoardKind.Ir, false)
+          && !RawHidPalmLogic.MayDriveEraser(
+              BoardTypeMode.Auto, BoardKind.Capacitive, false)
+          && RawHidPalmLogic.MayDriveEraser(
+              BoardTypeMode.Ir, BoardKind.Ir, false)
+          && RawHidPalmLogic.MayDriveEraser(
+              BoardTypeMode.Capacitive,
+              BoardKind.Capacitive, false)
+          && !RawHidPalmLogic.MayDriveEraser(
+              BoardTypeMode.Ir, BoardKind.Ir,
+              multiTouchActive: true)
+          && !RawHidPalmLogic.MayDriveEraser(
+              BoardTypeMode.Ir, BoardKind.Unknown, false),
+        "audit: Auto log-only, explicit drives, multitouch gated");
+    Check(RawHidPalmLogic.StrokeActionOnRawPalm(true, false)
+              == RawHidPalmLogic.RawPalmStrokeAction
+                  .CommitTouchStroke
+          && RawHidPalmLogic.StrokeActionOnRawPalm(false, true)
+              == RawHidPalmLogic.RawPalmStrokeAction
+                  .CommitDragStroke
+          && RawHidPalmLogic.StrokeActionOnRawPalm(false, false)
+              == RawHidPalmLogic.RawPalmStrokeAction.None,
+        "audit: raw palm commits young stroke, never cancels");
+    Check(RawHidPalmLogic.IsReportBufferValid(100, 24, 16, 4)
+          && !RawHidPalmLogic.IsReportBufferValid(90, 24, 16, 4)
+          && !RawHidPalmLogic.IsReportBufferValid(
+              100000, 24, 0xFFFFFFFF, 0xFFFFFFFF)
+          && !RawHidPalmLogic.IsReportBufferValid(100, 24, 0, 4)
+          && !RawHidPalmLogic.IsReportBufferValid(100, 24, 16, 0)
+          && !RawHidPalmLogic.IsReportBufferValid(
+              1000000, 24, 8192, 2)
+          && !RawHidPalmLogic.IsReportBufferValid(
+              1000000, 24, 16, 100),
+        "audit: raw HID report buffer bounds-checked");
+    Check(RawHidPalmLogic.LargestContact(new[]
+              { (1, 400.0, 10.0), (2, 10.0, 500.0) })
+              == (10.0, 500.0)
+          && RawHidPalmLogic.LargestContact(new[]
+              { (1, 100.0, 0.0), (2, 0.0, 90.0) })
+              == (100.0, 0.0)
+          && RawHidPalmLogic.LargestContact(
+              Array.Empty<(int, double, double)>()) == (0.0, 0.0),
+        "audit: width/height paired per contact");
+    // Uncertain fallback: no evidence, source named, and a
+    // capacitive-sized value never erases while unknown.
+    var uncertain = RawHidPalmLogic.DecideBoardKindDetailed(
+        BoardTypeMode.Auto, null, 0, 0, 200);
+    Check(uncertain.Kind == BoardKind.Unknown
+          && uncertain.Source
+              == BoardKindSource.UncertainFallback
+          && !RawHidPalmLogic.IsPalm(
+              BoardKind.Unknown, 200, 200)
+          && !RawHidPalmLogic.IsPalm(
+              BoardKind.Unknown, 9999, 9999)
+          && RawHidPalmLogic.SourceName(uncertain.Source)
+              == "uncertain-fallback"
+          && RawHidPalmLogic.BoardTypeName(BoardKind.Ir) == "ir"
+          && RawHidPalmLogic.BoardTypeName(BoardKind.Capacitive)
+              == "capacitive"
+          && RawHidPalmLogic.BoardTypeName(BoardKind.Unknown)
+              == "unknown",
+        "rawpalm: uncertain board never raw-erases (fallback)");
+    // Thresholds in their own family + cursor constants.
+    Check(RawHidPalmLogic.IsPalm(BoardKind.Ir, 301, 10)
+          && RawHidPalmLogic.IsPalm(BoardKind.Ir, 10, 301)
+          && !RawHidPalmLogic.IsPalm(BoardKind.Ir, 300, 300)
+          && !RawHidPalmLogic.IsPalm(BoardKind.Ir, 200, 200)
+          && RawHidPalmLogic.IsPalm(
+              BoardKind.Capacitive, 159, 10)
+          && !RawHidPalmLogic.IsPalm(
+              BoardKind.Capacitive, 158, 158)
+          && !RawHidPalmLogic.IsPalm(BoardKind.Ir, 0, 0)
+          && RawHidPalmLogic.EraserCursorWidth == 90
+          && RawHidPalmLogic.EraserCursorHeight == 135,
+        "rawpalm: IR >300, capacitive >158, cursor 90x135");
+
+    // Tracker: on at first palm report, repeat no change,
+    // one below-threshold flicker keeps palm, second ends.
+    var tracker = new RawPalmTracker();
+    Check(tracker.Observe(BoardKind.Ir, 100, 100, 1, 0)
+              == (false, false)
+          && tracker.Observe(BoardKind.Ir, 400, 100, 3, 10)
+              == (true, true)
+          && tracker.Observe(BoardKind.Ir, 420, 100, 3, 20)
+              == (true, false)
+          && tracker.Observe(BoardKind.Ir, 100, 100, 3, 30)
+              == (true, false)
+          && tracker.Observe(BoardKind.Ir, 400, 100, 3, 40)
+              == (true, false)
+          && tracker.Observe(BoardKind.Ir, 100, 100, 2, 50)
+              == (true, false)
+          && tracker.Observe(BoardKind.Ir, 90, 90, 1, 60)
+              == (false, true)
+          && !tracker.PalmActive,
+        "rawpalm tracker: hysteresis, 2 below reports end");
+    // Lift ends at once: contacts 0, or size drops to 0.
+    Check(tracker.Observe(BoardKind.Capacitive, 200, 50, 2, 100)
+              == (true, true)
+          && tracker.Observe(BoardKind.Capacitive, 200, 50, 0, 110)
+              == (false, true)
+          && tracker.Observe(BoardKind.Capacitive, 200, 50, 2, 120)
+              == (true, true)
+          && tracker.Observe(BoardKind.Capacitive, 0, 0, 2, 130)
+              == (false, true),
+        "rawpalm tracker: lift (contacts 0 / size 0) ends");
+    // Silence timeout: 300 ms still on, 301 ends; a
+    // size-less report with contacts refreshes the clock.
+    Check(tracker.Observe(BoardKind.Ir, 400, 100, 3, 1000)
+              == (true, true)
+          && tracker.Tick(1300) == (true, false),
+        "rawpalm tracker: timeout not yet at 300ms");
+    tracker.NoteReport(1250);
+    Check(tracker.Tick(1550) == (true, false)
+          && tracker.Tick(1551) == (false, true)
+          && tracker.Tick(9999) == (false, false),
+        "rawpalm tracker: NoteReport refreshes, >300ms ends");
+    // Unknown kind never activates; Reset reports wasActive.
+    Check(tracker.Observe(BoardKind.Unknown, 9999, 9999, 5, 2000)
+              == (false, false)
+          && !tracker.Reset()
+          && tracker.Observe(BoardKind.Ir, 400, 100, 3, 2010)
+              == (true, true)
+          && tracker.Reset() && !tracker.PalmActive,
+        "rawpalm tracker: unknown inert, reset reports state");
+    // Audit: endless size-less reports cannot keep palm
+    // alive past the extension cap after the last sized one.
+    var capped = new RawPalmTracker();
+    capped.Observe(BoardKind.Ir, 400, 100, 3, 10000);
+    for (long t = 10100; t <= 20000; t += 100)
+        capped.NoteReport(t);
+    Check(capped.Tick(10000
+              + RawPalmTracker.NoteReportMaxExtensionMs + 300)
+              == (true, false)
+          && capped.Tick(10000
+              + RawPalmTracker.NoteReportMaxExtensionMs + 301)
+              == (false, true),
+        "audit: NoteReport refresh capped");
+}
+
+
+// ----- Item 2: wet-ink segment rendering -----
+{
+    // Segment dirty bounds: ribbon edges + AA pad, scaled.
+    var lefts = new List<(double, double)> { (10, 20), (110, 20) };
+    var rights = new List<(double, double)> { (10, 30), (110, 30) };
+    var dirty = WetInkSegmentLogic.BoundsOf(lefts, rights);
+    Check(dirty.X == 9 && dirty.Y == 19
+          && dirty.Width == 102 && dirty.Height == 12,
+        "wetink: segment dirty bounds from edge chains");
+    Check(WetInkSegmentLogic.BoundsOf(
+              new List<(double, double)>(),
+              new List<(double, double)>()).IsEmpty,
+        "wetink: empty segment has empty dirty rect");
+    var capsule = WetInkSegmentLogic.CapsuleBounds(
+        100, 100, 200, 100, 20);
+    Check(capsule.X == 80 && capsule.Width == 140
+          && capsule.Height == 40,
+        "wetink: eraser capsule dirty bounds");
+    double frac = WetInkSegmentLogic.DirtyFraction(
+        dirty.Scaled(2), 1920, 1080);
+    Check(frac > 0 && frac < 0.01,
+        "wetink: one segment dirties a small canvas fraction");
+    Check(WetInkSegmentLogic.DirtyFraction(dirty, 0, 0) == 0,
+        "wetink: dirty fraction safe on zero canvas");
+
+    // Emission policy identical on page/screen/multitouch:
+    // WetInk numbers pinned equal to ScreenLiveInkLogic.
+    foreach (var profile in Enum.GetValues<InkProfile>())
+    foreach (bool pressure in new[] { false, true })
+    foreach (double w in new[] { 1.0, 2.0, 14.0, 30.0 })
+        Check(WetInkSegmentLogic.HoldbackArc(w, profile, pressure)
+              == ScreenLiveInkLogic.HoldbackArc(w, profile, pressure),
+            $"wetink: holdback matches screen w={w} p={pressure}");
+    Check(WetInkSegmentLogic.MinBatchArc(true)
+          == ScreenLiveInkLogic.MinBatchArc(true)
+          && WetInkSegmentLogic.MinBatchArc(false)
+          == ScreenLiveInkLogic.MinBatchArc(false),
+        "wetink: min batch matches screen");
+    var cum = Enumerable.Range(1, 40).Select(i => i * 4.0).ToList();
+    foreach (double tip in new[] { 0.0, 20.0, 60.0, 160.0, 500.0 })
+    foreach (bool hl in new[] { false, true })
+        Check(WetInkSegmentLogic.EmitCount(cum, tip,
+                  WetInkSegmentLogic.HoldbackArc(14,
+                      InkProfile.Standard, false),
+                  WetInkSegmentLogic.MinBatchArc(hl), 240)
+              == ScreenLiveInkLogic.EmitCount(cum, tip,
+                  ScreenLiveInkLogic.HoldbackArc(14,
+                      InkProfile.Standard, false),
+                  ScreenLiveInkLogic.MinBatchArc(hl), 240),
+            $"wetink: emit count matches screen tip={tip} hl={hl}");
+    // No-full-redraw policy: a long stroke emits many small
+    // segments, each dirty rect far below canvas area, and
+    // the tip window stays bounded by the holdback.
+    {
+        double arc = 0; int segments = 0; double maxDirty = 0;
+        var pending = new List<double>();
+        for (int i = 0; i < 2000; i++)
+        {
+            arc += 3; pending.Add(arc);
+            // cumArc is relative to the anchor: rebuild cheaply
+            var rel = pending.Select(v => v - (arc - pending.Count * 3.0)).ToList();
+            int emit = WetInkSegmentLogic.EmitCount(rel,
+                pending.Count * 3.0,
+                WetInkSegmentLogic.HoldbackArc(2,
+                    InkProfile.Standard, true),
+                WetInkSegmentLogic.MinBatchArc(false), 240);
+            if (emit > 0)
+            {
+                segments++;
+                double segArc = rel[emit - 1];
+                maxDirty = Math.Max(maxDirty,
+                    WetInkSegmentLogic.DirtyFraction(
+                        new WetInkSegmentLogic.SegmentRect(
+                            0, 0, segArc, 6), 1920, 1080));
+                pending.RemoveRange(0, emit);
+            }
+        }
+        Check(segments > 50,
+            $"wetink: long stroke splits into segments ({segments})");
+        Check(maxDirty < 0.05,
+            "wetink: no segment dirties the whole canvas");
+        Check(pending.Count < 240,
+            "wetink: tip window stays bounded");
+    }
+
+    // Group opacity: pen opaque, highlighter alpha applied
+    // once at the group, segments always opaque.
+    Check(WetInkSegmentLogic.SegmentBrushAlpha == 255,
+        "wetink: segment brush always opaque");
+    Check(WetInkSegmentLogic.GroupOpacity(false, 128, 0.5) == 1.0,
+        "wetink: pen group opacity 1");
+    Check(Math.Abs(WetInkSegmentLogic.GroupOpacity(
+              true, 255, HighlighterModule.Opacity)
+          - HighlighterModule.Opacity) < 1e-9,
+        "wetink: highlighter group opacity = committed alpha");
+    Check(Math.Abs(WetInkSegmentLogic.GroupOpacity(
+              true, 128, 0.55) - 128 / 255.0 * 0.55) < 1e-9,
+        "wetink: highlighter colour alpha x opacity once");
+    Check(WetInkSegmentLogic.MaxSegmentVisuals == 160,
+        "wetink: segment visuals bake at 160");
+
+    // Writing path vs UI work: heavy work defers while ink
+    // is active; ink/eraser/toolbar press never defer.
+    foreach (var kind in Enum.GetValues<WetInkSegmentLogic.UiWorkKind>())
+        Check(!WetInkSegmentLogic.ShouldDeferUiWork(kind, false),
+            $"wetink: no deferral when idle {kind}");
+    Check(!WetInkSegmentLogic.ShouldDeferUiWork(
+              WetInkSegmentLogic.UiWorkKind.InkRender, true)
+          && !WetInkSegmentLogic.ShouldDeferUiWork(
+              WetInkSegmentLogic.UiWorkKind.ErasePreview, true)
+          && !WetInkSegmentLogic.ShouldDeferUiWork(
+              WetInkSegmentLogic.UiWorkKind.ToolPress, true),
+        "wetink: ink/eraser/toolbar press never deferred");
+    Check(WetInkSegmentLogic.ShouldDeferUiWork(
+              WetInkSegmentLogic.UiWorkKind.PolishApply, true)
+          && WetInkSegmentLogic.ShouldDeferUiWork(
+              WetInkSegmentLogic.UiWorkKind.Autosave, true)
+          && WetInkSegmentLogic.ShouldDeferUiWork(
+              WetInkSegmentLogic.UiWorkKind.Thumbnails, true)
+          && WetInkSegmentLogic.ShouldDeferUiWork(
+              WetInkSegmentLogic.UiWorkKind.PageRender, true)
+          && WetInkSegmentLogic.ShouldDeferUiWork(
+              WetInkSegmentLogic.UiWorkKind.ChromeSync, true)
+          && WetInkSegmentLogic.ShouldDeferUiWork(
+              WetInkSegmentLogic.UiWorkKind.Persistence, true),
+        "wetink: heavy UI work defers while writing");
+
+    // Stats evidence: counters + summary, full redraws 0.
+    var stats = new WetInkSegmentStats();
+    stats.RecordSegment(dirty.Scaled(2), 1920, 1080);
+    stats.RecordTip(dirty, 1920, 1080);
+    string summary = stats.Summary("page", "Highlighter");
+    Check(stats.Segments == 1 && stats.TipRedraws == 1
+          && stats.FullRedraws == 0
+          && summary.Contains("segments=1")
+          && summary.Contains("fullRedraws=0")
+          && summary.Contains("dirtyMaxPct="),
+        "wetink: stats summary carries segment evidence");
+    stats.Reset();
+    Check(!stats.HasEvidence && stats.Segments == 0,
+        "wetink: stats reset between strokes");
+}
+
+
+// ----- Foundation interface layer (item 3) -----
+{
+    // Registry: lazy factory, singleton, missing, replace.
+    var reg = new AhsAnnotate.Foundation.ServiceRegistry();
+    int built = 0;
+    reg.Register<AhsAnnotate.Foundation.ITouchPalmService>(
+        () => { built++; return new AhsAnnotate.Foundation.TouchPalmService(); });
+    Check(built == 0 && reg.IsRegistered<AhsAnnotate.Foundation.ITouchPalmService>(),
+        "foundation: register constructs nothing (lazy factory)");
+    Check(reg.RegisteredNames.Count == 1
+          && reg.RegisteredNames[0] == "ITouchPalmService",
+        "foundation: registered names listed without constructing");
+    var palm1 = reg.Resolve<AhsAnnotate.Foundation.ITouchPalmService>();
+    var palm2 = reg.Resolve<AhsAnnotate.Foundation.ITouchPalmService>();
+    Check(built == 1 && ReferenceEquals(palm1, palm2),
+        "foundation: resolve constructs once, singleton after");
+    Check(!reg.TryResolve<AhsAnnotate.Foundation.IDockService>(out var missing)
+          && missing == null,
+        "foundation: TryResolve missing returns false/null");
+    bool threw = false;
+    try { reg.Resolve<AhsAnnotate.Foundation.IDockService>(); }
+    catch (InvalidOperationException) { threw = true; }
+    Check(threw, "foundation: Resolve missing throws clearly");
+
+    // Pure defaults: every interface resolves, contracts match
+    // the static modules they adapt (behaviour identical).
+    var pure = new AhsAnnotate.Foundation.ServiceRegistry();
+    AhsAnnotate.Foundation.FoundationPureDefaults.Register(pure);
+    AhsAnnotate.Foundation.FoundationPurePlatformDefaults.Register(pure);
+    // 15 (item 3) + cache cleanup + UHD resources (item 4)
+    // + memory pressure (item 5).
+    Check(pure.RegisteredNames.Count == 18,
+        $"foundation: 18 pure/platform services registered ({pure.RegisteredNames.Count})");
+    var palm = pure.Resolve<AhsAnnotate.Foundation.ITouchPalmService>();
+    Check(palm.IsBigTouch(PalmFormulaPath.Wpf, 55, 82)
+          == PalmFormulaModule.IsBigTouch(PalmFormulaPath.Wpf, 55, 82)
+          && palm.IsBigTouch(PalmFormulaPath.IrRaw, 301, 0)
+          && !palm.IsBigTouch(PalmFormulaPath.UnknownRaw, 999, 999)
+          && palm.EraserCursorWidth == 90 && palm.EraserCursorHeight == 135
+          && palm.Admit(false, false, false, false, 1, -1, false)
+             == PalmFormulaAdmission.Ignored,
+        "foundation: touch/palm contract = PalmFormulaModule");
+    var ink = pure.Resolve<AhsAnnotate.Foundation.IInkEngineService>();
+    Check(ink.SegmentBrushAlpha == 255 && ink.MaxSegmentVisuals == 160
+          && ink.DeferredUiRetryMs == WetInkSegmentLogic.DeferredUiRetryMs
+          && ink.GroupOpacity(true, 255, HighlighterModule.Opacity)
+             == WetInkSegmentLogic.GroupOpacity(true, 255, HighlighterModule.Opacity)
+          && ink.EmitCount(new List<double> { 10, 30, 60 }, 100, 12, 12, 240)
+             == WetInkSegmentLogic.EmitCount(new List<double> { 10, 30, 60 }, 100, 12, 12, 240)
+          && ink.ShouldDeferUiWork(WetInkSegmentLogic.UiWorkKind.Autosave, true)
+          && !ink.ShouldDeferUiWork(WetInkSegmentLogic.UiWorkKind.InkRender, true),
+        "foundation: ink engine contract = WetInkSegmentLogic");
+    var bufA = new InkSampleBuffer(); var bufB = new InkSampleBuffer();
+    ink.WriteSegmentSamples(new InkPoint(0, 0), new InkPoint(50, 10),
+                            new InkPoint(100, 0), true, bufA);
+    InkCore.WriteSegmentSamples(new InkPoint(0, 0), new InkPoint(50, 10),
+                                new InkPoint(100, 0), true, bufB);
+    Check(bufA.Count == bufB.Count && bufA.Count > 0
+          && bufA[bufA.Count - 1].X == bufB[bufB.Count - 1].X,
+        "foundation: ink sampler contract = InkCore");
+    var geo = pure.Resolve<AhsAnnotate.Foundation.IGeometryService>();
+    Check(geo.Distance(0, 0, 3, 4) == 5
+          && geo.SnapAngleDeg(44) == GeometryMath.SnapAngleDeg(44)
+          && geo.CompassArcPoints(0, 0, 100, 0, Math.PI).Count
+             == GeometryMath.CompassArcPoints(0, 0, 100, 0, Math.PI).Count
+          && geo.PtToCm(72) == GeometryMath.PtToCm(72),
+        "foundation: geometry contract = GeometryMath");
+    var shapeSvc = pure.Resolve<AhsAnnotate.Foundation.IShapeGeometryService>();
+    var rect = new Stroke
+    {
+        Kind = ShapeKind.Rectangle,
+        Points = { new InkPoint(10, 20), new InkPoint(110, 80) }
+    };
+    Check(shapeSvc.Bounds(rect) == ShapeGeometry.Bounds(rect)
+          && shapeSvc.HitTest(rect, 60, 50, 2)
+          && shapeSvc.SnapshotPoints(rect).Count == 2,
+        "foundation: shape geometry contract = ShapeGeometry");
+    var screen = pure.Resolve<AhsAnnotate.Foundation.IScreenAnnotateService>();
+    Check(screen.ScreenshotFileName(new DateTime(2026, 12, 27, 1, 2, 3))
+             == "screen-annotate-20261227-010203.png"
+          && screen.ClampBubble(-5, 9999, 68, 0, 0, 1920, 1080)
+             == ScreenInkLogic.ClampBubble(-5, 9999, 68, 0, 0, 1920, 1080)
+          && screen.IsUsableFreeRect(20, 20)
+          && !screen.IsUsableFreeRect(5, 20),
+        "foundation: screen annotate contract = ScreenInkLogic/FreeScreenshot");
+    var dock = pure.Resolve<AhsAnnotate.Foundation.IDockService>();
+    Check(dock.MaxTotalScale == DockLogic.MaxTotalScale
+          && dock.TotalScale(1.14, 0, false)
+             == DockLogic.TotalScale(1.14, 0, false)
+          && dock.ThicknessLabel(2) == "2 pt"
+          && dock.DecideToolTap(ToolKind.Pen, ToolKind.Pen,
+                 GeoToolKind.None, true, false).OpenPopoverOnly,
+        "foundation: dock contract = DockLogic/ToolbarSelection");
+
+    // Lazy packs: resolving subject service + General list
+    // loads no SubjectShapes/Pptx/ScreenUi assembly.
+    var subject = pure.Resolve<AhsAnnotate.Foundation.ISubjectShapesService>();
+    Check(subject.List(ClassType.General).Count == 0
+          && !subject.IsLoaded,
+        "foundation: subject General list loads no pack");
+    var loadedNames = AppDomain.CurrentDomain.GetAssemblies()
+        .Select(a => a.GetName().Name).ToHashSet();
+    Check(!loadedNames.Contains("AnyInk.SubjectShapes")
+          && !loadedNames.Contains("AnyInk.Pptx")
+          && !loadedNames.Contains("AnyInk.ScreenUi"),
+        "foundation: registry loads no lazy PPTX/SubjectShapes/ScreenUi");
+
+    // Clipboard singleton contract through the registry.
+    var clip = pure.Resolve<AhsAnnotate.Foundation.IClipboardService>();
+    var clipStroke = new Stroke
+    {
+        Points = { new InkPoint(100, 100), new InkPoint(160, 140) }
+    };
+    Check(clip.Copy(new[] { clipStroke }, "page-a") == 1 && clip.HasInk
+          && clip.Paste("page-a", 960, 540).Count == 1,
+        "foundation: clipboard copy/paste through service");
+    clip.Clear();
+    Check(!clip.HasInk && clip.Count == 0,
+        "foundation: clipboard clear through service");
+
+    // Session contract (pure decisions, no file I/O).
+    var session = pure.Resolve<AhsAnnotate.Foundation.ISessionService>();
+    Check(session.NeedsRecovery(null) == SessionStore.NeedsRecovery(null)
+          && session.RestorableTabs(null).Count == 0
+          && session.IsBlankSyntheticPath(null)
+             == SessionStore.IsBlankSyntheticPath(null),
+        "foundation: session contract = SessionStore");
+
+    // Fakes replace real registrations (consumer contract):
+    // a consumer resolving IDiagnosticsService gets the fake.
+    var fakeDiag = new FakeDiagnostics();
+    pure.RegisterInstance<AhsAnnotate.Foundation.IDiagnosticsService>(fakeDiag);
+    AhsAnnotate.Foundation.AnyInkServices.Install(pure);
+    AhsAnnotate.Foundation.AnyInkServices
+        .Resolve<AhsAnnotate.Foundation.IDiagnosticsService>()
+        .Log("foundation-test", "hello");
+    Check(fakeDiag.Lines.Count == 1
+          && fakeDiag.Lines[0] == "foundation-test:hello",
+        "foundation: fake diagnostics replaces real via registry");
+    var fakeSettings = new FakeSettings();
+    pure.RegisterInstance<AhsAnnotate.Foundation.ISettingsService>(fakeSettings);
+    Check(AhsAnnotate.Foundation.AnyInkServices
+            .Resolve<AhsAnnotate.Foundation.ISettingsService>()
+            .LoadClockEnabled(),
+        "foundation: fake settings replaces real via registry");
+}
+
+
+
+// ----- Item 4: cache timer cleanup + UHD resource separation -----
+{
+    var now = new DateTime(2026, 12, 27, 19, 0, 0,
+                           DateTimeKind.Utc);
+    CacheCleanupLogic.CacheEntry E(
+        string id, CacheCleanupLogic.CacheKind kind, long bytes,
+        double ageMinutes, int distance, bool pinned = false) =>
+        new(id, kind, bytes,
+            now.AddMinutes(-ageMinutes), distance, pinned);
+
+    // Clear budgets, one path on every PC.
+    Check(CacheCleanupLogic.PageBudget.MaxBytes == 128 * CacheCleanupLogic.MiB
+          && CacheCleanupLogic.PageBudget.MaxCount == 5
+          && CacheCleanupLogic.PreviewBudget.MaxBytes == 32 * CacheCleanupLogic.MiB
+          && CacheCleanupLogic.PreviewBudget.MaxCount == 4
+          && CacheCleanupLogic.ThumbnailBudget.MaxBytes == 48 * CacheCleanupLogic.MiB
+          && CacheCleanupLogic.ThumbnailBudget.MaxCount == 300
+          && CacheCleanupLogic.DiskPptxBudget.MaxBytes == 512 * CacheCleanupLogic.MiB
+          && CacheCleanupLogic.DiskPptxBudget.MaxCount == 20
+          && CacheCleanupLogic.TimerIntervalMs == 60_000
+          && CacheCleanupLogic.BitmapBytes(100, 50) == 20_000
+          && CacheCleanupLogic.BitmapBytes(0, 50) == 0,
+        "cache: clear byte/count budgets + 60s timer");
+    Check(CacheCleanupLogic.ShouldLogRun(1, 1)
+          && !CacheCleanupLogic.ShouldLogRun(1, 0)
+          && !CacheCleanupLogic.ShouldLogRun(9, 0)
+          && CacheCleanupLogic.ShouldLogRun(10, 0),
+        "cache: diagnostics log throttled (evictions or every 10 runs)");
+
+    // Defer while writing (WetInk policy), never when idle.
+    Check(WetInkSegmentLogic.ShouldDeferUiWork(
+              WetInkSegmentLogic.UiWorkKind.CacheCleanup, true)
+          && !WetInkSegmentLogic.ShouldDeferUiWork(
+              WetInkSegmentLogic.UiWorkKind.CacheCleanup, false)
+          && CacheCleanupLogic.ShouldDeferCleanup(true, false)
+          && !CacheCleanupLogic.ShouldDeferCleanup(false, false)
+          && CacheCleanupLogic.ShouldDeferCleanup(false, true),
+        "cache: cleanup defers while ink active / closing, runs idle");
+
+    // Byte budget: farthest-from-current evicted first, current
+    // and neighbours pinned even though they hold most bytes.
+    var pages = new List<CacheCleanupLogic.CacheEntry>
+    {
+        E("cur", CacheCleanupLogic.CacheKind.Page, 40, 1, 0, pinned: true),
+        E("next", CacheCleanupLogic.CacheKind.Page, 40, 1, 1, pinned: true),
+        E("prev", CacheCleanupLogic.CacheKind.Page, 40, 1, 1, pinned: true),
+        E("far2", CacheCleanupLogic.CacheKind.Page, 30, 1, 2),
+        E("far5", CacheCleanupLogic.CacheKind.Page, 30, 1, 5),
+        E("far3", CacheCleanupLogic.CacheKind.Page, 30, 1, 3),
+    };
+    var byteBudget = new CacheCleanupLogic.CacheBudget(
+        MaxBytes: 150, MaxCount: 0, MaxAge: TimeSpan.Zero,
+        ProtectedRadius: 1);
+    var plan = CacheCleanupLogic.PlanEvictions(
+        pages, CacheCleanupLogic.CacheKind.Page, byteBudget, now);
+    Check(plan.Select(e => e.Id).SequenceEqual(
+              new[] { "far5", "far3" }),
+        "cache: byte budget evicts farthest first, neighbours kept");
+    var left = CacheCleanupLogic.Remaining(
+        pages, CacheCleanupLogic.CacheKind.Page, plan);
+    Check(left.Count == 4 && left.Bytes == 150,
+        "cache: remaining count/bytes after plan");
+
+    // Neighbour protection beats budget AND age: pinned entries
+    // are never planned, even expired and alone over budget.
+    var pinnedOnly = new List<CacheCleanupLogic.CacheEntry>
+    {
+        E("cur", CacheCleanupLogic.CacheKind.Page, 999, 9999, 0, pinned: true),
+        E("next", CacheCleanupLogic.CacheKind.Page, 999, 9999, 1, pinned: true),
+    };
+    Check(CacheCleanupLogic.PlanEvictions(
+              pinnedOnly, CacheCleanupLogic.CacheKind.Page,
+              CacheCleanupLogic.PageBudget, now).Count == 0,
+        "cache: current/neighbour never evicted (expired + over budget)");
+
+    // Age: expired unpinned first, oldest first, under budget.
+    var aged = new List<CacheCleanupLogic.CacheEntry>
+    {
+        E("fresh", CacheCleanupLogic.CacheKind.Preview, 10, 1, 2),
+        E("old", CacheCleanupLogic.CacheKind.Preview, 10, 30, 2),
+        E("older", CacheCleanupLogic.CacheKind.Preview, 10, 60, 2),
+        E("pinnedOld", CacheCleanupLogic.CacheKind.Preview, 10, 60, 1, pinned: true),
+    };
+    var agePlan = CacheCleanupLogic.PlanEvictions(
+        aged, CacheCleanupLogic.CacheKind.Preview,
+        CacheCleanupLogic.PreviewBudget, now);
+    Check(agePlan.Select(e => e.Id).SequenceEqual(
+              new[] { "older", "old" }),
+        "cache: age eviction oldest first, pinned neighbour kept");
+
+    // Count budget + tie-breaks: same distance -> oldest access
+    // first; other kinds in a mixed snapshot are ignored.
+    var mixed = new List<CacheCleanupLogic.CacheEntry>
+    {
+        E("a", CacheCleanupLogic.CacheKind.Thumbnail, 10, 5, 9),
+        E("b", CacheCleanupLogic.CacheKind.Thumbnail, 10, 50, 9),
+        E("c", CacheCleanupLogic.CacheKind.Thumbnail, 10, 1, 9),
+        E("other", CacheCleanupLogic.CacheKind.Page, 10, 500, 9),
+    };
+    var countPlan = CacheCleanupLogic.PlanEvictions(
+        mixed, CacheCleanupLogic.CacheKind.Thumbnail,
+        new CacheCleanupLogic.CacheBudget(0, 2, TimeSpan.Zero, 2),
+        now);
+    Check(countPlan.Select(e => e.Id).SequenceEqual(new[] { "b" }),
+        "cache: count budget, oldest first on distance tie, kinds isolated");
+
+    // Thumbnail load-time order preserved: farthest first.
+    var thumbs = Enumerable.Range(0, 10).Select(i =>
+        E("t" + i, CacheCleanupLogic.CacheKind.Thumbnail,
+          100, 1, Math.Abs(i - 4), pinned: Math.Abs(i - 4) <= 2))
+        .ToList();
+    var thumbPlan = CacheCleanupLogic.PlanEvictions(
+        thumbs, CacheCleanupLogic.CacheKind.Thumbnail,
+        CacheCleanupLogic.ThumbnailBudget with
+        { MaxBytes = 700, MaxAge = TimeSpan.Zero }, now);
+    Check(thumbPlan.Select(e => e.Id).SequenceEqual(
+              new[] { "t9", "t0", "t8" }),
+        "cache: thumbnail eviction farthest-from-current first");
+
+    // Disk cache cleanup through the Foundation service:
+    // expired deck + count trim, young .tmp pinned, recent kept.
+    var cacheSvc = new AhsAnnotate.Foundation.CacheCleanupService();
+    string dir = Path.Combine(Path.GetTempPath(),
+        "anyink-cache-test-" + Guid.NewGuid().ToString("N"));
+    Directory.CreateDirectory(dir);
+    try
+    {
+        string oldDeck = Path.Combine(dir, "pptx8-0000000000000001.pdf");
+        File.WriteAllBytes(oldDeck, new byte[100]);
+        File.SetLastWriteTimeUtc(oldDeck, now.AddDays(-40));
+        string youngTmp = Path.Combine(dir, "pptx8-0000000000000002.pdf.tmp");
+        File.WriteAllBytes(youngTmp, new byte[100]);
+        File.SetLastWriteTimeUtc(youngTmp, now.AddMinutes(-5));
+        for (int i = 0; i < 22; i++)
+        {
+            string f = Path.Combine(dir, $"pptx8-{i + 16:x16}.pdf");
+            File.WriteAllBytes(f, new byte[10]);
+            File.SetLastWriteTimeUtc(f, now.AddDays(-i));
+        }
+        string notes = Path.Combine(dir, "teacher-notes.pdf");
+        File.WriteAllBytes(notes, new byte[999]);
+        File.SetLastWriteTimeUtc(notes, now.AddDays(-90));
+        var (evicted, bytes) = cacheSvc.CleanupDiskCache(dir, now);
+        Check(evicted == 4 && bytes == 130
+              && !File.Exists(oldDeck)
+              && File.Exists(youngTmp)
+              && File.Exists(notes)
+              && Directory.GetFiles(dir).Length == 21,
+            "audit: disk cleanup pattern-only, tmp+notes kept");
+        Check(cacheSvc.CleanupDiskCache(
+                  Path.Combine(dir, "missing"), now) == (0, 0),
+            "cache: disk cleanup missing dir is a no-op");
+    }
+    finally { Directory.Delete(dir, recursive: true); }
+
+    // UHD selection: panel resolution only, strict threshold.
+    Check(!UhdResourceLogic.IsUhdPanel(1920, 1080)
+          && !UhdResourceLogic.IsUhdPanel(2560, 1440)
+          && !UhdResourceLogic.IsUhdPanel(3440, 1440)
+          && !UhdResourceLogic.IsUhdPanel(3840, 1600)
+          && !UhdResourceLogic.IsUhdPanel(0, 0)
+          && UhdResourceLogic.IsUhdPanel(3840, 2160)
+          && UhdResourceLogic.IsUhdPanel(2160, 3840)
+          && UhdResourceLogic.IsUhdPanel(4096, 2160)
+          && UhdResourceLogic.IsUhdPanel(5120, 2880),
+        "uhd: threshold 3840x2160 either orientation, panel only");
+    Check(UhdResourceLogic.ShouldLoadUhdPack(3840, 2160, false, false)
+          && !UhdResourceLogic.ShouldLoadUhdPack(1920, 1080, false, false)
+          && !UhdResourceLogic.ShouldLoadUhdPack(3840, 2160, true, false)
+          && !UhdResourceLogic.ShouldLoadUhdPack(3840, 2160, false, true),
+        "uhd: load once, UHD panel only, no retry after failure");
+    Check(UhdResourceLogic.IsLargeAsset("logo.png")
+          && UhdResourceLogic.IsLargeAsset("icon.png")
+          && UhdResourceLogic.IsLargeAsset("pdf-v3.ico")
+          && !UhdResourceLogic.IsLargeAsset("creator.jpg")
+          && !UhdResourceLogic.IsLargeAsset("AnyInk.ico")
+          && !UhdResourceLogic.IsLargeAsset(null),
+        "uhd: large assets are logos/icon/file-icons, creator stays default");
+
+    // Default URI byte-identical to before the split; UHD URI
+    // only for large asset + UHD panel + loaded pack.
+    Check(UhdResourceLogic.AssetUriString("logo.png", false)
+              == ResourceModule.AssetUriString("logo.png")
+          && UhdResourceLogic.LogoUriString(true, false)
+              == ResourceModule.AssetUriString("logo-dark.png")
+          && UhdResourceLogic.AssetUriString("logo.png", true)
+              == "pack://application:,,,/AnyInk.Resource.Uhd;"
+                 + "component/Assets/logo.png"
+          && !UhdResourceLogic.UseUhdPack("logo.png", 3840, 2160, false)
+          && !UhdResourceLogic.UseUhdPack("logo.png", 1920, 1080, true)
+          && !UhdResourceLogic.UseUhdPack("creator.jpg", 3840, 2160, true)
+          && UhdResourceLogic.UseUhdPack("logo.png", 3840, 2160, true),
+        "uhd: default URI unchanged, UHD URI gated on panel+loaded+large");
+
+    // Panel size rides the profile for UHD selection +
+    // diagnostics; budgets stay one-path identical.
+    var uhdProfile = HardwareProfile.For(
+        2, 4 * HardwareProfile.GiB, 8,
+        displayWidthPx: 3840, displayHeightPx: 2160);
+    var fhdProfile = HardwareProfile.For(
+        2, 64 * HardwareProfile.GiB, 20,
+        displayWidthPx: 1920, displayHeightPx: 1080);
+    Check(uhdProfile.Describe().Contains("panel=3840x2160")
+          && uhdProfile.Describe().Contains("(UHD)")
+          && !fhdProfile.Describe().Contains("(UHD)")
+          && uhdProfile.ThumbnailByteBudget
+             == fhdProfile.ThumbnailByteBudget,
+        "uhd: profile panel size for selection only, budgets identical");
+
+    // Foundation services via registry: resolving + default
+    // selection loads NO UHD assembly; UHD panel with the pack
+    // absent (this test output) falls back to default URIs.
+    var registry = new AhsAnnotate.Foundation.ServiceRegistry();
+    AhsAnnotate.Foundation.FoundationCacheDefaults.Register(registry);
+    var cleanup = registry.Resolve<
+        AhsAnnotate.Foundation.ICacheCleanupService>();
+    var uhd = registry.Resolve<
+        AhsAnnotate.Foundation.IUhdResourceService>();
+    Check(cleanup.BudgetFor(CacheCleanupLogic.CacheKind.Page)
+              == CacheCleanupLogic.PageBudget
+          && cleanup.ShouldDefer(true, false)
+          && !uhd.IsLoaded && !uhd.LoadFailed
+          && !uhd.EnsureForPanel(1920, 1080)
+          && !uhd.IsLoaded
+          && uhd.LogoUriString(false, 1920, 1080)
+             == ResourceModule.AssetUriString("logo.png"),
+        "uhd: default panel never loads pack, default logo URI");
+    bool uhdLoaded = uhd.EnsureForPanel(3840, 2160);
+    Check(uhdLoaded == uhd.IsLoaded
+          && (uhd.IsLoaded
+              ? uhd.LogoUriString(false, 3840, 2160).Contains(
+                    "AnyInk.Resource.Uhd")
+              : uhd.LoadFailed
+                && uhd.LogoUriString(false, 3840, 2160)
+                   == ResourceModule.AssetUriString("logo.png")),
+        "uhd: UHD panel loads pack or falls back to default exactly");
+    var loadedNames = AppDomain.CurrentDomain.GetAssemblies()
+        .Select(a => a.GetName().Name).ToHashSet();
+    Check(uhd.IsLoaded
+          == loadedNames.Contains("AnyInk.Resource.Uhd"),
+        "uhd: IsLoaded matches actually-loaded assemblies (lazy proof)");
+}
+
+
+// ----- Item 5: memory/CPU logging + low-memory handling -----
+// Simulated pressure only: real OOM cannot be forced safely.
+{
+    var now = new DateTime(2026, 12, 27, 20, 0, 0,
+                           DateTimeKind.Utc);
+    MemoryPressureLogic.ResourceSample Sample(
+        double loadRatio, double committedRatio) => new(
+        WorkingSetBytes: 500 * CacheCleanupLogic.MiB,
+        PrivateBytes: 600 * CacheCleanupLogic.MiB,
+        GcHeapBytes: 200 * CacheCleanupLogic.MiB,
+        GcCommittedBytes: (long)(committedRatio * 1000),
+        GcFragmentedBytes: 0,
+        TotalAvailableBytes: 1000,
+        MemoryLoadBytes: (long)(loadRatio * 1000),
+        HighLoadThresholdBytes: 1000,
+        CpuPercent: 12.5, CacheBytes: 64 * CacheCleanupLogic.MiB,
+        FrameP95Ms: 16.7, Gen2Collections: 3);
+
+    Check(MemoryPressureLogic.SampleIntervalMs == 45_000
+          && MemoryPressureLogic.FirstSampleDelayMs == 30_000
+          && MemoryPressureLogic.DeferredRetryMs == 5_000
+          && MemoryPressureLogic.MaxInkDeferrals == 12,
+        "memory: 45s sample, 30s first, 5s ink deferral coalesce");
+    Check(MemoryPressureLogic.Classify(Sample(0.50, 0.40))
+              == MemoryPressureLogic.PressureLevel.None
+          && MemoryPressureLogic.Classify(Sample(0.80, 0.40))
+              == MemoryPressureLogic.PressureLevel.Elevated
+          && MemoryPressureLogic.Classify(Sample(0.50, 0.70))
+              == MemoryPressureLogic.PressureLevel.Elevated
+          && MemoryPressureLogic.Classify(Sample(0.90, 0.40))
+              == MemoryPressureLogic.PressureLevel.High
+          && MemoryPressureLogic.Classify(Sample(0.50, 0.85))
+              == MemoryPressureLogic.PressureLevel.High
+          && MemoryPressureLogic.Classify(Sample(0.97, 0.40))
+              == MemoryPressureLogic.PressureLevel.Critical
+          && MemoryPressureLogic.Classify(Sample(0.50, 0.95))
+              == MemoryPressureLogic.PressureLevel.Critical
+          && MemoryPressureLogic.Classify(Sample(0.79, 0.69))
+              == MemoryPressureLogic.PressureLevel.None,
+        "memory: thresholds load .80/.90/.97 committed .70/.85/.95");
+    var noSignal = new MemoryPressureLogic.ResourceSample(
+        -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1);
+    Check(MemoryPressureLogic.Classify(noSignal)
+              == MemoryPressureLogic.PressureLevel.None
+          && MemoryPressureLogic.LoadRatio(noSignal) == -1,
+        "memory: no signal never sheds");
+    Check(MemoryPressureLogic.CpuPercent(-1, -1, 100, 1000, 4) == -1
+          && Math.Abs(MemoryPressureLogic.CpuPercent(
+                 0, 0, 1000, 10000, 4) - 2.5) < 0.001
+          && MemoryPressureLogic.CpuPercent(0, 0, 999999, 1000, 4) == 100
+          && MemoryPressureLogic.CpuPercent(500, 1000, 400, 2000, 4) == -1,
+        "memory: cpu% of total capacity, clamped, unknown first");
+
+    // Shed order + pinned protection via the item-4 planner.
+    CacheCleanupLogic.CacheEntry E(
+        string id, CacheCleanupLogic.CacheKind kind, long bytes,
+        int distance, bool pinned = false) =>
+        new(id, kind, bytes, now, distance, pinned);
+    var entries = new List<CacheCleanupLogic.CacheEntry>
+    {
+        E("pvNear", CacheCleanupLogic.CacheKind.Preview, 10, 1, pinned: true),
+        E("pvFar", CacheCleanupLogic.CacheKind.Preview, 10, 5),
+        E("thCur", CacheCleanupLogic.CacheKind.Thumbnail, 10, 0, pinned: true),
+        E("thFar", CacheCleanupLogic.CacheKind.Thumbnail, 10, 9),
+        E("pgCur", CacheCleanupLogic.CacheKind.Page, 100, 0, pinned: true),
+        E("pgNext", CacheCleanupLogic.CacheKind.Page, 100, 1),
+        E("pgFar", CacheCleanupLogic.CacheKind.Page, 100, 4),
+        E("disk1", CacheCleanupLogic.CacheKind.DiskPptx, 50, -1),
+        E("diskTmp", CacheCleanupLogic.CacheKind.DiskPptx, 50, -1, pinned: true),
+    };
+    var elevated = MemoryPressureLogic.PlanShed(entries,
+        MemoryPressureLogic.PressureLevel.Elevated, now);
+    Check(elevated.Select(e => e.Id).SequenceEqual(new[] { "pvFar" }),
+        "memory: elevated sheds preview only, pinned preview kept");
+    var high = MemoryPressureLogic.PlanShed(entries,
+        MemoryPressureLogic.PressureLevel.High, now);
+    Check(high.Select(e => e.Id).SequenceEqual(
+              new[] { "pvFar", "thFar" }),
+        "memory: high sheds preview then thumbnail, page untouched");
+    var critical = MemoryPressureLogic.PlanShed(entries,
+        MemoryPressureLogic.PressureLevel.Critical, now);
+    Check(critical.Select(e => e.Id).SequenceEqual(
+              new[] { "pvFar", "thFar", "pgFar", "pgNext", "disk1" })
+          && !critical.Any(e => e.Pinned),
+        "memory: critical order preview>thumb>page neighbours>disk, pinned/current kept");
+    Check(MemoryPressureLogic.PlanShed(entries,
+              MemoryPressureLogic.PressureLevel.None, now).Count == 0
+          && MemoryPressureLogic.ShedOrder(
+                 MemoryPressureLogic.PressureLevel.Critical)
+             .SequenceEqual(new[]
+             {
+                 CacheCleanupLogic.CacheKind.Preview,
+                 CacheCleanupLogic.CacheKind.Thumbnail,
+                 CacheCleanupLogic.CacheKind.Page,
+                 CacheCleanupLogic.CacheKind.DiskPptx,
+             }),
+        "memory: none sheds nothing, shed order fixed");
+
+    // Episode: warning deferred while writing, shown once idle.
+    var tracker = new MemoryPressureLogic.PressureTracker();
+    var d1 = tracker.Observe(
+        MemoryPressureLogic.PressureLevel.High,
+        inkActive: true, now);
+    Check(d1.EpisodeStarted && d1.ShouldShed
+          && !d1.ShowWarning && d1.WarningDeferred,
+        "memory: high while writing sheds decision, warning deferred");
+    var d2 = tracker.Observe(
+        MemoryPressureLogic.PressureLevel.High,
+        inkActive: true, now.AddSeconds(45));
+    Check(!d2.ShouldShed && !d2.ShowWarning && d2.WarningDeferred,
+        "memory: no repeat shed/warning inside interval while writing");
+    var d3 = tracker.Observe(
+        MemoryPressureLogic.PressureLevel.High,
+        inkActive: false, now.AddSeconds(90));
+    Check(d3.ShowWarning && !d3.WarningDeferred,
+        "memory: deferred warning shown once when idle");
+    var d4 = tracker.Observe(
+        MemoryPressureLogic.PressureLevel.Critical,
+        inkActive: false, now.AddSeconds(135));
+    Check(d4.ShouldShed && !d4.ShowWarning,
+        "memory: escalation sheds again, warning not repeated");
+    // Hysteresis + recovery: one clear sample keeps episode,
+    // second recovers once and resets warning for next episode.
+    var d5 = tracker.Observe(
+        MemoryPressureLogic.PressureLevel.None,
+        inkActive: false, now.AddSeconds(180));
+    Check(d5.Level == MemoryPressureLogic.PressureLevel.Critical
+          && !d5.Recovered,
+        "memory: one clear sample does not flap episode");
+    var d6 = tracker.Observe(
+        MemoryPressureLogic.PressureLevel.None,
+        inkActive: false, now.AddSeconds(225));
+    Check(d6.Level == MemoryPressureLogic.PressureLevel.None
+          && d6.Recovered && tracker.Recoveries == 1
+          && tracker.Episodes == 1 && tracker.WarningsShown == 1,
+        "memory: recovery after two clear samples, counters exact");
+    var d7 = tracker.Observe(
+        MemoryPressureLogic.PressureLevel.High,
+        inkActive: false, now.AddSeconds(270));
+    Check(d7.EpisodeStarted && d7.ShowWarning && d7.ShouldShed,
+        "memory: new episode warns/sheds again after recovery");
+
+    // Repeat shed while pressure holds past the interval.
+    var repeat = new MemoryPressureLogic.PressureTracker();
+    repeat.Observe(MemoryPressureLogic.PressureLevel.Elevated,
+                   false, now);
+    Check(!repeat.Observe(
+              MemoryPressureLogic.PressureLevel.Elevated,
+              false, now.AddMinutes(4)).ShouldShed
+          && repeat.Observe(
+              MemoryPressureLogic.PressureLevel.Elevated,
+              false, now.AddMinutes(6)).ShouldShed,
+        "memory: repeat shed after 5min while pressure holds");
+
+    // Allocation failure forces critical + shed even right
+    // after a shed; warning still deferred while writing.
+    var oom = new MemoryPressureLogic.PressureTracker();
+    oom.Observe(MemoryPressureLogic.PressureLevel.Critical,
+                false, now);
+    var od = oom.NoteAllocationFailure(
+        inkActive: true, now.AddSeconds(10));
+    Check(od.Level == MemoryPressureLogic.PressureLevel.Critical
+          && od.ShouldShed,
+        "memory: allocation failure forces critical shed");
+    var oom2 = new MemoryPressureLogic.PressureTracker();
+    var od2 = oom2.NoteAllocationFailure(
+        inkActive: true, now);
+    Check(od2.EpisodeStarted && od2.ShouldShed
+          && !od2.ShowWarning && od2.WarningDeferred
+          && oom2.Observe(
+                 MemoryPressureLogic.PressureLevel.Critical,
+                 false, now.AddSeconds(45)).ShowWarning,
+        "memory: allocation failure warning deferred to idle");
+
+    // Sample line carries every required field.
+    string line = MemoryPressureLogic.FormatSampleLine(
+        Sample(0.91, 0.86),
+        MemoryPressureLogic.PressureLevel.High, 7, 2);
+    Check(line.Contains("sample=7") && line.Contains("deferred=2")
+          && line.Contains("level=High") && line.Contains("ws=500MiB")
+          && line.Contains("private=600MiB")
+          && line.Contains("gcHeap=200MiB")
+          && line.Contains("load=0.91")
+          && line.Contains("committedRatio=0.86")
+          && line.Contains("cpu=12.5%") && line.Contains("cache=64MiB")
+          && line.Contains("frameP95=16.7ms"),
+        "memory: sample line ws/private/heap/load/cpu/cache/frameP95");
+
+    // Diagnostics summary carries last/peak + pressure counts.
+    var stats = new DiagnosticsStats();
+    stats.RecordFrame(16.7, inkActive: true, nowMs: 1000);
+    Check(stats.FrameP95Ms > 0
+          && stats.SummaryLine().Contains("mem samples=0"),
+        "memory: frame p95 available, summary honest before samples");
+    stats.RecordResource(Sample(0.91, 0.86),
+        MemoryPressureLogic.PressureLevel.High);
+    stats.RecordPressureEvent(true, true, true, false, 5, 12345);
+    string summary = stats.SummaryText("header");
+    Check(stats.SummaryLine().Contains("mem samples=1 level=High")
+          && summary.Contains("[Memory/CPU]")
+          && summary.Contains("episodes=1 sheds=1")
+          && summary.Contains("shedEntries=5 shedBytes=12345")
+          && summary.Contains("warnings=1 recoveries=0"),
+        "memory: diagnostics-summary last/peak + pressure counters");
+
+    // Foundation service via registry: real sample reads this
+    // process, disk shed keeps young tmp, autosave untouched
+    // (only the cache dir handed in is ever touched).
+    var registry = new AhsAnnotate.Foundation.ServiceRegistry();
+    AhsAnnotate.Foundation.FoundationMemoryDefaults.Register(registry);
+    var memory = registry.Resolve<
+        AhsAnnotate.Foundation.IMemoryPressureService>();
+    var (realSample, realDecision) = memory.Sample(
+        cacheBytes: 1024, frameP95Ms: 16.7, inkActive: false);
+    Check(memory.Samples == 1
+          && realSample.WorkingSetBytes > 0
+          && realSample.GcHeapBytes > 0
+          && realSample.CacheBytes == 1024
+          && memory.FormatSampleLine(
+                 realSample, realDecision.Level, 0)
+             .Contains("sample=1"),
+        "memory: service samples real process/GC via registry");
+    string dir = Path.Combine(Path.GetTempPath(),
+        "anyink-memory-test-" + Guid.NewGuid().ToString("N"));
+    Directory.CreateDirectory(dir);
+    try
+    {
+        string deck = Path.Combine(dir, "pptx8-00000000000000aa.pdf");
+        File.WriteAllBytes(deck, new byte[100]);
+        string tmp = Path.Combine(dir, "pptx8-00000000000000bb.pdf.tmp");
+        File.WriteAllBytes(tmp, new byte[50]);
+        File.SetLastWriteTimeUtc(tmp, now.AddMinutes(-5));
+        string pinnedDeck = Path.Combine(
+            dir, "pptx8-00000000000000cc.pdf");
+        File.WriteAllBytes(pinnedDeck, new byte[70]);
+        var (evicted, bytes) = memory.ShedDiskCache(
+            dir, now, new[] { pinnedDeck });
+        Check(evicted == 1 && bytes == 100
+              && !File.Exists(deck) && File.Exists(tmp)
+              && File.Exists(pinnedDeck),
+            "audit: disk shed pattern-only, open deck pinned");
+        Check(memory.ShedDiskCache(
+                  Path.Combine(dir, "missing"), now) == (0, 0),
+            "memory: disk shed missing dir is a no-op");
+    }
+    finally { Directory.Delete(dir, recursive: true); }
+}
+
+
+// ----- D3D ink surface policy + geometry -----
+{
+    Check(D3DInkLogic.Decide(false, 2, false, false).Mode
+              == D3DInkLogic.InkSurfaceMode.Wpf
+          && D3DInkLogic.Decide(false, 2, false, false).Reason
+              == D3DInkLogic.FallbackReason.DisabledInSettings,
+        "d3d: default off stays on proven WPF path");
+    Check(D3DInkLogic.Decide(true, 2, false, false).Mode
+              == D3DInkLogic.InkSurfaceMode.D3D,
+        "d3d: enabled + hardware tier uses D3D layer");
+    Check(D3DInkLogic.Decide(true, 0, false, false).Reason
+              == D3DInkLogic.FallbackReason.SoftwareRenderTier
+          && D3DInkLogic.Decide(true, 2, true, false).Reason
+              == D3DInkLogic.FallbackReason.DeviceFailed
+          && D3DInkLogic.Decide(true, 2, false, true).Reason
+              == D3DInkLogic.FallbackReason.MultiTouchWriters
+          && D3DInkLogic.Decide(true, 2, false, false, true).Reason
+              == D3DInkLogic.FallbackReason.ScreenOverlay,
+        "d3d: tier0/device-loss/multitouch/screen fall back");
+    var (pw, ph, eff) = D3DInkLogic.SurfaceSize(1280, 720, 3.0);
+    Check(pw == 3840 && ph == 2160 && Math.Abs(eff - 3) < 1e-9,
+        "d3d: 4K board surface at full DPI scale");
+    var (cw, ch, ceff) = D3DInkLogic.SurfaceSize(3840, 2160, 3.0);
+    Check((long)cw * ch <= D3DInkLogic.MaxSurfacePixels
+          && ceff < 3.0 && cw > 0 && ch > 0,
+        "d3d: oversized surface capped to pixel budget");
+    Check(D3DInkLogic.SurfaceSize(0, 0, 0).PixelWidth >= 1,
+        "d3d: degenerate size never zero");
+    var strip = D3DInkLogic.RibbonStrip(
+        new List<(double, double)> { (0, 0), (10, 1), (20, 0), (30, 1) },
+        new List<(double, double)> { (0, 4), (10, 5), (20, 4), (30, 5) });
+    Check(strip.Count >= 8 && strip.Count % 2 == 0
+          && strip[0] == (0, 0) && strip[1] == (0, 4),
+        "d3d: ribbon strip alternates exact edge endpoints");
+    Check(D3DInkLogic.RibbonStrip(
+              new List<(double, double)> { (0, 0) },
+              new List<(double, double)> { (0, 4), (1, 4) })
+              .Count == 0,
+        "d3d: degenerate ribbon draws nothing");
+    var fan = D3DInkLogic.CapFan(10, 10, 5);
+    Check(fan.Count > 13 && fan[0] == (10, 10)
+          && Math.Abs(fan[1].X - 15) < 1e-9,
+        "d3d: round cap fan centre + rim");
+    Check(D3DInkLogic.ClampDirty(-5, -5, 20, 20, 100, 80)
+              == (0, 0, 15, 15)
+          && D3DInkLogic.ClampDirty(200, 0, 10, 10, 100, 80)
+              .Width == 0,
+        "d3d: dirty rect clamped to surface");
+    var flat = D3DInkLogic.FlattenEdgeChain(
+        new List<(double, double)> { (0, 0), (10, 10), (20, 0) });
+    Check(flat[0] == (0, 0) && flat[^1] == (20, 0)
+          && flat.Count > 3,
+        "d3d: bezier edge flattened, endpoints exact");
+}
+
+
+// ----- Plug-in module system (2026-12-27) -----
+// Id rule + descriptor validation.
+Check(PluginModuleLogic.IsValidId("anyink.eraser"),
+      "plugin id dotted valid");
+Check(PluginModuleLogic.IsValidId("acme.laser-pointer2"),
+      "plugin id hyphen/digit valid");
+Check(!PluginModuleLogic.IsValidId("Eraser"),
+      "plugin id uppercase rejected");
+Check(!PluginModuleLogic.IsValidId("anyink..eraser"),
+      "plugin id empty segment rejected");
+Check(!PluginModuleLogic.IsValidId("-eraser") &&
+      !PluginModuleLogic.IsValidId("eraser-") &&
+      !PluginModuleLogic.IsValidId("a b") &&
+      !PluginModuleLogic.IsValidId("") &&
+      !PluginModuleLogic.IsValidId(null),
+      "plugin id junk rejected");
+
+PluginModuleDescriptor PluginDesc(string id, string name = "Mod",
+        string category = "Pen & Tools", bool builtIn = false,
+        string source = "test", params PluginFeature[] features) =>
+    new(id, name, "desc", category, builtIn, source, features);
+var featA = new PluginFeature("mod.alpha", "Alpha",
+    "toolbar.mod", "mod");
+Check(PluginModuleLogic.Validate(
+        PluginDesc("acme.mod", features: featA)).Count == 0,
+      "plugin descriptor valid");
+Check(PluginModuleLogic.Validate(
+        PluginDesc("BAD ID", features: featA)).Count > 0,
+      "plugin descriptor bad id flagged");
+Check(PluginModuleLogic.Validate(
+        PluginDesc("acme.mod", name: " ", features: featA)).Count > 0,
+      "plugin descriptor empty name flagged");
+Check(PluginModuleLogic.Validate(PluginDesc("acme.mod",
+        features: new[] { featA, featA })).Any(e =>
+        e.Contains("duplicate feature")),
+      "plugin descriptor duplicate feature flagged");
+Check(PluginModuleLogic.Validate(null).Count > 0,
+      "plugin descriptor null flagged, no throw");
+
+// Disabled-id normalization + enabled resolution.
+Check(PluginModuleLogic.NormalizeDisabledIds(
+        new[] { " AnyInk.Eraser ", "anyink.eraser", "junk id", "" })
+      .SequenceEqual(new[] { "anyink.eraser" }),
+      "plugin disabled ids normalized/deduped");
+Check(PluginModuleLogic.IsEnabled("anyink.eraser", null),
+      "plugin built-in defaults enabled");
+Check(!PluginModuleLogic.IsEnabled("acme.new", null,
+          isBuiltIn: false, consented: false),
+      "audit: external module defaults DISABLED, no consent");
+Check(PluginModuleLogic.IsEnabled("acme.new", null,
+          isBuiltIn: false, consented: true)
+      && !PluginModuleLogic.IsEnabled("acme.new",
+          new[] { "acme.new" }, isBuiltIn: false,
+          consented: true),
+      "audit: consented external enabled unless disabled");
+Check(!PluginModuleLogic.IsEnabled("anyink.eraser",
+        new[] { "anyink.eraser" }),
+      "plugin disabled set disables");
+
+// Merge: built-in wins duplicate, duplicate rejected as broken,
+// disabled set applied, discovered sorted, broken passes through.
+var pluginMerged = PluginModuleLogic.Merge(
+    new[] { PluginDesc("anyink.eraser", "Eraser", builtIn: true,
+                source: "built-in", features: featA) },
+    new[]
+    {
+        PluginDesc("zeta.mod", features: featA),
+        PluginDesc("anyink.eraser", "Fake Eraser",
+            source: "evil.dll", features: featA),
+        PluginDesc("acme.mod", features: featA),
+        PluginModuleLogic.Broken("/mods/broken.dll", "bad image"),
+    },
+    new[] { "acme.mod" });
+Check(pluginMerged[0].Id == "anyink.eraser" && pluginMerged[0].Enabled &&
+      pluginMerged[0].Descriptor.IsBuiltIn,
+      "plugin merge built-in first and enabled");
+var pluginDup = pluginMerged.Single(m => m.Descriptor.Source == "evil.dll");
+Check(pluginDup.IsBroken && !pluginDup.Enabled &&
+      pluginDup.Descriptor.Error!.Contains("duplicate module id") &&
+      pluginDup.Descriptor.Features.Count == 0,
+      "plugin merge duplicate id rejected as broken entry");
+Check(pluginMerged.Single(m => m.Id == "acme.mod").Enabled == false,
+      "plugin merge disabled set applied to discovered");
+Check(pluginMerged.Single(m => m.Id == "zeta.mod").Enabled,
+      "plugin merge consented discovered enabled");
+var brokenEntry = pluginMerged.Single(m => m.Id == "broken.broken");
+Check(brokenEntry.IsBroken && !brokenEntry.Enabled &&
+      brokenEntry.Descriptor.Category ==
+          PluginModuleLogic.BrokenCategory &&
+      brokenEntry.Descriptor.Error == "bad image",
+      "plugin broken entry representation");
+Check(pluginMerged.Select(m => m.Id).SequenceEqual(new[]
+      { "anyink.eraser", "acme.mod", "anyink.eraser",
+        "broken.broken", "zeta.mod" }),
+      "plugin merge order built-ins then discovered by id");
+
+// Enabled-features filter + feature-id de-duplication.
+var enabledFeats = PluginModuleLogic.EnabledFeatures(pluginMerged);
+Check(enabledFeats.Count == 1 && enabledFeats[0].Id == "mod.alpha",
+      "plugin enabled features filter disabled/broken/dupes");
+
+// Host end-to-end: built-ins real, toggle persists via callback,
+// broken DLL never crashes, core-named DLL skipped.
+{
+    var savedDisabled = new List<string>();
+    var pluginLogs = new List<string>();
+    using var host = new PluginModuleHost(
+        (kind, detail) => pluginLogs.Add(kind + ":" + detail),
+        () => savedDisabled,
+        ids => { savedDisabled.Clear(); savedDisabled.AddRange(ids); });
+    host.Discover(Array.Empty<string>());
+    var ids = host.Modules.Select(m => m.Id).ToList();
+    Check(ids.SequenceEqual(new[] { "anyink.eraser",
+            "anyink.export", "anyink.pptx-animation" }),
+          "plugin host built-in modules present");
+    Check(host.Modules.All(m => m.IsBuiltIn && m.Enabled &&
+            m.Error == null),
+          "plugin host built-ins enabled by default");
+    var eraser = host.Modules.Single(m => m.Id == "anyink.eraser");
+    Check(eraser.Category == "Pen & Tools" &&
+          eraser.Features.Select(f => f.Id).SequenceEqual(new[]
+          { "eraser.partial", "eraser.whole-stroke",
+            "eraser.clear-all", "eraser.clear-whole-annotation" }),
+          "plugin host eraser real features");
+    var export = host.Modules.Single(m => m.Id == "anyink.export");
+    Check(export.Category == "Saving & Export" &&
+          export.Features.Select(f => f.Id).SequenceEqual(new[]
+          { "export.pdf", "export.png", "export.ink" }),
+          "plugin host export real features");
+    var pptx = host.Modules.Single(
+        m => m.Id == "anyink.pptx-animation");
+    Check(pptx.Category == "Saving & Export" &&
+          pptx.Features.Any(f =>
+              f.Id == "pptx.animation-final-state"),
+          "plugin host pptx animation real feature");
+    Check(host.EnabledFeatures().Any(f => f.Id == "export.pdf") &&
+          host.IsEnabled("anyink.export"),
+          "plugin host enabled features include export");
+
+    int changedEvents = 0;
+    host.ModulesChanged += () => changedEvents++;
+    Check(host.SetEnabled("anyink.export", false),
+          "plugin host disable export ok");
+    Check(!host.IsEnabled("anyink.export") &&
+          savedDisabled.SequenceEqual(new[] { "anyink.export" }) &&
+          !host.EnabledFeatures().Any(f => f.Id == "export.pdf") &&
+          changedEvents == 1,
+          "plugin host disable persists + filters features");
+    Check(host.SetEnabled("anyink.export", false) &&
+          changedEvents == 1,
+          "plugin host redundant disable is a no-op");
+    Check(host.SetEnabled("anyink.export", true) &&
+          host.IsEnabled("anyink.export") &&
+          savedDisabled.Count == 0,
+          "plugin host re-enable clears persisted disabled id");
+    Check(!host.SetEnabled("acme.missing", false),
+          "plugin host unknown module toggle returns false");
+
+    // Broken + core-named DLLs in a modules folder.
+    string dir = Path.Combine(Path.GetTempPath(),
+        "anyink-plugin-tests-" + Guid.NewGuid().ToString("N"));
+    Directory.CreateDirectory(dir);
+    try
+    {
+        File.WriteAllBytes(Path.Combine(dir, "JunkPlugin.dll"),
+            new byte[] { 1, 2, 3, 4 });
+        File.WriteAllBytes(Path.Combine(dir, "AnyInk.Core.dll"),
+            new byte[] { 5, 6, 7, 8 });
+        host.Discover(new[] { dir });
+        var junk = host.Modules.SingleOrDefault(
+            m => m.Name == "JunkPlugin.dll");
+        Check(junk != null && junk.NeedsConsent && !junk.Enabled &&
+              junk.Error == null && junk.Features.Count == 0 &&
+              junk.Sha256 != null && junk.Sha256.Length == 64 &&
+              junk.Source.EndsWith("JunkPlugin.dll"),
+              "audit: unconsented DLL listed, NOT loaded, hash shown");
+        Check(!host.Modules.Any(m =>
+                m.Source.Contains("AnyInk.Core.dll")),
+              "plugin host core assembly in modules folder skipped");
+        Check(host.IsEnabled("anyink.eraser") &&
+              host.Modules.Count == 4,
+              "plugin host built-ins survive broken DLL");
+        Check(!host.SetEnabled(junk!.Id, true),
+              "audit: consenting junk DLL fails load, not enabled");
+        Check(host.Modules.Any(m => m.Error != null
+                  && m.Source.EndsWith("JunkPlugin.dll")
+                  && !m.Enabled),
+              "audit: consented junk DLL becomes broken entry");
+        Check(pluginLogs.Any(l => l.StartsWith("plugin-broken:")),
+              "plugin host broken module logged");
+    }
+    finally { Directory.Delete(dir, recursive: true); }
+}
+
+// Host honours a pre-persisted disabled set at discovery, and
+// preserves disabled ids of absent modules when saving.
+{
+    var saved = new List<string> { "acme.absent" };
+    using var host = new PluginModuleHost(null,
+        () => new[] { "anyink.eraser", "acme.absent" },
+        ids => { saved.Clear(); saved.AddRange(ids); });
+    host.Discover(Array.Empty<string>());
+    Check(!host.IsEnabled("anyink.eraser") &&
+          host.IsEnabled("anyink.export"),
+          "plugin host persisted disabled set applied at discover");
+    Check(host.SetEnabled("anyink.export", false) &&
+          saved.Contains("acme.absent") &&
+          saved.Contains("anyink.eraser") &&
+          saved.Contains("anyink.export"),
+          "plugin host absent module disabled id preserved on save");
+}
+
+
+// ----- Audit fixes (2026-12-27) -----
+{
+    // Consent keys: exact name+hash only.
+    string hash = new string('a', 64);
+    string otherHash = new string('b', 64);
+    Check(PluginModuleLogic.ConsentKey("Mod.dll", hash)
+              == "mod.dll|" + hash
+          && PluginModuleLogic.ConsentKey("mod.txt", hash) == null
+          && PluginModuleLogic.ConsentKey("mod.dll", "xyz") == null
+          && PluginModuleLogic.IsConsented(
+              new[] { "mod.dll|" + hash }, "MOD.DLL", hash)
+          && !PluginModuleLogic.IsConsented(
+              new[] { "mod.dll|" + hash }, "mod.dll", otherHash),
+        "audit: consent binds exact DLL name+hash");
+    Check(PluginModuleLogic.NormalizeConsents(new[]
+              { "mod.dll|" + hash, "junk", "mod.dll|" + hash })
+              .Count == 1,
+        "audit: consent list normalized");
+
+    // Host: persisted lists truthful BEFORE discovery (a
+    // settings save cannot wipe them), absent ids preserved.
+    var savedDisabled2 = new List<string>();
+    var savedConsents = new List<string>();
+    using (var host = new PluginModuleHost(null,
+        () => new[] { "acme.absent", "anyink.export" },
+        ids => { savedDisabled2.Clear();
+                 savedDisabled2.AddRange(ids); },
+        () => new[] { "gone.dll|" + hash },
+        keys => { savedConsents.Clear();
+                  savedConsents.AddRange(keys); }))
+    {
+        Check(!host.Discovered
+              && host.DisabledIds.Contains("acme.absent")
+              && host.DisabledIds.Contains("anyink.export")
+              && host.ConsentedIds.Count == 1,
+            "audit: disabled/consent lists loaded pre-discovery");
+        host.Discover(Array.Empty<string>());
+        Check(host.Discovered
+              && !host.IsEnabled("anyink.export")
+              && host.IsEnabled("anyink.eraser"),
+            "audit: built-ins default on, disabled honoured");
+        host.SetEnabled("anyink.eraser", false);
+        Check(savedDisabled2.Contains("acme.absent")
+              && savedDisabled2.Contains("anyink.export")
+              && savedDisabled2.Contains("anyink.eraser"),
+            "audit: save preserves absent/broken disabled ids");
+    }
+
+    // D3D MSAA budget includes MSAA bytes.
+    Check(D3DInkLogic.MsaaLevelFor(1280, 720, 4) == 4
+          && D3DInkLogic.MsaaLevelFor(1920, 1080, 4) == 0
+          && D3DInkLogic.MsaaLevelFor(3840, 2160, 4) == 0
+          && D3DInkLogic.MsaaLevelFor(800, 600, 0) == 0
+          && D3DInkLogic.SurfaceBytes(1920, 1080, 0)
+              == 1920L * 1080 * 4 * 2
+          && D3DInkLogic.SurfaceBytes(1000, 1000, 4)
+              == 1000L * 1000 * 4 * 5 * 2
+          && D3DInkLogic.SurfaceBytes(3840, 2160,
+              D3DInkLogic.MsaaLevelFor(3840, 2160, 4))
+              <= D3DInkLogic.MaxTotalSurfaceBytes,
+        "audit: MSAA dropped above ~2Mpx, bytes capped");
+
+    // Memory modal only when AnyInk itself is large.
+    var smallOwn = new MemoryPressureLogic.ResourceSample(
+        200L * 1024 * 1024, 200L * 1024 * 1024, 0, 0, 0,
+        4L * 1024 * 1024 * 1024, 0, 0, -1, -1, -1, 0);
+    var largeOwn = smallOwn with
+    {
+        WorkingSetBytes = 2L * 1024 * 1024 * 1024,
+    };
+    Check(!MemoryPressureLogic.OwnMemoryLarge(smallOwn)
+          && MemoryPressureLogic.OwnMemoryLarge(largeOwn),
+        "audit: own-memory-large threshold");
+    var memTracker = new MemoryPressureLogic.PressureTracker();
+    var silent = memTracker.Observe(
+        MemoryPressureLogic.PressureLevel.High,
+        inkActive: false, DateTime.UtcNow,
+        ownMemoryLarge: false);
+    Check(silent.ShouldShed && !silent.ShowWarning,
+        "audit: system pressure sheds silently, no modal");
+    var warned = memTracker.Observe(
+        MemoryPressureLogic.PressureLevel.High,
+        inkActive: false, DateTime.UtcNow.AddSeconds(1),
+        ownMemoryLarge: true);
+    Check(warned.ShowWarning,
+        "audit: modal when AnyInk own footprint large");
+
+    // Disk cache cleanup pattern: only our PPTX cache files.
+    Check(CacheCleanupLogic.IsPptxCacheFileName(
+              "pptx8-0123456789abcdef.pdf")
+          && CacheCleanupLogic.IsPptxCacheFileName(
+              "pptx8-0123456789abcdef.pdf.tmp")
+          && CacheCleanupLogic.IsPptxCacheFileName(
+              @"C:\cache\pptx4-0123456789abcdef.pdf")
+          && !CacheCleanupLogic.IsPptxCacheFileName("notes.pdf")
+          && !CacheCleanupLogic.IsPptxCacheFileName(
+              "pptx8-xyz.pdf")
+          && !CacheCleanupLogic.IsPptxCacheFileName(
+              "pptx-0123456789abcdef.pdf")
+          && !CacheCleanupLogic.IsPptxCacheFileName(
+              "my-pptx8-0123456789abcdef.pdf")
+          && !CacheCleanupLogic.IsPptxCacheFileName(null),
+        "audit: disk cleanup only PptxCacheName-pattern files");
+    Check(OpenSpeedLogic.PptxCacheName("a.pptx", 1, 2, false)
+          != OpenSpeedLogic.PptxCacheName("a.pptx", 1, 2, true),
+        "audit: weak/strong PPTX cache names differ");
+
+    Check(SlideSpeedPolicy.ShouldPrefetchDistance(
+              2, true, weakPc: false, 10.0 * 1024 * 1024)
+          && !SlideSpeedPolicy.ShouldPrefetchDistance(
+              2, true, weakPc: true, 10.0 * 1024 * 1024)
+          && SlideSpeedPolicy.ShouldPrefetchDistance(
+              1, false, weakPc: true, 100.0 * 1024 * 1024)
+          && OpenSpeedLogic.PreviewDpi(595, 300, weakPc: true)
+              < OpenSpeedLogic.PreviewDpi(595, 300, weakPc: false),
+        "audit: prefetch preview safety on measured weakness");
+
+    // Foundation registry: racing resolves construct once.
+    var registry = new ServiceRegistry();
+    int constructions = 0;
+    registry.Register<object>(() =>
+    {
+        Interlocked.Increment(ref constructions);
+        Thread.Sleep(20);
+        return new object();
+    });
+    var resolved = new object?[16];
+    Parallel.For(0, resolved.Length,
+        i => resolved[i] = registry.Resolve<object>());
+    Check(constructions == 1
+          && resolved.All(r => ReferenceEquals(r, resolved[0])),
+        "audit: registry per-slot Lazy, one construction");
+}
+
 Console.WriteLine(failures == 0 ? "ALL PASS" : $"{failures} FAILURES");
 return failures == 0 ? 0 : 1;
+// Test fakes for the Foundation contracts (item 3): consumers
+// depend on the interface, so these stand in with no file I/O.
+sealed class FakeDiagnostics
+    : AhsAnnotate.Foundation.IDiagnosticsService
+{
+    public List<string> Lines { get; } = new();
+    public bool Enabled { get; set; } = true;
+    public void Start(string profileDescribe) { }
+    public void Activate() { }
+    public void Phase(bool startup, string name, double ms) { }
+    public void Log(string kind, string detail) =>
+        Lines.Add(kind + ":" + detail);
+    public void Info(string context, string detail) { }
+    public void Artefact(ToolArtefact kind, string detail) { }
+    public void Autosave(bool ok, double ms, int strokes,
+                         string context) { }
+    public void PptxConversion(string detail) { }
+    public void Flush(bool final = false) { }
+    public void Shutdown() { }
+    public void AppendError(Exception? ex,
+                            string? context = null) { }
+    public void AppendInfo(string message,
+                           string? context = null) { }
+    public void AppendInfoLazy(Func<string> messageFactory,
+                               string? context = null) { }
+    public void RecordFrame(double frameMs, bool inkActive) { }
+    public void ShapeSample() { }
+    public void ShapePainted() { }
+    public void ShapeRecognized() { }
+    public void EraserSample(int queueDepth) { }
+    public void EraserProcessed(double ms, int queueDepth) { }
+    public void SliderDragStart() { }
+    public void SliderMove() { }
+    public void SliderCommit() { }
+    public void ArtefactCount(ToolArtefact kind) { }
+    public void ShapeSession(string kind, bool intelligent,
+                             int samples, int paints, int points,
+                             double durationMs) { }
+    public void StrokeSession(string pen, double width,
+                              double meanEffWidth,
+                              double meanPressure,
+                              double minPressure, int points) { }
+    public void ToolPress(string button, string source,
+                          double applyMs, bool applied) { }
+    public void Error(string context, string detail) { }
+    public void RecordResource(
+        MemoryPressureLogic.ResourceSample sample,
+        MemoryPressureLogic.PressureLevel level) { }
+    public void RecordPressureEvent(
+        bool episodeStarted, bool shed, bool warning,
+        bool recovered, int shedEntries, long shedBytes) { }
+    public double FrameP95Ms => -1;
+}
+
+sealed class FakeSettings
+    : AhsAnnotate.Foundation.ISettingsService
+{
+    public InkSettings LoadInkSettings() => new();
+    public void SaveInkSettings(InkSettings settings) { }
+    public List<string> LoadRecentColors() => new();
+    public void SaveRecentColors(IReadOnlyList<string> colors) { }
+    public bool LoadClockEnabled() => true;
+    public void SaveClockEnabled(bool enabled) { }
+}

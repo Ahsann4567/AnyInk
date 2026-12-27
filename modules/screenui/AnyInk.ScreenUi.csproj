@@ -1,0 +1,44 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- AnyInk.ScreenUi.dll: Note-like separate UI module (2026-12-27).
+       Screen Annotate overlay + bubble windows; CLR loads it only when Screen is first opened.
+       Ships beside AnyInk.exe installed, inside portable single-file. -->
+  <PropertyGroup>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <LangVersion>latest</LangVersion>
+    <AssemblyName>AnyInk.ScreenUi</AssemblyName>
+    <RootNamespace>AhsAnnotate</RootNamespace>
+    <Product>AnyInk ScreenUi module</Product>
+    <Authors>AhsAn (Ahsanul Haque)</Authors>
+    <Company>AhsAn</Company>
+    <Copyright>Copyright (c) 2026 AhsAn (Ahsanul Haque)</Copyright>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)' == 'Release'">
+    <DebugType>none</DebugType><DebugSymbols>false</DebugSymbols>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="..\..\ScreenAnnotateWindow.xaml.cs" Link="ScreenAnnotateWindow.xaml.cs" />
+    <Compile Include="..\..\BubbleWindow.xaml.cs" Link="BubbleWindow.xaml.cs" />
+    <Page Include="..\..\ScreenAnnotateWindow.xaml" Link="ScreenAnnotateWindow.xaml" />
+    <Page Include="..\..\BubbleWindow.xaml" Link="BubbleWindow.xaml" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\core\AnyInk.Core.csproj" />
+    <ProjectReference Include="..\touch\AnyInk.Touch.csproj" />
+    <ProjectReference Include="..\geometry\AnyInk.Geometry.csproj" />
+    <ProjectReference Include="..\screen\AnyInk.Screen.csproj" />
+    <ProjectReference Include="..\dock\AnyInk.Dock.csproj" />
+    <ProjectReference Include="..\canvas\AnyInk.Canvas.csproj" />
+    <ProjectReference Include="..\..\ui\AnyInk.UI.csproj" />
+    <ProjectReference Include="..\platform\AnyInk.Platform.csproj" />
+    <ProjectReference Include="..\controls\AnyInk.Controls.csproj" />
+    <ProjectReference Include="..\windowsinput\AnyInk.WindowsInput.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="AnyInk" />
+    <InternalsVisibleTo Include="AnyInk.MainUi" />
+  </ItemGroup>
+</Project>

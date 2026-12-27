@@ -1,0 +1,120 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- AnyInk.Platform.dll: Note-like separate UI module (2026-12-27).
+       Shared models/services (diagnostics, documents, export, settings, update, worker) below every UI DLL; no window code.
+       Ships beside AnyInk.exe installed, inside portable single-file. -->
+  <PropertyGroup>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <LangVersion>latest</LangVersion>
+    <AssemblyName>AnyInk.Platform</AssemblyName>
+    <RootNamespace>AhsAnnotate</RootNamespace>
+    <Product>AnyInk Platform module</Product>
+    <Authors>AhsAn (Ahsanul Haque)</Authors>
+    <Company>AhsAn</Company>
+    <Copyright>Copyright (c) 2026 AhsAn (Ahsanul Haque)</Copyright>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)' == 'Release'">
+    <DebugType>none</DebugType><DebugSymbols>false</DebugSymbols>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="..\..\Models\AppStartupClock.cs" Link="AppStartupClock.cs" />
+    <Compile Include="..\..\Models\AdaptiveBoardPolicy.cs" Link="AdaptiveBoardPolicy.cs" />
+    <Compile Include="..\..\Models\ClipboardModule.cs" Link="ClipboardModule.cs" />
+    <Compile Include="..\..\Models\DiagnosticsFilesModule.cs" Link="DiagnosticsFilesModule.cs" />
+    <Compile Include="..\..\Models\DiagnosticsStats.cs" Link="DiagnosticsStats.cs" />
+    <Compile Include="..\..\Models\EraseSessionEngine.cs" Link="EraseSessionEngine.cs" />
+    <Compile Include="..\..\Models\EraseWorkQueue.cs" Link="EraseWorkQueue.cs" />
+    <Compile Include="..\..\Models\EraserToolModule.cs" Link="EraserToolModule.cs" />
+    <Compile Include="..\..\Models\FrameTelemetry.cs" Link="FrameTelemetry.cs" />
+    <Compile Include="..\..\Models\FullscreenTransitionModule.cs" Link="FullscreenTransitionModule.cs" />
+    <Compile Include="..\..\Models\GeminiUiModule.cs" Link="GeminiUiModule.cs" />
+    <Compile Include="..\..\Models\HardwareProfile.cs" Link="HardwareProfile.cs" />
+    <Compile Include="..\..\Models\KeypadLogic.cs" Link="KeypadLogic.cs" />
+    <Compile Include="..\..\Models\LagFixPolicy.cs" Link="LagFixPolicy.cs" />
+    <Compile Include="..\..\Models\OpenCloseTiming.cs" Link="OpenCloseTiming.cs" />
+    <Compile Include="..\..\Models\OpenSpeedLogic.cs" Link="OpenSpeedLogic.cs" />
+    <Compile Include="..\..\Models\PageNavigationModule.cs" Link="PageNavigationModule.cs" />
+    <Compile Include="..\..\Models\PenToolModule.cs" Link="PenToolModule.cs" />
+    <Compile Include="..\..\Models\PerfPolicy.cs" Link="PerfPolicy.cs" />
+    <Compile Include="..\..\Models\PointerToolModule.cs" Link="PointerToolModule.cs" />
+    <Compile Include="..\..\Models\PptxContracts.cs" Link="PptxContracts.cs" />
+    <Compile Include="..\..\Models\RenderPolicy.cs" Link="RenderPolicy.cs" />
+    <Compile Include="..\..\Models\SelectionBarModule.cs" Link="SelectionBarModule.cs" />
+    <Compile Include="..\..\Models\SelectionDoubleTapModule.cs" Link="SelectionDoubleTapModule.cs" />
+    <Compile Include="..\..\Models\SelectionFlipModule.cs" Link="SelectionFlipModule.cs" />
+    <Compile Include="..\..\Models\SettingsModule.cs" Link="SettingsModule.cs" />
+    <Compile Include="..\..\Models\ShapeToolModule.cs" Link="ShapeToolModule.cs" />
+    <Compile Include="..\..\Models\SlideSpeedPolicy.cs" Link="SlideSpeedPolicy.cs" />
+    <Compile Include="..\..\Models\StampLaserToolModule.cs" Link="StampLaserToolModule.cs" />
+    <Compile Include="..\..\Models\TabLogic.cs" Link="TabLogic.cs" />
+    <Compile Include="..\..\Models\TableCornerControlsModule.cs" Link="TableCornerControlsModule.cs" />
+    <Compile Include="..\..\Models\TableCreateModule.cs" Link="TableCreateModule.cs" />
+    <Compile Include="..\..\Models\TableEditModule.cs" Link="TableEditModule.cs" />
+    <Compile Include="..\..\Models\TextAnnotationModule.cs" Link="TextAnnotationModule.cs" />
+    <Compile Include="..\..\Models\ThumbnailDragPolicy.cs" Link="ThumbnailDragPolicy.cs" />
+    <Compile Include="..\..\Models\ThumbnailMultiSelectModule.cs" Link="ThumbnailMultiSelectModule.cs" />
+    <Compile Include="..\..\Models\ToolDiagnostics.cs" Link="ToolDiagnostics.cs" />
+    <Compile Include="..\..\Models\WorkerProtocol.cs" Link="WorkerProtocol.cs" />
+    <Compile Include="..\..\Services\AnnotationStore.cs" Link="AnnotationStore.cs" />
+    <Compile Include="..\..\Services\BackendWorker.cs" Link="BackendWorker.cs" />
+    <Compile Include="..\..\Services\ClockStore.cs" Link="ClockStore.cs" />
+    <Compile Include="..\..\Services\DiagnosticsLog.cs" Link="DiagnosticsLog.cs" />
+    <Compile Include="..\..\Services\DocumentService.cs" Link="DocumentService.cs" />
+    <Compile Include="..\..\Services\ErrorLog.cs" Link="ErrorLog.cs" />
+    <Compile Include="..\..\Services\ExportService.cs" Link="ExportService.cs" />
+    <Compile Include="..\..\Services\GraphicsInfo.cs" Link="GraphicsInfo.cs" />
+    <Compile Include="..\..\Services\ImageAnnotationImage.cs" Link="ImageAnnotationImage.cs" />
+    <Compile Include="..\..\Services\InkSettingsStore.cs" Link="InkSettingsStore.cs" />
+    <Compile Include="..\..\Services\LibraryLogic.cs" Link="LibraryLogic.cs" />
+    <Compile Include="..\..\Services\PhysicalDisplayMetrics.cs" Link="PhysicalDisplayMetrics.cs" />
+    <Compile Include="..\..\Services\PptxDllLoader.cs" Link="PptxDllLoader.cs" />
+    <Compile Include="..\..\Services\ProjectFile.cs" Link="ProjectFile.cs" />
+    <Compile Include="..\..\Services\SessionStore.cs" Link="SessionStore.cs" />
+    <Compile Include="..\..\Services\ShellIntegration.cs" Link="ShellIntegration.cs" />
+    <Compile Include="..\..\Services\ShellLogic.cs" Link="ShellLogic.cs" />
+    <Compile Include="..\..\Services\SubjectIconImage.cs" Link="SubjectIconImage.cs" />
+    <Compile Include="..\..\Services\UpdateService.cs" Link="UpdateService.cs" />
+  </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="PDFtoImage" Version="5.2.1" PrivateAssets="all" />
+    <PackageReference Include="PdfSharpCore" Version="1.3.67" PrivateAssets="all" />
+    <PackageReference Include="SkiaSharp.HarfBuzz" Version="3.119.2" PrivateAssets="all" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\core\AnyInk.Core.csproj" />
+    <ProjectReference Include="..\touch\AnyInk.Touch.csproj" />
+    <ProjectReference Include="..\geometry\AnyInk.Geometry.csproj" />
+    <ProjectReference Include="..\screen\AnyInk.Screen.csproj" />
+    <ProjectReference Include="..\dock\AnyInk.Dock.csproj" />
+    <ProjectReference Include="..\canvas\AnyInk.Canvas.csproj" />
+    <ProjectReference Include="..\..\ui\AnyInk.UI.csproj" />
+    <ProjectReference Include="..\resource\AnyInk.Resource.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="AnyInk" />
+    <InternalsVisibleTo Include="AnyInk.Controls" />
+    <InternalsVisibleTo Include="AnyInk.WindowsInput" />
+    <InternalsVisibleTo Include="AnyInk.ScreenUi" />
+    <InternalsVisibleTo Include="AnyInk.MainUi" />
+  </ItemGroup>
+  <!-- Foundation interface layer (item 3) -->
+  <ItemGroup>
+    <Compile Include="..\..\Models\FoundationAdapters.cs" Link="FoundationAdapters.cs" />
+    <Compile Include="..\..\Services\FoundationPureServices.cs" Link="FoundationPureServices.cs" />
+    <!-- Item 4: cache timer cleanup + UHD resource separation -->
+    <Compile Include="..\..\Models\CacheCleanupLogic.cs" Link="CacheCleanupLogic.cs" />
+    <Compile Include="..\..\Models\UhdResourceLogic.cs" Link="UhdResourceLogic.cs" />
+    <Compile Include="..\..\Services\FoundationCacheServices.cs" Link="FoundationCacheServices.cs" />
+    <!-- Item 5: memory/CPU logging + low-memory handling -->
+    <Compile Include="..\..\Models\MemoryPressureLogic.cs" Link="MemoryPressureLogic.cs" />
+    <Compile Include="..\..\Services\FoundationMemoryServices.cs" Link="FoundationMemoryServices.cs" />
+    <Compile Include="..\..\Services\FoundationPlatformServices.cs" Link="FoundationPlatformServices.cs" />
+    <!-- Plug-in module host (2026-12-27): discovery/loading/
+         enable-disable over Models/PluginContracts.cs (Core). -->
+    <Compile Include="..\..\Services\PluginModuleHost.cs" Link="PluginModuleHost.cs" />
+    <Compile Include="..\..\Services\FoundationCompleteServices.cs" Link="FoundationCompleteServices.cs" />
+  </ItemGroup>
+</Project>

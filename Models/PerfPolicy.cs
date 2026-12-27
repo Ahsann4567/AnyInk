@@ -107,11 +107,11 @@ public static class PerfPolicy
     /// promotion lands within a few ms; 500 ms also covers a
     /// laggy weak-PC queue without eating a deliberate re-tap in
     /// another flavour (that tap still works 0.5 s later).</summary>
-    public const double ToolPressDuplicateWindowMs = 500;
+    public const double ToolPressDuplicateWindowMs = 180;
 
     /// <summary>Click-after-press window: Click follows the
     /// release of the press that already applied.</summary>
-    public const double ToolClickAfterPressWindowMs = 700;
+    public const double ToolClickAfterPressWindowMs = 350;
 
     public static bool ToolPressShouldApply(
         ToolPressSource source, ToolPressSource? lastSource,
@@ -122,8 +122,10 @@ public static class PerfPolicy
         || msSinceLastPress < 0;
 
     public static bool ToolClickShouldApply(
-        bool sameButton, double msSinceLastPress) =>
+        bool sameButton, double msSinceLastPress,
+        bool dedupedPressAfterApply = false) =>
         !sameButton
+        || dedupedPressAfterApply
         || msSinceLastPress > ToolClickAfterPressWindowMs
         || msSinceLastPress < 0;
 

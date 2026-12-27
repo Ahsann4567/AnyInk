@@ -51,7 +51,21 @@ public static class ShapeGeometry
             return StampGeometry.Segments(s);
         if (s.Kind == ShapeKind.Table)
             return TableSegments(s);
-        if (s.Kind == ShapeKind.Text && s.Points.Count >= 4)
+        if (s.Kind == ShapeKind.Subject && s.Points.Count >= 4)
+        {
+            var prims = SubjectShapesLoader.Primitives(s.SubjectShapeId);
+            if (prims.Count > 0) return SubjectShapeGeometry.Segments(s, prims);
+            // Pack DLL missing: box outline, never blank/invisible.
+            var q = s.Points;
+            return new List<Seg>
+            {
+                new(q[0].X, q[0].Y, q[1].X, q[1].Y),
+                new(q[1].X, q[1].Y, q[2].X, q[2].Y),
+                new(q[2].X, q[2].Y, q[3].X, q[3].Y),
+                new(q[3].X, q[3].Y, q[0].X, q[0].Y),
+            };
+        }
+        if (s.Kind is ShapeKind.Text or ShapeKind.Image && s.Points.Count >= 4)
         {
             // Box outline for hit/lasso/erase only; renderers draw
             // the glyphs, never this outline.
@@ -115,12 +129,42 @@ public static class ShapeGeometry
                 }
                 break;
             }
+            case ShapeKind.Polygon:
+            case ShapeKind.FillRegion:
+                for (int i = 1; i < s.Points.Count; i++)
+                    segs.Add(new Seg(s.Points[i - 1].X, s.Points[i - 1].Y,
+                                     s.Points[i].X, s.Points[i].Y));
+                if (s.Points.Count >= 3)
+                    segs.Add(new Seg(s.Points[^1].X, s.Points[^1].Y,
+                                     s.Points[0].X, s.Points[0].Y));
+                break;
             case ShapeKind.Polyline:
             case ShapeKind.Curve:
                 for (int i = 1; i < s.Points.Count; i++)
                     segs.Add(new Seg(s.Points[i - 1].X, s.Points[i - 1].Y,
                                      s.Points[i].X, s.Points[i].Y));
                 break;
+            case ShapeKind.Benzene:
+            {
+                var v=AxesGridFillModule.BenzeneVertices(s);
+                for(int i=0;i<6;i++) segs.Add(new Seg(v[i].X,v[i].Y,v[(i+1)%6].X,v[(i+1)%6].Y));
+                double cx=v.Average(p=>p.X),cy=v.Average(p=>p.Y);
+                if(s.BenzeneCircle){
+                    double r=Math.Sqrt(Math.Pow(v[0].X-cx,2)+Math.Pow(v[0].Y-cy,2))*0.62;
+                    for(int i=0;i<36;i++){double t0=i*2*Math.PI/36,t1=(i+1)*2*Math.PI/36;
+                        segs.Add(new Seg(cx+r*Math.Cos(t0),cy+r*Math.Sin(t0),cx+r*Math.Cos(t1),cy+r*Math.Sin(t1)));}
+                } else {
+                    // Alternating inner double bonds, inset toward centre.
+                    foreach(int i in new[]{0,2,4}){
+                        var va=v[i];var vb=v[(i+1)%6];
+                        double ax=va.X+(cx-va.X)*0.22,ay=va.Y+(cy-va.Y)*0.22;
+                        double bx=vb.X+(cx-vb.X)*0.22,by=vb.Y+(cy-vb.Y)*0.22;
+                        // shorten ends so bonds clear vertices
+                        segs.Add(new Seg(ax+(bx-ax)*0.12,ay+(by-ay)*0.12,
+                                         ax+(bx-ax)*0.88,ay+(by-ay)*0.88));}
+                }
+                break;
+            }
             case ShapeKind.Triangle:
             {
                 double midX = (minX + maxX) / 2;
@@ -397,6 +441,8 @@ public static class ShapeGeometry
             case ShapeKind.Circle:
             case ShapeKind.Polyline:
             case ShapeKind.Curve:
+            case ShapeKind.Polygon:
+            case ShapeKind.FillRegion:
                 return end; // circular / free path by construction
             default:
             {
@@ -455,10 +501,14 @@ public static class ShapeGeometry
         if (includeTableInterior && TableContains(s, x, y))
             return true;
         if (DistanceToOutline(s, x, y) <= tolerancePt + s.Width / 2) return true;
+        if (s.Kind is ShapeKind.Polygon or ShapeKind.FillRegion)
+            return PolygonFillModule.Contains(
+                PolygonFillModule.Outline(s), x, y);
         if (s.Kind is ShapeKind.Rectangle or ShapeKind.Square or ShapeKind.Trapezoid
                 or ShapeKind.Ellipse or ShapeKind.Circle
                 or ShapeKind.Triangle or ShapeKind.RightTriangle
-                or ShapeKind.Stamp or ShapeKind.Text)
+                or ShapeKind.Stamp or ShapeKind.Text or ShapeKind.Subject or ShapeKind.Image
+                or ShapeKind.Benzene)
         {
             var b = Bounds(s);
             return x >= b.MinX && x <= b.MaxX && y >= b.MinY && y <= b.MaxY;

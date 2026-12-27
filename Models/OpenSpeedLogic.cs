@@ -21,7 +21,10 @@ public static class OpenSpeedLogic
     {
         if (!double.IsFinite(pageWidthPt) || pageWidthPt <= 0)
             return 0;
-        double targetPx = weakPc ? 1100 : 1400;
+        // Transient preview only (full quality upgrades
+        // after swap): measured RAM-weak PCs preview smaller
+        // for crash safety.
+        double targetPx = weakPc ? 900 : 1100;
         int preview = (int)Math.Round(targetPx / pageWidthPt * 72);
         preview = Math.Clamp(preview, 72, 150);
         // Only worth the extra render when clearly cheaper.
@@ -37,8 +40,13 @@ public static class OpenSpeedLogic
     {
         // FNV-1a over the identity string: stable across runs,
         // no crypto cost on the open path.
+        // Weak rendering downscales slide images (crash
+        // safety), so its cache identity must differ from
+        // the full-quality one (audit fix: both used to
+        // share "|onepath" and could serve each other).
         string identity = fullPath.ToLowerInvariant() + "|" + size +
-                          "|" + mtimeTicks + "|" + (weakPc ? "w" : "s");
+                          "|" + mtimeTicks
+                          + (weakPc ? "|weak" : "|onepath");
         ulong hash = 14695981039346656037UL;
         foreach (char c in identity)
         {
@@ -55,7 +63,7 @@ public static class OpenSpeedLogic
         // v4: white-slide fix (background-shape guard, trigger
         // entrances, duplicate-id keying, blank-slide retry) must
         // not serve decks cached blank/white by the old converter.
-        return "pptx7-" + hash.ToString("x16") + ".pdf";
+        return "pptx8-" + hash.ToString("x16") + ".pdf";
     }
 
     /// <summary>May a converted deck be written to the cache?

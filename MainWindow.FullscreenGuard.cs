@@ -35,6 +35,12 @@ public partial class MainWindow
     private Rect _fullscreenBounds;
     private bool _fullscreenGuardSuppress;
     private DispatcherTimer? _fullscreenRestoreTimer;
+    // Windowed snap-back: last known good bounds/state while
+    // active, restored if an OS gesture steals the window
+    // during a palm/multi-contact rub.
+    private Rect _lastGoodBounds;
+    private WindowState _lastGoodState = WindowState.Maximized;
+    private int _snapBackAttempts;
 
     private void InitFullscreenGuard()
     {
@@ -63,7 +69,29 @@ public partial class MainWindow
         _fullscreenRestoreTimer.Tick += (_, _) =>
         {
             _fullscreenRestoreTimer!.Stop();
-            ReassertFullscreen("timer");
+            if (_fullscreen) ReassertFullscreen("timer");
+            else ReassertWindowed("timer");
+            // Retry until active again (foreground lock race):
+            // 60 -> 250 -> 600 ms, then give up and log.
+            if (!IsActive && _snapBackAttempts < 3
+                && !_closing && !_screenAnnotateMode)
+            {
+                _snapBackAttempts++;
+                _fullscreenRestoreTimer.Interval =
+                    TimeSpan.FromMilliseconds(
+                        _snapBackAttempts == 1 ? 250 : 600);
+                _fullscreenRestoreTimer.Start();
+            }
+            else
+            {
+                if (!IsActive && _snapBackAttempts >= 3)
+                    DiagSvc.AppendInfo(
+                        "snap-back gave up: window still inactive",
+                        "Input");
+                _snapBackAttempts = 0;
+                _fullscreenRestoreTimer.Interval =
+                    TimeSpan.FromMilliseconds(60);
+            }
         };
 
         // Registered BEFORE the ResetTouchInput deactivation handler
@@ -72,7 +100,7 @@ public partial class MainWindow
         {
             int contacts = Canvas?.TouchContactCount ?? 0;
             bool palm = Canvas?.PalmErasing ?? false;
-            ErrorLog.AppendInfo(
+            DiagSvc.AppendInfo(
                 $"main deactivated: fullscreen={_fullscreen} " +
                 $"state={WindowState} contacts={contacts} " +
                 $"palmErasing={palm} bounds={Left:0},{Top:0} " +
@@ -81,17 +109,32 @@ public partial class MainWindow
             // Hand on the board + window lost activation = OS
             // gesture stole it: take fullscreen back. A plain
             // Alt-Tab/dialog (no contacts) is left alone.
-            if (_fullscreen && (contacts >= 2 || palm))
+            if (contacts >= 3 || palm)
                 ScheduleFullscreenRestore();
+            else if (IsActive == false && WindowState != WindowState.Minimized)
+            {
+                _lastGoodBounds = new Rect(Left, Top, Width, Height);
+                _lastGoodState = WindowState;
+            }
         };
         StateChanged += (_, _) =>
         {
-            ErrorLog.AppendInfo(
+            DiagSvc.AppendInfo(
                 $"main stateChanged: fullscreen={_fullscreen} " +
                 $"state={WindowState} contacts=" +
                 $"{Canvas?.TouchContactCount ?? 0}", "Input");
-            if (_fullscreen && WindowState == WindowState.Minimized)
+            if (WindowState == WindowState.Minimized
+                && (_fullscreen
+                    || (Canvas?.TouchContactCount ?? 0) >= 3
+                    || (Canvas?.PalmErasing ?? false)))
                 ScheduleFullscreenRestore();
+            else if (WindowState != WindowState.Minimized)
+            {
+                _lastGoodState = WindowState;
+                if (WindowState == WindowState.Normal)
+                    _lastGoodBounds =
+                        new Rect(Left, Top, Width, Height);
+            }
         };
         SizeChanged += (_, _) => GuardFullscreenBounds();
         LocationChanged += (_, _) => GuardFullscreenBounds();
@@ -109,7 +152,7 @@ public partial class MainWindow
             || Math.Abs(Width - _fullscreenBounds.Width) > 2
             || Math.Abs(Height - _fullscreenBounds.Height) > 2;
         if (!shrunk) return;
-        ErrorLog.AppendInfo(
+        DiagSvc.AppendInfo(
             $"fullscreen bounds changed by OS/gesture: " +
             $"{Left:0},{Top:0} {Width:0}x{Height:0} != " +
             $"{_fullscreenBounds.Left:0},{_fullscreenBounds.Top:0} " +
@@ -127,6 +170,34 @@ public partial class MainWindow
         _fullscreenRestoreTimer?.Start();
     }
 
+    /// <summary>Windowed/maximized snap-back after an OS
+    /// gesture steal during palm/multi-contact: restore
+    /// state/bounds and reactivate. Plain Alt-Tab (no
+    /// contacts) never reaches here.</summary>
+    private void ReassertWindowed(string why)
+    {
+        if (_fullscreenGuardSuppress || _closing
+            || _screenAnnotateMode || !IsVisible) return;
+        DiagSvc.AppendInfo(
+            $"reasserting windowed ({why}) attempt=" +
+            $"{_snapBackAttempts} state={WindowState} " +
+            $"active={IsActive}", "Input");
+        _fullscreenGuardSuppress = true;
+        try
+        {
+            if (WindowState == WindowState.Minimized)
+                WindowState = _lastGoodState == WindowState.Minimized
+                    ? WindowState.Maximized : _lastGoodState;
+            if (WindowState == WindowState.Normal
+                && !_lastGoodBounds.IsEmpty)
+                SetWindowBoundsAtomic(_lastGoodBounds,
+                                      topmost: Topmost);
+        }
+        finally { _fullscreenGuardSuppress = false; }
+        Activate();
+        Focus();
+    }
+
     /// <summary>Put the fullscreen window back exactly as it was:
     /// normal state, monitor bounds, topmost, activated. No-op when
     /// not fullscreen / intentionally hidden / closing.</summary>
@@ -137,7 +208,7 @@ public partial class MainWindow
             return;
         var bounds = _fullscreenBounds.IsEmpty
             ? FullMonitorRectDip() : _fullscreenBounds;
-        ErrorLog.AppendInfo(
+        DiagSvc.AppendInfo(
             $"reasserting fullscreen ({why}): state={WindowState} " +
             $"bounds={Left:0},{Top:0} {Width:0}x{Height:0} -> " +
             $"{bounds.Left:0},{bounds.Top:0} " +

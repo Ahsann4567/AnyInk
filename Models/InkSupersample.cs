@@ -35,12 +35,8 @@ public static class InkSupersample
     /// rendering, weak PC) returns 1 = no bitmap at all, keep the
     /// existing vector path exactly; partial GPU gets 2x, full GPU
     /// 3x. Lightweight first: never tax a weak board PC.</summary>
-    public static double FactorForTier(int tier) => tier switch
-    {
-        >= 2 => 3.0,
-        1 => 2.0,
-        _ => 1.0,
-    };
+    public static double FactorForTier(int tier) => 2.0;
+    // One-path: same 2x supersample policy on every PC/tier.
 
     /// <summary>Tier factor capped by the hardware profile
     /// (HardwareProfile): a weak PC reporting Tier 2 (UHD iGPU,

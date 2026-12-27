@@ -10,6 +10,7 @@ using System.Windows.Threading;
 using AhsAnnotate.Controls;
 using AhsAnnotate.Models;
 using AhsAnnotate.Services;
+using AhsAnnotate.Foundation;
 using Microsoft.Win32;
 
 namespace AhsAnnotate;
@@ -18,15 +19,191 @@ public partial class MainWindow : Window
 {
     private enum ViewMode { FitWidth, FitPage, Free }
 
+    // Foundation services (item 3): resolved once from the
+    // registry the shell composed at startup, cached here so
+    // no call site pays a registry lookup. Adapters forward to
+    // the existing implementations; behaviour is unchanged.
+    private static IDocumentService? _docs;
+    private static IDocumentService Docs =>
+        _docs ??= AnyInkServices.Resolve<IDocumentService>();
+    private static IExportService? _exportSvc;
+    private static IExportService ExportSvc =>
+        _exportSvc ??= AnyInkServices.Resolve<IExportService>();
+    private static ISessionService? _sessionSvc;
+    private static ISessionService SessionSvc =>
+        _sessionSvc ??= AnyInkServices.Resolve<ISessionService>();
+    private static IAutosaveService? _autosaveSvc;
+    private static IAutosaveService AutosaveSvc =>
+        _autosaveSvc ??=
+            AnyInkServices.Resolve<IAutosaveService>();
+    private static IProjectFileService? _projectSvc;
+    private static IProjectFileService ProjectSvc =>
+        _projectSvc ??=
+            AnyInkServices.Resolve<IProjectFileService>();
+    private static IUpdateService? _updateSvc;
+    private static IUpdateService UpdateSvc =>
+        _updateSvc ??= AnyInkServices.Resolve<IUpdateService>();
+    private static ISettingsService? _settingsSvc;
+    private static ISettingsService SettingsSvc =>
+        _settingsSvc ??=
+            AnyInkServices.Resolve<ISettingsService>();
+    private static IDiagnosticsService? _diagSvc;
+    private static IDiagnosticsService DiagSvc =>
+        _diagSvc ??=
+            AnyInkServices.Resolve<IDiagnosticsService>();
+    private static IClipboardService? _clipboardSvc;
+    private static IClipboardService ClipboardSvc =>
+        _clipboardSvc ??=
+            AnyInkServices.Resolve<IClipboardService>();
+    private static IAppCacheService? _cacheSvc;
+    private static IAppCacheService CacheSvc =>
+        _cacheSvc ??=
+            AnyInkServices.Resolve<IAppCacheService>();
+    private static IBackendWorkerService? _backendSvc;
+    private static IBackendWorkerService BackendSvc =>
+        _backendSvc ??=
+            AnyInkServices.Resolve<IBackendWorkerService>();
+    private static IGraphicsService? _graphicsSvc;
+    private static IGraphicsService GraphicsSvc =>
+        _graphicsSvc ??=
+            AnyInkServices.Resolve<IGraphicsService>();
+    private static IShellIntegrationService? _shellSvc;
+    private static IShellIntegrationService ShellSvc =>
+        _shellSvc ??=
+            AnyInkServices.Resolve<IShellIntegrationService>();
+    private static IDockService? _dockSvc;
+    private static IDockService DockSvc =>
+        _dockSvc ??= AnyInkServices.Resolve<IDockService>();
+    private static IScreenAnnotateService? _screenSvc;
+    private static IScreenAnnotateService ScreenSvc =>
+        _screenSvc ??=
+            AnyInkServices.Resolve<IScreenAnnotateService>();
+    private static ISubjectShapesService? _subjectSvc;
+    private static ISubjectShapesService SubjectSvc =>
+        _subjectSvc ??=
+            AnyInkServices.Resolve<ISubjectShapesService>();
+    private static IInkEngineService? _inkSvc;
+    private static IInkEngineService InkSvc =>
+        _inkSvc ??=
+            AnyInkServices.Resolve<IInkEngineService>();
+    private static IShapeGeometryService? _shapeSvc;
+    private static IShapeGeometryService ShapeSvc =>
+        _shapeSvc ??=
+            AnyInkServices.Resolve<IShapeGeometryService>();
+    private static IGestureBlockService? _gestureSvc;
+    private static IGestureBlockService GestureSvc =>
+        _gestureSvc ??=
+            AnyInkServices.Resolve<IGestureBlockService>();
+    // Item 4: cache timer cleanup + UHD resource pack.
+    private static ICacheCleanupService? _cacheCleanupSvc;
+    private static ICacheCleanupService CacheCleanupSvc =>
+        _cacheCleanupSvc ??=
+            AnyInkServices.Resolve<ICacheCleanupService>();
+    private static IUhdResourceService? _uhdSvc;
+    private static IUhdResourceService UhdSvc =>
+        _uhdSvc ??=
+            AnyInkServices.Resolve<IUhdResourceService>();
+    // Item 5: memory/CPU sampling + pressure handling.
+    private static IMemoryPressureService? _memorySvc;
+    private static IMemoryPressureService MemorySvc =>
+        _memorySvc ??=
+            AnyInkServices.Resolve<IMemoryPressureService>();
+    // Foundation completion (32 interfaces): D3D ink,
+    // plug-in modules, raw HID palm, theme, clock, page nav.
+    private static IThemeService? _themeSvc;
+    private static IThemeService ThemeSvc =>
+        _themeSvc ??= AnyInkServices.Resolve<IThemeService>();
+    private static IClockService? _clockSvc;
+    private static IClockService ClockSvc =>
+        _clockSvc ??= AnyInkServices.Resolve<IClockService>();
+    private static IPluginModuleService? _pluginSvc;
+    private static IPluginModuleService PluginSvc =>
+        _pluginSvc ??=
+            AnyInkServices.Resolve<IPluginModuleService>();
+    private static IRawHidPalmService? _rawPalmSvc;
+    private static IRawHidPalmService RawPalmSvc =>
+        _rawPalmSvc ??=
+            AnyInkServices.Resolve<IRawHidPalmService>();
+
+    private static IPageNavigationService? _pageNavSvc;
+    private static IPageNavigationService PageNavSvc =>
+        _pageNavSvc ??=
+            AnyInkServices.Resolve<IPageNavigationService>();
+
+    private Services.RawHidTouchInput? _rawHid;
+
+    private void ApplyBoardTypeMode()
+    {
+        if (_rawHid == null) return;
+        _rawHid.Mode = _boardTypeMode switch
+        {
+            "Ir" => Models.BoardTypeMode.Ir,
+            "Capacitive" => Models.BoardTypeMode.Capacitive,
+            _ => Models.BoardTypeMode.Auto,
+        };
+    }
+
+    private bool _gestureHoldActive;
+    private bool _gestureFirstAcquireDone;
+    private bool _gestureAcquired;
+    protected override void OnActivated(EventArgs e)
+    {
+        base.OnActivated(e);
+        if (_gestureHoldActive) return;
+        _gestureHoldActive = true;
+        if (_gestureFirstAcquireDone)
+        {
+            if (!_gestureAcquired)
+            {
+                _gestureAcquired = true;
+                GestureSvc.Acquire("app-active");
+            }
+            return;
+        }
+        // First acquire deferred past first paint: 18 registry
+        // writes + readbacks + shell broadcasts never belong on
+        // the opening path (per-window block is already early).
+        _gestureFirstAcquireDone = true;
+        var timer = new DispatcherTimer
+        {
+            Interval = TimeSpan.FromMilliseconds(
+                Models.OpenClosePolicy.GestureAcquireDelayMs(
+                    GraphicsSvc.Profile.IsWeak))
+        };
+        timer.Tick += (_, _) =>
+        {
+            timer.Stop();
+            if (!_gestureHoldActive || _closing || _gestureAcquired)
+                return;
+            _gestureAcquired = true;
+            double start = Models.AppStartupClock.ElapsedMs;
+            GestureSvc.Acquire("app-active");
+            DiagSvc.Phase(true, "gestureAcquire",
+                Models.AppStartupClock.ElapsedMs - start);
+        };
+        timer.Start();
+    }
+    protected override void OnDeactivated(EventArgs e)
+    {
+        base.OnDeactivated(e);
+        // Do NOT restore gesture switches on deactivation:
+        // an OS 3/4-finger gesture IS a deactivation, and
+        // restoring there re-enabled gestures mid-lesson
+        // (board verdict). Hold until app close; fullscreen
+        // guard snap-back covers the steal itself.
+        _gestureHoldActive = false;
+    }
+
     protected override void OnSourceInitialized(EventArgs e)
     {
         base.OnSourceInitialized(e);
         // Block OS gesture messages from the start, not only
         // after the first fullscreen toggle (outside-review
         // lag finding, verified). Restored on app close.
-        Services.WindowsTouchGestures.ApplyEarly(
-            PresentationSource.FromVisual(this)
-                as System.Windows.Interop.HwndSource);
+        GestureSvc.ApplyEarly(
+            (PresentationSource.FromVisual(this)
+                as System.Windows.Interop.HwndSource)
+                ?.Handle ?? IntPtr.Zero);
     }
 
     private OpenDocument? _doc;
@@ -239,13 +416,10 @@ public partial class MainWindow : Window
         PageColourPreview ??= FindName("PageColourPreview") as Border;
         PageColourHexBox ??= FindName("PageColourHexBox") as TextBox;
         SelectionBar ??= FindName("SelectionBar") as Border;
-        CopySelectionBtn ??= FindName("CopySelectionBtn") as Button;
         ShapesPasteBtn ??= FindName("ShapesPasteBtn") as Button;
         ShapesPasteText ??= FindName("ShapesPasteText") as TextBlock;
-        SelFlipLeftBtn ??= FindName("SelFlipLeftBtn") as Button;
-        SelFlipRightBtn ??= FindName("SelFlipRightBtn") as Button;
-        SelFlipUpBtn ??= FindName("SelFlipUpBtn") as Button;
-        SelFlipDownBtn ??= FindName("SelFlipDownBtn") as Button;
+        CopySelectionBtn ??= FindName("CopySelectionBtn") as Button;
+        DuplicateSelectionBtn ??= FindName("DuplicateSelectionBtn") as Button;
         DeleteSelectionBtn ??= FindName("DeleteSelectionBtn") as Button;
         TableColBar ??= FindName("TableColBar") as Border;
         TableRowBar ??= FindName("TableRowBar") as Border;
@@ -279,10 +453,20 @@ public partial class MainWindow : Window
         InitializeComponent();
         EnsureNamedElements();
         InitFullscreenGuard(); // before touch-reset: logs contacts
+        LayoutUpdated += (_, _) => UpdateToolbarExclusion();
         InitFullscreenTransition();
         // Raw WM_POINTER fast path (Note raw-touch method, own
         // code): ink starts on the first sample, WPF touch adopts.
         if (Canvas != null) _ = new Services.RawPointerInput(this, Canvas);
+        // Raw HID palm decision: board type auto-decided per
+        // board, big touch drives the 90x135 palm eraser,
+        // lift ends it; uncertain/no width = cluster fallback.
+        _rawHid = new Services.RawHidTouchInput(this);
+        _rawHid.PalmDecisionChanged += decision =>
+            Canvas?.SetRawPalmDecision(
+                decision.PalmActive, decision.BoardType,
+                decision.Width, decision.Height);
+        ApplyBoardTypeMode();
         // Window deactivated mid-contact (Alt-Tab, OS gesture):
         // clear touch/palm state so no phantom contact survives.
         Deactivated += (_, _) =>
@@ -295,17 +479,61 @@ public partial class MainWindow : Window
 
         _renderTimer = new DispatcherTimer
         { Interval = TimeSpan.FromMilliseconds(
-              Services.GraphicsInfo.Profile.RenderDelayMs) };
-        _renderTimer.Tick += (_, _) => { _renderTimer.Stop(); _ = RenderCurrentPageAsync(); };
+              GraphicsSvc.Profile.RenderDelayMs) };
+        _renderTimer.Tick += (_, _) =>
+        {
+            _renderTimer.Stop();
+            // Writing path first (item 2): a page re-render
+            // never competes with the hand; it re-checks
+            // after lift (coalesced, never dropped).
+            if (InkSvc.ShouldDeferUiWork(
+                    Models.WetInkSegmentLogic.UiWorkKind.PageRender,
+                    inkActive: Canvas?.IsInkActive == true))
+            {
+                _renderTimer.Interval = TimeSpan.FromMilliseconds(
+                    InkSvc.DeferredUiRetryMs);
+                _renderTimer.Start();
+                return;
+            }
+            _renderTimer.Interval = TimeSpan.FromMilliseconds(
+                GraphicsSvc.Profile.RenderDelayMs);
+            _ = RenderCurrentPageAsync();
+        };
 
         // Strong autosave: at most ~150 ms after every ink change
         // (weak PC: 600 ms debounce, see HardwareProfile).
         _autosaveTimer = new DispatcherTimer
         { Interval = TimeSpan.FromMilliseconds(
-              Services.GraphicsInfo.Profile.AutosaveDelayMs) };
+              GraphicsSvc.Profile.AutosaveDelayMs) };
         _autosaveTimer.Tick += (_, _) =>
         {
             _autosaveTimer.Stop();
+            // Never during an active writing stroke; re-check
+            // shortly after lift (stroke commit reschedules).
+            var decision = TesterFixModule.Autosave(
+                _autosaveDirty, Canvas?.IsInkActive == true,
+                double.MaxValue, double.MaxValue, 0, 0);
+            if (decision
+                == TesterFixModule.AutosaveDecision.WaitInkActive)
+            {
+                DiagSvc.Log("autosave",
+                    "skip reason=inkActive");
+                _autosaveTimer.Interval =
+                    TimeSpan.FromMilliseconds(300);
+                _autosaveTimer.Start();
+                return;
+            }
+            if (decision
+                == TesterFixModule.AutosaveDecision.SkipUnchanged)
+            {
+                DiagSvc.Log("autosave",
+                    "skip reason=unchanged");
+                _autosaveTimer.Interval = TimeSpan.FromMilliseconds(
+                    GraphicsSvc.Profile.AutosaveDelayMs);
+                return;
+            }
+            _autosaveTimer.Interval = TimeSpan.FromMilliseconds(
+                GraphicsSvc.Profile.AutosaveDelayMs);
             SaveCurrentBackground();
         };
 
@@ -319,15 +547,27 @@ public partial class MainWindow : Window
             {
                 double frameMs = (t - _lastFrameTime).TotalMilliseconds;
                 _frameTelemetry.Record(frameMs);
-                Services.DiagnosticsLog.RecordFrame(
-                    frameMs, Canvas?.IsInkActive == true);
+                bool inkActive = Canvas?.IsInkActive == true;
+                DiagSvc.RecordFrame(
+                    frameMs, inkActive);
+                // One-path: frame times are logged for evidence
+                // only; quality never steps by frame time.
             }
             _lastFrameTime = t;
         };
         BuildToolbar();
         // Gemini minimal UI trial: applied once, counter/event
         // only (no per-frame cost, writing path untouched).
-        Services.DiagnosticsLog.Artefact(ToolArtefact.GeminiUiApplied,
+        // Separate module DLLs: log which are loaded by now;
+        // the rest load on first use (geometry/screen/...).
+        DiagSvc.Log("modules",
+            "loaded=" + string.Join(",",
+                AppDomain.CurrentDomain.GetAssemblies()
+                    .Select(a => a.GetName().Name)
+                    .Where(n => n != null &&
+                        n.StartsWith("AnyInk."))
+                    .OrderBy(n => n)));
+        DiagSvc.Artefact(ToolArtefact.GeminiUiApplied,
             $"canvas={GeminiUiModule.Canvas} accent={GeminiUiModule.Accent} " +
             $"features={GeminiUiModule.FeatureChecklist.Length}");
         WireZoomHoldButtons();
@@ -401,6 +641,9 @@ public partial class MainWindow : Window
         Canvas.PageChangeRequested += direction =>
         {
             if (_doc == null) return;
+            // One swipe = one slide (Foundation page-nav policy).
+            direction = Math.Sign(direction) *
+                        PageNavSvc.SwipeSlidesPerGesture;
             int target = _page + direction;
             if (target < 0 || target >= LivePageCount) return;
             // Reading-flow entry offset is applied at bitmap swap time, so
@@ -448,6 +691,8 @@ public partial class MainWindow : Window
         InitLibrary(initialFile);
         InitUpdate();
         InitShellIntegration();
+        InitCacheCleanupAndUhd();
+        InitMemoryPressure();
     }
 
     // ----- Document open / pages -----
@@ -455,7 +700,7 @@ public partial class MainWindow : Window
     private async void Open_Click(object sender, RoutedEventArgs e)
     {
         try { await Open_ClickAsync(); }
-        catch (Exception ex) { ErrorLog.Append(ex, "Open_Click"); }
+        catch (Exception ex) { DiagSvc.AppendError(ex, "Open_Click"); }
     }
 
     private async Task Open_ClickAsync()
@@ -526,7 +771,7 @@ public partial class MainWindow : Window
         }
         UpdatePageUi();
         ScheduleSessionSave();
-        Services.DiagnosticsLog.Log("page", $"change {fromPage+1}->{page+1}/{LivePageCount} dir={entryDirection} ui={pageSw.ElapsedMilliseconds}ms");
+        DiagSvc.Log("page", $"change {fromPage+1}->{page+1}/{LivePageCount} dir={entryDirection} ui={pageSw.ElapsedMilliseconds}ms");
         _ = RenderCurrentPageAsync();
     }
 
@@ -607,7 +852,7 @@ public partial class MainWindow : Window
         // formula exactly (1.15 overshoot, 6500 px / 16 Mpx / 420
         // DPI caps); weak drops overshoot and caps lower so one
         // page bitmap cannot eat a 4 GB machine's memory bandwidth.
-        return Services.GraphicsInfo.Profile.PageRenderDpi(
+        return GraphicsSvc.Profile.PageRenderDpi(
             CurrentEntry.WidthPt, CurrentEntry.HeightPt,
             Canvas.ViewScale,
             VisualTreeHelper.GetDpi(this).DpiScaleX);
@@ -628,16 +873,21 @@ public partial class MainWindow : Window
         var entry = _pages[page];
         int dpi = DesiredDpi();
 
-        if (!ReferenceEquals(_cacheDoc, doc) || _cacheDpi != dpi)
+        if (!ReferenceEquals(_cacheDoc, doc)
+            || !Models.SlideSpeedPolicy.CacheDpiCloseEnough(
+                   _cacheDpi, dpi))
         {
-            _pageCache.Clear(); // document or zoom-DPI changed: cache invalid
+            _pageCache.Clear(); // document or real zoom-DPI change
+            _pageCacheAccess.Clear();
             _previewCache.Clear(); _previewCacheDoc = null;
+            _previewCacheAccess.Clear();
             _cacheDoc = doc;
             _cacheDpi = dpi;
         }
 
         if (_pageCache.TryGetValue(page, out var cached))
         {
+            TouchPageCache(page);
             _slideCacheState = "full-cache";
             if (!ReferenceEquals(_displayedDoc, doc) || _displayedPageId != entry.Id)
                 SwapToPage(doc, page, cached);
@@ -672,24 +922,29 @@ public partial class MainWindow : Window
                 && prefetched.EntryId == entry.Id)
             {
                 _previewCache.Remove(page);
+                _previewCacheAccess.Remove(page);
                 _slideCacheState = "preview-cache";
                 SwapToPage(doc, page, prefetched.Image);
                 int fullDpi0 = DesiredDpi();
-                if (_cacheDpi != fullDpi0)
-                { _pageCache.Clear(); _cacheDoc = doc; _cacheDpi = fullDpi0; }
+                if (!Models.SlideSpeedPolicy.CacheDpiCloseEnough(
+                        _cacheDpi, fullDpi0))
+                {
+                    _pageCache.Clear(); _pageCacheAccess.Clear();
+                    _cacheDoc = doc; _cacheDpi = fullDpi0;
+                }
                 _ = RenderFullUpgradeAsync(doc, page, entry, fullDpi0, seq, token);
                 return true;
             }
             int previewDpi = needsSwap && !doc.IsImage
                 ? OpenSpeedLogic.PreviewDpi(entry.WidthPt, dpi,
-                      Services.GraphicsInfo.Profile.IsWeak)
+                      GraphicsSvc.Profile.MeasuredWeak)
                 : 0;
             if (previewDpi > 0)
             {
                 var preview = await Task.Run(() =>
                     seq != _renderSeq || token.IsCancellationRequested
                         ? null
-                        : DocumentService.RenderEntry(doc, entry, previewDpi),
+                        : Docs.RenderEntry(doc, entry, previewDpi),
                     token);
                 if (preview == null) return false;
                 if (seq != _renderSeq || token.IsCancellationRequested ||
@@ -700,9 +955,11 @@ public partial class MainWindow : Window
                 // Fit Width may just have landed at swap time:
                 // upgrade at the DPI the settled view wants.
                 int fullDpi = DesiredDpi();
-                if (_cacheDpi != fullDpi)
+                if (!Models.SlideSpeedPolicy.CacheDpiCloseEnough(
+                        _cacheDpi, fullDpi))
                 {
                     _pageCache.Clear();
+                    _pageCacheAccess.Clear();
                     _cacheDoc = doc;
                     _cacheDpi = fullDpi;
                 }
@@ -715,12 +972,13 @@ public partial class MainWindow : Window
             var image = await Task.Run(() =>
                 seq != _renderSeq || token.IsCancellationRequested
                     ? null
-                    : DocumentService.RenderEntry(doc, entry, dpi), token);
+                    : Docs.RenderEntry(doc, entry, dpi), token);
             if (image == null) return false;
             if (seq != _renderSeq || token.IsCancellationRequested ||
                 page != _page || !ReferenceEquals(doc, _doc))
                 return false; // stale: a newer slide/zoom request wins
             _pageCache[page] = image;
+            TouchPageCache(page);
             _slideCacheState = "full-render";
             if (!ReferenceEquals(_displayedDoc, doc) || _displayedPageId != entry.Id)
                 SwapToPage(doc, page, image);
@@ -759,13 +1017,14 @@ public partial class MainWindow : Window
             var image = await Task.Run(() =>
                 seq != _renderSeq || token.IsCancellationRequested
                     ? null
-                    : DocumentService.RenderEntry(doc, entry, dpi), token);
+                    : Docs.RenderEntry(doc, entry, dpi), token);
             if (image == null || seq != _renderSeq ||
                 token.IsCancellationRequested || page != _page ||
                 !ReferenceEquals(doc, _doc) ||
                 _displayedPageId != entry.Id)
                 return; // stale: newer page/zoom request wins
             _pageCache[page] = image;
+            TouchPageCache(page);
             Canvas.SetPageImage(image);
             PruneCache(doc);
             _ = PrefetchNeighborsAsync(doc, dpi);
@@ -818,14 +1077,14 @@ public partial class MainWindow : Window
                          - _slideChangeStartTicks) * 1000.0
                         / System.Diagnostics.Stopwatch.Frequency;
             _slideChangeStartTicks = 0;
-            Services.DiagnosticsLog.Artefact(
+            DiagSvc.Artefact(
                 Models.SlideSpeedPolicy.IsInstant(ms)
                     ? Models.ToolArtefact.SlideChangeInstant
                     : Models.ToolArtefact.SlideChangeWaited,
                 $"ms={ms:0.0} source={_slideChangeSource} " +
                 $"cache={_slideCacheState} " +
                 $"page={page + 1}/{LivePageCount} " +
-                $"weak={Services.GraphicsInfo.Profile.IsWeak}");
+                $"weak={GraphicsSvc.Profile.IsWeak}");
         }
     }
 
@@ -836,7 +1095,10 @@ public partial class MainWindow : Window
         var keep = ViewGeometry.CacheWindow(
             _page, LivePageCount, radius);
         foreach (int key in _pageCache.Keys.Where(k => !keep.Contains(k)).ToList())
+        {
             _pageCache.Remove(key); // frozen bitmaps are GC-released
+            _pageCacheAccess.Remove(key);
+        }
     }
 
     /// <summary>Pre-renders previous and next pages at the current DPI so
@@ -844,7 +1106,7 @@ public partial class MainWindow : Window
     private async Task PrefetchNeighborsAsync(OpenDocument doc, int dpi)
     {
         _prefetchCts?.Cancel();
-        var profile = Services.GraphicsInfo.Profile;
+        var profile = GraphicsSvc.Profile;
         if (!_prefetchEnabled || !profile.PrefetchNeighbors) return;
         // Pixel/byte gate, not DPI: fit-width A4 is 250-275 DPI
         // (the old dpi>250 gate disabled prefetch in exactly the
@@ -856,18 +1118,19 @@ public partial class MainWindow : Window
         if (estPixels > profile.PageRenderMaxPixels * 1.25) return;
         _prefetchCts = new CancellationTokenSource();
         var token = _prefetchCts.Token;
-        try { await Task.Delay(Models.SlideSpeedPolicy.PrefetchDelayMs(profile.IsWeak), token); }
+        try { await Task.Delay(Models.SlideSpeedPolicy.PrefetchDelayMs(profile.MeasuredWeak), token); }
         catch { return; }
         if (!ReferenceEquals(doc, _doc) || token.IsCancellationRequested) return;
         // Hand writing: never compete, but retry in background so
         // the neighbour is still ready for the next swipe.
-        for (int wait = 0; Canvas.IsInkActive && wait < 40; wait++)
+        // No abandon cap: flip, write >10s, swipe back was
+        // the reverse-miss. Token cancels on next flip/close.
+        while (Canvas.IsInkActive)
         {
             try { await Task.Delay(250, token); } catch { return; }
             if (!ReferenceEquals(doc, _doc)
                 || token.IsCancellationRequested) return;
         }
-        if (Canvas.IsInkActive) return;
         int center = _page;
         // Weak portrait: BOTH neighbours at preview DPI, next
         // first (instant flip either way, full quality upgrades
@@ -877,6 +1140,15 @@ public partial class MainWindow : Window
         foreach (int offset in Models.SlideSpeedPolicy
                      .PrefetchOrder(centerLandscape))
         {
+            // Re-check ink before EACH neighbour: background
+            // renders must never compete with the hand.
+            while (Canvas.IsInkActive)
+            {
+                try { await Task.Delay(250, token); }
+                catch { return; }
+                if (!ReferenceEquals(doc, _doc)
+                    || token.IsCancellationRequested) return;
+            }
             int page = center + offset;
             if (page < 0 || page >= _pages.Count || _pageCache.ContainsKey(page))
                 continue;
@@ -892,14 +1164,16 @@ public partial class MainWindow : Window
                 * (entry.HeightPt * dpi / 72.0) * 4;
             if (!Models.SlideSpeedPolicy.ShouldPrefetchDistance(
                     Math.Abs(page - center), landscape,
-                    profile.IsWeak, estBytes))
+                    profile.MeasuredWeak, estBytes))
                 continue; // weak-PC ±2 bitmap budget
-            int renderDpi = profile.PrefetchNextPreviewOnly
-                            && !landscape
+            bool farBig = Math.Abs(offset) > 1
+                && estBytes / 4 > 6_000_000;
+            int renderDpi = (profile.PrefetchNextPreviewOnly
+                            && !landscape) || farBig
                 ? OpenSpeedLogic.PreviewDpi(entry.WidthPt, dpi, weakPc: true)
                 : dpi;
-            bool previewOnly = profile.PrefetchNextPreviewOnly
-                               && !landscape;
+            bool previewOnly = (profile.PrefetchNextPreviewOnly
+                               && !landscape) || farBig;
             if (renderDpi <= 0) continue; // preview not cheaper
             if (previewOnly
                 && ReferenceEquals(_previewCacheDoc, doc)
@@ -910,7 +1184,7 @@ public partial class MainWindow : Window
                 var image = await Task.Run(() =>
                     token.IsCancellationRequested
                         ? null
-                        : DocumentService.RenderEntry(
+                        : Docs.RenderEntry(
                             doc, entry, renderDpi, background: true), token);
                 if (image == null || token.IsCancellationRequested ||
                     page >= _pages.Count || _pages[page].Id != entry.Id ||
@@ -922,18 +1196,24 @@ public partial class MainWindow : Window
                     {
                         _previewCacheDoc = doc;
                         _previewCache.Clear();
+                        _previewCacheAccess.Clear();
                     }
                     _previewCache[page] = (entry.Id, image);
+                    TouchPreviewCache(page);
                     foreach (int k in _previewCache.Keys
                                  .Where(k => Math.Abs(k - _page) > 2)
                                  .ToList())
+                    {
                         _previewCache.Remove(k);
+                        _previewCacheAccess.Remove(k);
+                    }
                 }
                 else
                 {
                     if (!ReferenceEquals(_cacheDoc, doc) || _cacheDpi != dpi)
                         return;
                     _pageCache[page] = image;
+                    TouchPageCache(page);
                     PruneCache(doc);
                 }
             }
@@ -947,7 +1227,9 @@ public partial class MainWindow : Window
         _renderCts?.Cancel();
         _prefetchCts?.Cancel();
         _pageCache.Clear();
+        _pageCacheAccess.Clear();
         _previewCache.Clear(); _previewCacheDoc = null;
+        _previewCacheAccess.Clear();
         _cacheDoc = null;
         _pendingEntryDirection = 0;
     }
@@ -1010,31 +1292,52 @@ public partial class MainWindow : Window
     }
 
     /// <summary>Thumbnail byte-budget LRU: retained bitmaps are
-    /// capped per profile (weak 32 MB / mid 48 MB / strong 64 MB);
-    /// farthest-from-current evicted first, current ±2 pinned.
-    /// Evicted thumbs keep their page-number label and reload on
-    /// panel reopen (nearest first).</summary>
+    /// capped per profile (one-path 48 MB); farthest-from-current
+    /// evicted first, current ±2 pinned. Evicted thumbs keep
+    /// their page-number label and reload on panel reopen
+    /// (nearest first). Item 4: same planner as the timer
+    /// cleanup (CacheCleanupLogic via ICacheCleanupService),
+    /// byte/count dimensions only here — age eviction is the
+    /// timer's job, so loading never blanks a thumb for age.</summary>
     private void EvictThumbnailsOverBudget(Models.HardwareProfile profile)
     {
         long budget = profile.ThumbnailByteBudget;
         if (budget <= 0) return;
-        long total = 0;
+        var now = DateTime.UtcNow;
+        var entries = _thumbs
+            .Where(t => t.Thumbnail != null)
+            .Select(t => new Models.CacheCleanupLogic.CacheEntry(
+                Id: t.PageId,
+                Kind: Models.CacheCleanupLogic.CacheKind.Thumbnail,
+                Bytes: Models.CacheCleanupLogic.BitmapBytes(
+                    t.Thumbnail!.PixelWidth,
+                    t.Thumbnail.PixelHeight),
+                LastAccessUtc: _thumbAccess.TryGetValue(
+                        t.PageId, out var at) ? at : now,
+                DistanceFromCurrent: Math.Abs(t.Index - _page),
+                Pinned: Math.Abs(t.Index - _page) <= 2))
+            .ToList();
+        if (entries.Sum(e => e.Bytes) <= budget
+            && entries.Count
+               <= Models.CacheCleanupLogic.ThumbnailBudget.MaxCount)
+            return;
+        var plan = CacheCleanupSvc.PlanEvictions(
+            entries, Models.CacheCleanupLogic.CacheKind.Thumbnail,
+            Models.CacheCleanupLogic.ThumbnailBudget with
+            {
+                MaxBytes = budget,
+                MaxAge = TimeSpan.Zero,
+            },
+            now);
+        if (plan.Count == 0) return;
+        var evictIds = plan.Select(e => e.Id)
+            .ToHashSet(StringComparer.Ordinal);
         foreach (var t in _thumbs)
-            if (t.Thumbnail != null)
-                total += (long)t.Thumbnail.PixelWidth
-                         * t.Thumbnail.PixelHeight * 4;
-        if (total <= budget) return;
-        foreach (var t in _thumbs
-                     .Where(t => t.Thumbnail != null
-                                 && Math.Abs(t.Index - _page) > 2)
-                     .OrderByDescending(t => Math.Abs(t.Index - _page))
-                     .ToList())
-        {
-            if (total <= budget) break;
-            total -= (long)t.Thumbnail!.PixelWidth
-                     * t.Thumbnail.PixelHeight * 4;
-            t.Thumbnail = null;
-        }
+            if (t.Thumbnail != null && evictIds.Contains(t.PageId))
+            {
+                t.Thumbnail = null;
+                _thumbAccess.Remove(t.PageId);
+            }
     }
 
     private async Task LoadThumbnailsAsync()
@@ -1060,7 +1363,7 @@ public partial class MainWindow : Window
             // on a 500-page document instead of page 1..N in order.
             var order = Enumerable.Range(0, pages.Count)
                 .OrderBy(i => Math.Abs(i - _page)).ToList();
-            var profile = Services.GraphicsInfo.Profile;
+            var profile = GraphicsSvc.Profile;
             int renderedThisLoad = 0;
             foreach (int page in order)
             {
@@ -1096,7 +1399,7 @@ public partial class MainWindow : Window
                     image = await Task.Run(() =>
                         token.IsCancellationRequested
                             ? null
-                            : DocumentService.RenderEntry(
+                            : Docs.RenderEntry(
                                 doc, entry, dpi, background: true),
                         token);
                 }
@@ -1109,6 +1412,7 @@ public partial class MainWindow : Window
                 if (page < _thumbs.Count && _thumbs[page].PageId == entry.Id)
                 {
                     _thumbs[page].Thumbnail = image;
+                    TouchThumb(entry.Id);
                     EvictThumbnailsOverBudget(profile);
                 }
                 renderedThisLoad++;
@@ -1191,7 +1495,7 @@ public partial class MainWindow : Window
                 _pages, _thumbCheckedIds);
             var indices = ThumbnailMultiSelectModule
                 .DeleteIndicesByIds(_pages, ids);
-            DiagnosticsLog.Artefact(ToolArtefact.MultiPageDeleted,
+            DiagSvc.Artefact(ToolArtefact.MultiPageDeleted,
                 $"selectedIds=[{ThumbnailMultiSelectModule.DescribeIds(ids)}] " +
                 $"selected={ids.Count} deleting={indices.Count}");
             DeletePagesAt(indices);
@@ -1220,7 +1524,7 @@ public partial class MainWindow : Window
         }
         else if (Canvas.PageImage != null && _displayedPageId == current.Id)
         {
-            sourceFill = DocumentService.SampleBackgroundColor(Canvas.PageImage);
+            sourceFill = Docs.SampleBackgroundColor(Canvas.PageImage);
         }
         else
         {
@@ -1229,8 +1533,8 @@ public partial class MainWindow : Window
             // than guessing white.
             try
             {
-                var bitmap = DocumentService.RenderEntry(_doc, current, 150);
-                sourceFill = DocumentService.SampleBackgroundColor(bitmap);
+                var bitmap = Docs.RenderEntry(_doc, current, 150);
+                sourceFill = Docs.SampleBackgroundColor(bitmap);
             }
             catch { sourceFill = "#FFFFFFFF"; }
         }
@@ -1389,9 +1693,14 @@ public partial class MainWindow : Window
         }
         _thumbCts?.Cancel();
         _thumbsLoaded = false;
-        BuildThumbnails();
-        if (ThumbsPanel.Visibility == Visibility.Visible)
+        // Deferred thumbnails: rebuild only when panel is open;
+        // Count_Click rebuilds on open when stale.
+        if (Models.OpenClosePolicy.ShouldBuildThumbnails(
+                ThumbsPanel.Visibility == Visibility.Visible))
+        {
+            BuildThumbnails();
             _ = LoadThumbnailsAsync();
+        }
         UpdatePageUi();
         if (_displayedPageId != CurrentEntry?.Id)
             Canvas.PageSwapPending = true;
@@ -1703,7 +2012,7 @@ public partial class MainWindow : Window
             // ONE bounds+z-order commit under redraw suppression;
             // maximize (if that was the prior state) also happens
             // before the single presented frame.
-            var mon = FullMonitorRectDip();
+            var mon = WorkAreaRectDip();
             var cb = FullscreenTransitionModule.ClampBounds(
                 _prevBounds.Left,_prevBounds.Top,_prevBounds.Width,_prevBounds.Height,
                 mon.Left,mon.Top,mon.Width,mon.Height);
@@ -1760,6 +2069,25 @@ public partial class MainWindow : Window
                         SystemParameters.PrimaryScreenHeight);
     }
 
+    /// <summary>Work area (taskbar excluded) for fullscreen
+    /// EXIT clamp: restored window never hides under taskbar.</summary>
+    private Rect WorkAreaRectDip()
+    {
+        var hwnd = new System.Windows.Interop.WindowInteropHelper(this).Handle;
+        IntPtr monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+        var info = new MONITORINFO { cbSize = System.Runtime.InteropServices.Marshal.SizeOf<MONITORINFO>() };
+        if (monitor != IntPtr.Zero && GetMonitorInfo(monitor, ref info))
+        {
+            var dpi = VisualTreeHelper.GetDpi(this);
+            var (left, top, width, height) = ViewGeometry.PhysicalToDipRect(
+                info.rcWork.Left, info.rcWork.Top,
+                info.rcWork.Right, info.rcWork.Bottom,
+                dpi.DpiScaleX, dpi.DpiScaleY);
+            return new Rect(left, top, width, height);
+        }
+        return SystemParameters.WorkArea;
+    }
+
     private const int MONITOR_DEFAULTTONEAREST = 2;
 
     [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
@@ -1787,14 +2115,14 @@ public partial class MainWindow : Window
         try { await ExportPdf_ClickAsync(); }
         catch (Exception ex)
         {
-            ErrorLog.Append(ex, "ExportPdf_Click");
+            DiagSvc.AppendError(ex, "ExportPdf_Click");
             try { SetBusy(false); } catch { /* overlay reset is best-effort */ }
         }
     }
 
     private async Task ExportPdf_ClickAsync(bool selectedOnly = false)
     {
-        if (_doc == null) return;
+        if (_doc == null || !ExportModuleEnabled) return;
         Canvas?.FlushEraseAndFinalize();
         if (selectedOnly)
             ThumbnailMultiSelectModule.PruneCheckedIds(
@@ -1815,6 +2143,17 @@ public partial class MainWindow : Window
                 (selectedOnly ? "-selected-annotated.pdf" : "-annotated.pdf")
         };
         if (dialog.ShowDialog(this) != true) return;
+        if (!string.IsNullOrEmpty(_doc.SourcePath) &&
+            string.Equals(Path.GetFullPath(dialog.FileName),
+                Path.GetFullPath(_doc.SourcePath),
+                StringComparison.OrdinalIgnoreCase))
+        {
+            MessageBox.Show(this,
+                "Export cannot overwrite the original file. " +
+                "Choose a different name so the original stays safe.",
+                "AnyInk", MessageBoxButton.OK, MessageBoxImage.Warning);
+            return;
+        }
 
         SetBusy(true, "Exporting PDF...");
         var (exportPages, exportStrokes) = selectedOnly
@@ -1828,11 +2167,11 @@ public partial class MainWindow : Window
             var strokes = exportStrokes;
             await Task.Run(() =>
             {
-                if (!Services.BackendWorker.TryExportPdf(doc, pages, strokes, dialog.FileName))
-                    ExportService.ExportPdf(doc, pages, strokes, dialog.FileName);
+                if (!BackendSvc.TryExportPdf(doc, pages, strokes, dialog.FileName))
+                    ExportSvc.ExportPdf(doc, pages, strokes, dialog.FileName);
             });
             if (selectedOnly)
-                Services.DiagnosticsLog.Artefact(
+                DiagSvc.Artefact(
                     ToolArtefact.SelectedPagesExported,
                     $"pages={targets.Count}");
             MessageBox.Show(this, "Annotated PDF saved:\n" + dialog.FileName,
@@ -1851,14 +2190,14 @@ public partial class MainWindow : Window
         try { await ExportPng_ClickAsync(); }
         catch (Exception ex)
         {
-            ErrorLog.Append(ex, "ExportPng_Click");
+            DiagSvc.AppendError(ex, "ExportPng_Click");
             try { SetBusy(false); } catch { /* overlay reset is best-effort */ }
         }
     }
 
     private async Task ExportPng_ClickAsync()
     {
-        if (_doc == null) return;
+        if (_doc == null || !ExportModuleEnabled) return;
         Canvas?.FlushEraseAndFinalize();
         var dialog = new SaveFileDialog
         {
@@ -1874,8 +2213,8 @@ public partial class MainWindow : Window
             var doc = _doc;
             var entry = CurrentEntry!.Clone();
             var strokes = _strokes.Select(s => s.Clone()).ToList();
-            await Task.Run(() => ExportService.RunOnSta(() =>
-                ExportService.ExportPagePng(doc, entry, strokes, dialog.FileName)));
+            await Task.Run(() => ExportSvc.RunOnSta(() =>
+                ExportSvc.ExportPagePng(doc, entry, strokes, dialog.FileName)));
             MessageBox.Show(this, "Page image saved:\n" + dialog.FileName,
                 "AnyInk", MessageBoxButton.OK, MessageBoxImage.Information);
         }
@@ -1889,8 +2228,44 @@ public partial class MainWindow : Window
 
     // ----- Undo / redo / autosave -----
 
-    private void PushUndo(UndoEntry entry)
+    private bool _flushingDeferredUndo;
+
+    /// <summary>Deferred commits (erase drain, style timer)
+    /// flush before any newer push and before Undo/Redo, so
+    /// the stack is always in action order and Undo pops the
+    /// truly last action (tester: undo took another command).</summary>
+    private void FlushDeferredUndoCommits()
     {
+        if (_flushingDeferredUndo) return;
+        _flushingDeferredUndo = true;
+        try
+        {
+            FlushThicknessCommit();
+            if (Canvas?.EraseCommitPending == true)
+                Canvas.FlushEraseAndFinalize();
+        }
+        finally { _flushingDeferredUndo = false; }
+    }
+
+    private void PushUndo(UndoEntry entry,
+                          bool coalesceStyle = false)
+    {
+        // Phantom entries (selection/tool/colour-preview/
+        // autosave with no actual change) never push.
+        if (UndoOrderPolicy.IsPhantom(
+                entry.Added.Count, entry.Removed.Count,
+                entry.Transforms?.Count ?? 0,
+                entry.Page != null || entry.Pages != null,
+                entry.Move != null,
+                entry.PageColours?.Count ?? 0))
+            return;
+        if (UndoOrderPolicy.ShouldFlushDeferred(
+                !_flushingDeferredUndo
+                && (_pendingColourCommit || _pendingPenCommit
+                    || _pendingHlCommit || _pendingShapeCommit
+                    || Canvas?.EraseCommitPending == true),
+                pushingDeferredCommit: _flushingDeferredUndo))
+            FlushDeferredUndoCommits();
         // Coalesce continuous style gestures (colour wheel drag,
         // brightness/thickness slider ticks on a selection): one
         // undo step per gesture, not dozens evicting real history.
@@ -1931,7 +2306,9 @@ public partial class MainWindow : Window
                         t.TextSizeBefore == t.TextSizeAfter);
         if (StyleOnly(entry) && _undo.Count > 0 &&
             StyleOnly(_undo.Peek()) &&
-            (DateTime.UtcNow - _lastStyleUndoUtc).TotalMilliseconds < 1500 &&
+            UndoOrderPolicy.MayCoalesce(coalesceStyle,
+                (DateTime.UtcNow - _lastStyleUndoUtc)
+                    .TotalMilliseconds) &&
             _undo.Peek().Transforms!.Select(t => t.Stroke)
                 .SequenceEqual(entry.Transforms!.Select(t => t.Stroke)))
         {
@@ -1956,7 +2333,8 @@ public partial class MainWindow : Window
                     TableRowCountAfter = pair.Second.TableRowCountAfter,
                     TableColCountAfter = pair.Second.TableColCountAfter,
                     TextAfter = pair.Second.TextAfter,
-                    TextSizeAfter = pair.Second.TextSizeAfter
+                    TextSizeAfter = pair.Second.TextSizeAfter,
+                    BenzeneCircleAfter = pair.Second.BenzeneCircleAfter ?? pair.First.BenzeneCircleAfter
                 }).ToList();
             _undo.Push(top with { Transforms = merged });
             _lastStyleUndoUtc = DateTime.UtcNow;
@@ -1994,6 +2372,7 @@ public partial class MainWindow : Window
 
     private void Undo_Click(object sender, RoutedEventArgs e)
     {
+        FlushDeferredUndoCommits();
         if (_undo.Count == 0) return;
         var entry = _undo.Pop();
         if (entry.Move is { } move)
@@ -2034,10 +2413,12 @@ public partial class MainWindow : Window
             foreach (var t in entry.Transforms)
             {
                 t.Stroke.Points = t.Before.Select(p => p.Clone()).ToList();
+                if (t.KindBefore is { } kb) t.Stroke.Kind = kb;
                 t.Stroke.Width = t.WidthBefore;
                 if (t.ColorBefore != null) t.Stroke.Color = t.ColorBefore;
                 if (t.FillChanged) t.Stroke.FillColor = t.FillBefore;
                 if (t.NoStrokeChanged) t.Stroke.NoStroke = t.NoStrokeBefore;
+                if (t.BenzeneCircleBefore is { } bb) t.Stroke.BenzeneCircle = bb;
                 if (t.TableRowsBefore != null)
                     t.Stroke.TableRowPositions =
                         new List<double>(t.TableRowsBefore);
@@ -2062,6 +2443,7 @@ public partial class MainWindow : Window
 
     private void Redo_Click(object sender, RoutedEventArgs e)
     {
+        FlushDeferredUndoCommits();
         if (_redo.Count == 0) return;
         var entry = _redo.Pop();
         if (entry.Move is { } move)
@@ -2102,10 +2484,12 @@ public partial class MainWindow : Window
             foreach (var t in entry.Transforms)
             {
                 t.Stroke.Points = t.After.Select(p => p.Clone()).ToList();
+                if (t.KindAfter is { } ka) t.Stroke.Kind = ka;
                 t.Stroke.Width = t.WidthAfter;
                 if (t.ColorAfter != null) t.Stroke.Color = t.ColorAfter;
                 if (t.FillChanged) t.Stroke.FillColor = t.FillAfter;
                 if (t.NoStrokeChanged) t.Stroke.NoStroke = t.NoStrokeAfter;
+                if (t.BenzeneCircleAfter is { } ba) t.Stroke.BenzeneCircle = ba;
                 if (t.TableRowsAfter != null)
                     t.Stroke.TableRowPositions =
                         new List<double>(t.TableRowsAfter);
@@ -2137,6 +2521,11 @@ public partial class MainWindow : Window
     private DateTime _autosaveFirstPendingUtc = DateTime.MinValue;
     private void ScheduleAutosave()
     {
+        // Changed-only close: any ink/page mutation marks dirty;
+        // a successful autosave of the latest change clears it.
+        Interlocked.Increment(ref _inkChangeSeq);
+        _autosaveDirty = true;
+        if (_activeTab != null) _activeTab.AutosaveDirty = true;
         // Throttle with max delay: continuous writing must not
         // starve autosave by restarting the debounce forever.
         var now = DateTime.UtcNow;
@@ -2146,8 +2535,8 @@ public partial class MainWindow : Window
             _autosaveTimer.Start();
         }
         else if ((now - _autosaveFirstPendingUtc).TotalMilliseconds >=
-                 Services.GraphicsInfo.Profile.AutosaveMaxDelayMs)
-            return; // pending tick fires within its interval
+                 GraphicsSvc.Profile.AutosaveMaxDelayMs)
+            return; // coalesced: pending tick fires within interval
         else
         {
             _autosaveTimer.Stop();
@@ -2155,37 +2544,154 @@ public partial class MainWindow : Window
         }
     }
 
+    private bool _fastCloseStarted;
+
     protected override void OnClosing(CancelEventArgs e)
     {
         // Whole-app close with annotated file(s) open: ask the
         // .ink save popup first (v0.7.12), same as Close button.
         // _closing already set means update-restart shutdown:
         // never prompt there. No annotated tab: close at once.
+        DiagSvc.Info("close",
+            $"attempt allow={_allowAppClose} closing={_closing}");
         if (!_allowAppClose && !_closing && AnyAnnotatedTabOpen())
         {
             e.Cancel = true;
             _ = PromptSaveInkBeforeAppCloseAsync();
             return;
         }
+        if (_fastCloseStarted || EmergencyClosing)
+        {
+            // Second pass (background final save already done, or
+            // fatal close): let the window/process actually close.
+            _closing = true;
+            base.OnClosing(e);
+            return;
+        }
+        // Instant close: hide the window NOW; final autosave,
+        // session journal and gesture restore finish in the
+        // background, and only then does the process exit — the
+        // teacher never waits on clone/serialise/fsync/registry.
+        e.Cancel = true;
+        _fastCloseStarted = true;
         _closing = true;
-        Services.WindowsTouchGestures.Restore(System.Windows.PresentationSource.FromVisual(this) as System.Windows.Interop.HwndSource, "app-close");
-        Services.WindowsTouchGestures.ReleaseAll("app-close");
+        var closeSw = System.Diagnostics.Stopwatch.StartNew();
         FlushInkSettings();
         CloseScreenAnnotateWindows();
         _renderTimer.Stop();
         _autosaveTimer.Stop();
+        _cacheCleanupTimer?.Stop();
         _sessionTimer?.Stop();
         _renderCts?.Cancel();
         _prefetchCts?.Cancel();
         _thumbCts?.Cancel();
         _downloadCts?.Cancel();
-        try { SaveCurrentSync(); }
-        catch (Exception ex) { ErrorLog.Append(ex, "OnClosing:autosave"); }
-        // Normal close: no recovery prompt. Fatal close: keep
-        // CleanShutdown=false so recovery is offered next start.
-        try { SaveSession(cleanShutdown: !EmergencyClosing); }
-        catch (Exception ex) { ErrorLog.Append(ex, "OnClosing:session"); }
-        base.OnClosing(e);
+        AutosaveSnapshot? snap = null;
+        SessionData? session = null;
+        bool captureFailed = false;
+        double captureStart = closeSw.Elapsed.TotalMilliseconds;
+        try { snap = CaptureAutosaveSnapshot(); }
+        catch (Exception ex)
+        {
+            captureFailed = true;
+            DiagSvc.AppendError(ex, "OnClosing:capture");
+        }
+        try { session = CaptureSessionData(cleanShutdown: true); }
+        catch (Exception ex) { DiagSvc.AppendError(ex, "OnClosing:sessionCapture"); }
+        DiagSvc.Phase(false, "capture",
+            closeSw.Elapsed.TotalMilliseconds - captureStart);
+        DiagSvc.Phase(false,
+            snap == null ? "autosaveSkippedUnchanged" : "autosaveChanged",
+            0);
+        var hwnd = System.Windows.PresentationSource.FromVisual(this)
+            as System.Windows.Interop.HwndSource;
+        Hide();
+        DiagSvc.Phase(false, "windowHidden",
+            closeSw.Elapsed.TotalMilliseconds);
+        var dirtyTabs = _tabs
+            .Where(t => !ReferenceEquals(t, _activeTab)
+                        && t.AutosaveDirty).ToList();
+        var sessionDrained = SessionWritesDrained();
+        bool autosaveOk = !captureFailed;
+        _ = Task.Run(async () =>
+        {
+            // Independent final writes in parallel: autosave,
+            // session journal and gesture restore no longer queue
+            // behind each other's fsync/registry waits.
+            async Task Timed(string name, Func<Task> work)
+            {
+                double start = closeSw.Elapsed.TotalMilliseconds;
+                try { await work(); }
+                catch (Exception ex)
+                { DiagSvc.AppendError(ex, "OnClosing:" + name); }
+                DiagSvc.Phase(false, name,
+                    closeSw.Elapsed.TotalMilliseconds - start);
+            }
+            var all = Task.WhenAll(
+                Timed("autosave", () =>
+                {
+                    if (snap != null)
+                        autosaveOk = WriteAutosaveSnapshot(
+                            snap, "close-background");
+                    foreach (var tab in dirtyTabs)
+                        autosaveOk = SaveTabAutosave(tab)
+                                     && autosaveOk;
+                    return Task.CompletedTask;
+                }),
+                Timed("session", async () =>
+                {
+                    await sessionDrained;
+                    if (session != null) SessionSvc.Save(session);
+                }),
+                Timed("gestureRestore", () =>
+                {
+                    GestureSvc.Restore(hwnd?.Handle ?? IntPtr.Zero,
+                        "app-close");
+                    GestureSvc.ReleaseAll("app-close");
+                    return Task.CompletedTask;
+                }));
+            if (await Task.WhenAny(all,
+                    Task.Delay(5000)) != all)
+                DiagSvc.Info("close",
+                    "final save timeout 5s, shutting down anyway");
+            DiagSvc.Phase(false, "total",
+                closeSw.Elapsed.TotalMilliseconds);
+            DiagSvc.Info("InstantClose",
+                $"finalSaveMs={closeSw.Elapsed.TotalMilliseconds:F0} " +
+                $"changed={(snap != null)}");
+            // Final diagnostics flush here (background), so
+            // App.OnExit's flush is a clean no-op.
+            double diagStart = closeSw.Elapsed.TotalMilliseconds;
+            DiagSvc.Flush(final: true);
+            _ = diagStart;
+        }).ContinueWith(_ =>
+        {
+            try
+            {
+                Dispatcher.BeginInvoke(() =>
+                {
+                    if (!autosaveOk)
+                    {
+                        // Never exit silently on a failed final
+                        // autosave: re-show and let the teacher
+                        // save .ink / retry instead of losing ink.
+                        _closing = false;
+                        _fastCloseStarted = false;
+                        Show();
+                        Activate();
+                        MessageBox.Show(this,
+                            "Your annotations could not be autosaved. " +
+                            "Please save the project (.ink) before closing.",
+                            "AnyInk", MessageBoxButton.OK,
+                            MessageBoxImage.Warning);
+                        return;
+                    }
+                    try { Application.Current.Shutdown(); }
+                    catch { Close(); }
+                });
+            }
+            catch { /* dispatcher already gone */ }
+        }, TaskScheduler.Default);
     }
 
     // ----- Keyboard / drag-drop / busy -----
@@ -2226,7 +2732,7 @@ public partial class MainWindow : Window
                 ThumbDelete_Click(this, e);
                 break;
             case Key.C when ctrl: CopySelection(); break;
-            case Key.V when ctrl: PasteSelection(); break;
+            case Key.V when ctrl: PasteClipboard(); break;
             case Key.D when ctrl: DuplicateSelection(); break;
             case Key.Delete when Canvas.HasSelection:
             {
@@ -2307,7 +2813,7 @@ public partial class MainWindow : Window
     private async void Window_Drop(object sender, DragEventArgs e)
     {
         try { await Window_DropAsync(e); }
-        catch (Exception ex) { ErrorLog.Append(ex, "Window_Drop"); }
+        catch (Exception ex) { DiagSvc.AppendError(ex, "Window_Drop"); }
     }
 
     private async Task Window_DropAsync(DragEventArgs e)

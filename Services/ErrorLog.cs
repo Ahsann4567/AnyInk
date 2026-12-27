@@ -13,7 +13,9 @@ public static class ErrorLog
 {
     public const long MaxBytes = 512 * 1024;
 
-    public static string LogPath => Path.Combine(AnnotationStore.AppDataDir, "error.log");
+    public static string LogPath =>
+        Models.DiagnosticsFilesModule.PathFor(
+            AnnotationStore.AppDataDir, "error")!;
 
     /// <summary>Pure formatting (unit-tested).</summary>
     public static string Format(Exception? ex, string? context, DateTimeOffset when, string version)
@@ -49,6 +51,8 @@ public static class ErrorLog
     }
 
     private static readonly object Gate = new();
+    private static int _queuedInfo;
+    private const int InfoQueueCap = 128;
     // Serialises the actual file read/append/trim across every caller
     // (AppendInfo's background writes and synchronous Append calls used
     // to race on the same file, which can drop an entry or throw).
@@ -71,22 +75,34 @@ public static class ErrorLog
     {
         lock (Gate)
         {
-            if (!_chain.IsCompleted)
+            // Bounded queue (was drop-if-one-write-in-flight:
+            // 31 input entries dropped in one board session
+            // because each file append outlasted the next
+            // pen-down). Still never blocks input.
+            if (_queuedInfo >= InfoQueueCap)
             {
                 DiagnosticsLog.ArtefactCount(
                     Models.ToolArtefact.InputLogDropped);
-                return; // drop, never block input
+                return;
             }
+            _queuedInfo++;
             DiagnosticsLog.ArtefactCount(
                 Models.ToolArtefact.InputLogQueued);
-            _chain = Task.Run(() =>
+            _chain = _chain.ContinueWith(_ =>
             {
-                string message = messageFactory();
-                DiagnosticsLog.Info(context ?? "", message);
-                WriteEntry(FormatInfo(message, context,
-                    DateTimeOffset.Now,
-                    UpdateService.CurrentVersion.ToString()));
-            });
+                try
+                {
+                    string message = messageFactory();
+                    DiagnosticsLog.Info(context ?? "", message);
+                    WriteEntry(FormatInfo(message, context,
+                        DateTimeOffset.Now,
+                        UpdateService.CurrentVersion.ToString()));
+                }
+                finally
+                {
+                    lock (Gate) _queuedInfo--;
+                }
+            }, TaskScheduler.Default);
         }
     }
 

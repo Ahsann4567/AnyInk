@@ -1,0 +1,45 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- AnyInk.Geometry.dll: Note-like separate module (2026-12-27).
+       Pure logic only, no WPF; CLR loads it on first use of its
+       types, so start screen does not pay for it. Ships beside
+       AnyInk.exe installed, inside portable single-file. -->
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <LangVersion>latest</LangVersion>
+    <AssemblyName>AnyInk.Geometry</AssemblyName>
+    <RootNamespace>AhsAnnotate</RootNamespace>
+    <Product>AnyInk Geometry module</Product>
+    <Authors>AhsAn (Ahsanul Haque)</Authors>
+    <Company>AhsAn</Company>
+    <Copyright>Copyright (c) 2026 AhsAn (Ahsanul Haque)</Copyright>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)' == 'Release'">
+    <DebugType>none</DebugType><DebugSymbols>false</DebugSymbols>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="..\..\Models\GeometryMath.cs" Link="GeometryMath.cs" />
+    <Compile Include="..\..\Models\GeometryToolModule.cs" Link="GeometryToolModule.cs" />
+    <Compile Include="..\..\Models\GeometryCapturePolicy.cs" Link="GeometryCapturePolicy.cs" />
+    <Compile Include="..\..\Models\GeometryEscapeModule.cs" Link="GeometryEscapeModule.cs" />
+    <Compile Include="..\..\Models\GeometryHardeningModule.cs" Link="GeometryHardeningModule.cs" />
+    <Compile Include="..\..\Models\ProtractorModule.cs" Link="ProtractorModule.cs" />
+    <Compile Include="..\..\Models\CompassGesture.cs" Link="CompassGesture.cs" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\core\AnyInk.Core.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="AnyInk" />
+    <InternalsVisibleTo Include="AnyInk.Platform" />
+    <InternalsVisibleTo Include="AnyInk.Controls" />
+    <InternalsVisibleTo Include="AnyInk.WindowsInput" />
+    <InternalsVisibleTo Include="AnyInk.ScreenUi" />
+    <InternalsVisibleTo Include="AnyInk.MainUi" />
+  </ItemGroup>
+  <!-- Foundation interface layer (item 3) -->
+  <ItemGroup>
+    <Compile Include="..\..\Models\FoundationGeometry.cs" Link="FoundationGeometry.cs" />
+  </ItemGroup>
+</Project>

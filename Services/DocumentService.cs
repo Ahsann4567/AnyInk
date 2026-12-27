@@ -3,6 +3,7 @@ using System.Windows;
 using System.Windows.Media.Imaging;
 using PDFtoImage;
 using SkiaSharp;
+using AhsAnnotate.Foundation;
 
 namespace AhsAnnotate.Services;
 
@@ -84,7 +85,9 @@ public static class DocumentService
                 0, 0, 960, 540);
         using var ms = new MemoryStream();
         pdf.Save(ms, closeStream: false);
-        sourcePath ??= Path.Combine(AnnotationStore.AppDataDir,
+        sourcePath ??= Path.Combine(
+            AnyInkServices.Resolve<IAppCacheService>()
+                .AppDataDir,
             "blank-pages",
             "blank-" + Guid.NewGuid().ToString("N") + ".pdf");
         return OpenPdf(sourcePath, ms.ToArray(), "Blank page");
@@ -92,13 +95,18 @@ public static class DocumentService
 
     /// <summary>PPTX section entry: only ever called for a .pptx
     /// import. Conversion runs in the backend worker process
-    /// (adaptive: weak PC downscales slide images, strong PC full
-    /// quality); any worker problem falls back to the same
+    /// (measured RAM-weak PC downscales slide images for
+    /// crash safety, other PCs full quality); any worker
+    /// problem falls back to the same
     /// self-contained converter in-process. The result is a slide
     /// PDF, so annotation/autosave/export work unchanged.</summary>
     public static OpenDocument OpenPptx(string path, string displayName)
     {
-        bool weak = GraphicsInfo.Profile.IsWeak;
+        // Crash-safety only (audit fix): measured RAM
+        // weakness downscales slide images; quality path
+        // IsWeak stays false for every PC.
+        bool weak = AnyInkServices.Resolve<IGraphicsService>()
+            .Profile.MeasuredWeak;
         // Converted-deck cache (pptx4 converter version in the
         // name): reopening the same PPTX used to reconvert every
         // slide (parse + font sync + shaping + raster) before the
@@ -110,10 +118,10 @@ public static class DocumentService
         try
         {
             var info = new FileInfo(path);
-            cachePath = Path.Combine(AnnotationStore.CacheDir,
-                Models.OpenSpeedLogic.PptxCacheName(
-                    info.FullName, info.Length,
-                    info.LastWriteTimeUtc.Ticks, weak));
+            cachePath = AnyInkServices
+                .Resolve<IAppCacheService>()
+                .PptxCachePath(info.FullName, info.Length,
+                    info.LastWriteTimeUtc.Ticks, weak);
         }
         catch { cachePath = null; /* cache is best-effort */ }
         if (cachePath != null)
@@ -156,7 +164,9 @@ public static class DocumentService
         bool cacheable;
         string diagDetail;
         var convertSw = System.Diagnostics.Stopwatch.StartNew();
-        var converted = BackendWorker.TryConvertPptx(path, weak);
+        var converted = AnyInkServices
+            .Resolve<IBackendWorkerService>()
+            .TryConvertPptx(path, weak);
         if (converted != null)
         {
             var c = converted.Value;
@@ -174,7 +184,9 @@ public static class DocumentService
         }
         else
         {
-            var local = PptxDllLoader.ConvertToPdf(path, weak);
+            var local = AnyInkServices
+                .Resolve<IPptxConversionService>()
+                .ConvertToPdf(path, weak);
             pdfBytes = local.PdfBytes;
             cacheable = local.Cacheable;
             diagDetail =
@@ -191,7 +203,8 @@ public static class DocumentService
                 string.Join("\n", local.SlideSummaries),
                 "DocumentService.OpenPptx");
         }
-        DiagnosticsLog.PptxConversion(diagDetail);
+        AnyInkServices.Resolve<IDiagnosticsService>()
+            .PptxConversion(diagDetail);
         var doc = OpenPdf(path, pdfBytes, displayName);
         if (cachePath != null && cacheable)
         {
@@ -328,7 +341,8 @@ public static class DocumentService
     /// autosave page-images folder. Frozen, safe on any thread.</summary>
     public static BitmapSource? LoadPageImage(string sourcePath, Models.PageEntry entry)
     {
-        string? path = AnnotationStore.PageImagePath(sourcePath, entry);
+        string? path = AnyInkServices.Resolve<IAutosaveService>()
+            .PageImagePath(sourcePath, entry);
         if (path == null || !File.Exists(path)) return null;
         try
         {

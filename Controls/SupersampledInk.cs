@@ -3,6 +3,7 @@ using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using AhsAnnotate.Models;
 using AhsAnnotate.Services;
+using AhsAnnotate.Foundation;
 
 namespace AhsAnnotate.Controls;
 
@@ -21,9 +22,35 @@ namespace AhsAnnotate.Controls;
 /// degenerate bounds, caps) — callers then use their existing
 /// vector drawing unchanged. Geometry, stroke data and export are
 /// never touched: this is display rasterisation only.
+///
+/// Threading (2026-12-27, ink worker): the expensive half —
+/// recording the ribbon geometry, outlining/simplifying it and
+/// rasterising the 2-3x bitmap — is <see cref="PreparePolish"/>,
+/// which may run on the dedicated STA ink worker thread
+/// (Models/InkWorkerThread) instead of the UI thread. Everything
+/// it returns is frozen (bitmap) or a value (bounds/pixels), so
+/// it crosses threads safely; the UI thread then only wraps the
+/// frozen bitmap in a DrawingVisual (<see cref="WrapPrepared"/>)
+/// and swaps it into the visual tree in a budgeted slice.
+/// <see cref="TryRender"/> keeps the old synchronous contract
+/// (prepare + wrap on the calling thread) for callers that need
+/// the visual now (select-edit refresh, screen overlay); the
+/// page canvas's deferred polish goes through the worker.
 /// </summary>
 internal static class SupersampledInk
 {
+    // Foundation graphics service (item 3), cached once.
+    private static IGraphicsService? _graphicsSvc;
+    private static IGraphicsService GraphicsSvc =>
+        _graphicsSvc ??=
+            AnyInkServices.Resolve<IGraphicsService>();
+
+    /// <summary>Worker-prepared polish: frozen bitmap plus where
+    /// it sits in local (page/screen) coordinates. Safe to hand
+    /// from the worker thread to the UI thread.</summary>
+    internal sealed record PreparedPolish(
+        RenderTargetBitmap Bitmap, Rect Bounds, long Pixels);
+
     /// <summary>Device pixels per DIP on this element's monitor
     /// (1.0 when not yet connected to a presentation source).</summary>
     public static double DpiScale(Visual visual)
@@ -45,6 +72,7 @@ internal static class SupersampledInk
     /// <paramref name="displayScale"/> device px per local unit.
     /// <paramref name="pixels"/> reports the bitmap size so callers
     /// can enforce the canvas budget. Null = stay vector.
+    /// Synchronous: runs on the calling (UI) thread.
     /// </summary>
     /// <param name="budgetPixels">Largest bitmap still allowed by the
     /// caller's canvas budget; bigger plans stay vector instead of
@@ -57,23 +85,57 @@ internal static class SupersampledInk
         // Weak PC / Tier 0: vector is the final quality. Return
         // BEFORE recording, so a weak PC never outlines every
         // stroke twice just to learn it stays vector.
-        if (GraphicsInfo.Profile.InkSupersampleFactor(
-                GraphicsInfo.Tier) <= 1)
+        if (GraphicsSvc.Profile.InkSupersampleFactor(
+                GraphicsSvc.Tier) <= 1)
+            return null;
+        var prepared = PreparePolish(
+            draw, displayScale, budgetPixels,
+            GraphicsSvc.Tier,
+            GraphicsSvc.Profile.InkSupersampleFactorCap);
+        if (prepared == null) return null;
+        pixels = prepared.Pixels;
+        return WrapPrepared(prepared);
+    }
+
+    /// <summary>
+    /// The heavy half of polish, thread-portable: record
+    /// <paramref name="draw"/> into a freezable DrawingGroup
+    /// (never a DrawingVisual, which has thread affinity), plan
+    /// the bitmap from its exact bounds, rasterise at
+    /// supersample resolution and freeze the bitmap. Tier and
+    /// factor cap are captured by the caller on the UI thread
+    /// (render capability / live profile must not be read from
+    /// the worker), as is the remaining canvas pixel budget.
+    /// Null = stay vector (same policy as TryRender). May throw
+    /// on driver/WIC failure: the worker adapter catches and
+    /// falls back to the synchronous idle path for that stroke.
+    /// </summary>
+    internal static PreparedPolish? PreparePolish(
+        Action<DrawingContext> draw, double displayScale,
+        long budgetPixels, int tier, double factorCapProfile)
+    {
+        if (InkSupersample.EffectiveFactor(tier, factorCapProfile) <= 1)
             return null;
         // Record once as vector to learn the exact ink bounds.
-        var source = new DrawingVisual();
-        using (var dc = source.RenderOpen()) draw(dc);
-        var bounds = source.Drawing?.Bounds ?? Rect.Empty;
+        var source = new DrawingGroup();
+        using (var dc = source.Open()) draw(dc);
+        var bounds = source.Bounds;
         if (bounds.IsEmpty || bounds.Width <= 0 || bounds.Height <= 0)
             return null;
+        if (source.CanFreeze) source.Freeze();
         // Pad so the AA edge is never clipped by the bitmap border:
         // ~2 device pixels at display resolution, in local units.
         double pad = Math.Max(0.25, 2.0 / Math.Max(0.05, displayScale));
         bounds.Inflate(pad, pad);
 
+        // Cap by display scale: at dpiScale 3 ink already
+        // rasterises ~4px/pt; 2x more = Fant cost per frame.
+        double factorCap = Math.Min(
+            factorCapProfile,
+            Math.Max(1.0, 6.0 / Math.Max(0.05, displayScale)));
         var plan = InkSupersample.PlanFor(
-            bounds.Width, bounds.Height, displayScale, GraphicsInfo.Tier,
-            GraphicsInfo.Profile.InkSupersampleFactorCap);
+            bounds.Width, bounds.Height, displayScale, tier,
+            factorCap);
         if (!plan.UseBitmap || plan.Pixels > budgetPixels) return null;
 
         // Scale local units to bitmap pixels exactly: the bitmap
@@ -91,7 +153,7 @@ internal static class SupersampledInk
             },
         };
         using (var dc = raster.RenderOpen())
-            dc.DrawDrawing(source.Drawing);
+            dc.DrawDrawing(source);
         // AA on for the raster itself: coverage at 2-3x resolution
         // is what the downscale turns into a smooth edge.
         RenderOptions.SetEdgeMode(raster, EdgeMode.Unspecified);
@@ -101,11 +163,17 @@ internal static class SupersampledInk
             PixelFormats.Pbgra32);
         bitmap.Render(raster);
         bitmap.Freeze();
-        pixels = plan.Pixels;
+        return new PreparedPolish(bitmap, bounds, plan.Pixels);
+    }
 
+    /// <summary>UI-thread half: wrap a frozen worker-prepared
+    /// bitmap in its display visual. Cheap (one DrawImage
+    /// record); the Fant downscale happens in the compositor.</summary>
+    internal static DrawingVisual WrapPrepared(PreparedPolish prepared)
+    {
         var visual = new DrawingVisual();
         using (var dc = visual.RenderOpen())
-            dc.DrawImage(bitmap, bounds);
+            dc.DrawImage(prepared.Bitmap, prepared.Bounds);
         // Fant downscale of the supersampled bitmap: this filter is
         // the whole point, never Linear (would reintroduce steps).
         RenderOptions.SetBitmapScalingMode(

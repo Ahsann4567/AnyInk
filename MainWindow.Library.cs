@@ -141,7 +141,7 @@ public partial class MainWindow
                     await CloseTabAsync(tab);
             }
             catch (Exception ex)
-            { ErrorLog.Append(ex, "LibraryContextClose"); }
+            { DiagSvc.AppendError(ex, "LibraryContextClose"); }
         };
         var menu = new ContextMenu();
         var openLocationItem = new MenuItem
@@ -157,7 +157,7 @@ public partial class MainWindow
                     { UseShellExecute = true });
             }
             catch (Exception ex)
-            { Services.ErrorLog.Append(ex, "OpenFileLocation"); }
+            { DiagSvc.AppendError(ex, "OpenFileLocation"); }
         };
         var copyPathItem = new MenuItem { Header = "Copy file path" };
         copyPathItem.Click += (_, _) =>
@@ -165,7 +165,7 @@ public partial class MainWindow
             if (_contextEntry == null) return;
             try { Clipboard.SetText(_contextEntry.Path); }
             catch (Exception ex)
-            { Services.ErrorLog.Append(ex, "CopyFilePath"); }
+            { DiagSvc.AppendError(ex, "CopyFilePath"); }
         };
         menu.Items.Add(openLocationItem);
         menu.Items.Add(copyPathItem);
@@ -245,13 +245,34 @@ public partial class MainWindow
         };
 
         _sessionTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(600) };
-        _sessionTimer.Tick += (_, _) => { _sessionTimer.Stop(); SaveSession(); };
-
-        Loaded += async (_, _) =>
+        _sessionTimer.Tick += (_, _) =>
         {
-            try { await StartupAsync(initialFile); }
-            catch (Exception ex) { ErrorLog.Append(ex, "Loaded:Startup"); }
+            _sessionTimer.Stop();
+            if (InkSvc.ShouldDeferUiWork(
+                    Models.WetInkSegmentLogic.UiWorkKind.Persistence,
+                    inkActive: Canvas?.IsInkActive == true))
+            {
+                _sessionTimer.Interval = TimeSpan.FromMilliseconds(
+                    InkSvc.DeferredUiRetryMs);
+                _sessionTimer.Start();
+                return;
+            }
+            _sessionTimer.Interval =
+                TimeSpan.FromMilliseconds(600);
+            SaveSession();
         };
+
+        // Session restore deferred until after first paint:
+        // the start screen shows at once, restore/initial-file
+        // work runs at Background priority behind it.
+        ContentRendered += (_, _) =>
+            _ = Dispatcher.BeginInvoke(
+                DispatcherPriority.Background, async () =>
+            {
+                try { await StartupAsync(initialFile); }
+                catch (Exception ex)
+                { DiagSvc.AppendError(ex, "Loaded:Startup"); }
+            });
     }
 
     private async Task StartupAsync(string? initialFile)
@@ -264,23 +285,27 @@ public partial class MainWindow
         {
             // Startup must never die on a bad session journal or file:
             // log it and continue to the start screen.
-            ErrorLog.Append(ex, "StartupAsync");
+            DiagSvc.AppendError(ex, "StartupAsync");
         }
     }
 
     private async Task StartupCoreAsync(string? initialFile)
     {
-        var previous = SessionStore.Load();
+        double phaseStart = Models.AppStartupClock.ElapsedMs;
+        var previous = SessionSvc.Load();
+        DiagSvc.Phase(true, "sessionLoad",
+            Models.AppStartupClock.ElapsedMs - phaseStart);
+        phaseStart = Models.AppStartupClock.ElapsedMs;
         bool restored = false;
-        if (SessionStore.ShouldRestoreAfterUpdate(previous))
+        if (SessionSvc.ShouldRestoreAfterUpdate(previous))
         {
             // Update restart: reopen the same tabs silently — the
             // teacher asked for the update, not for a crash prompt.
             restored = await RestoreSessionAsync(previous!);
         }
-        else if (SessionStore.NeedsRecovery(previous))
+        else if (SessionSvc.NeedsRecovery(previous))
         {
-            int tabCount = SessionStore.RestorableTabs(previous).Count;
+            int tabCount = SessionSvc.RestorableTabs(previous).Count;
             int fileCount = (previous?.Entries ?? new List<SessionEntry>())
                 .Count(e => e != null && File.Exists(e.Path));
             string what = tabCount > 0
@@ -299,6 +324,9 @@ public partial class MainWindow
             // their autosaves and return when a file is reopened.
         }
 
+        if (restored)
+            DiagSvc.Phase(true, "sessionRestore",
+                Models.AppStartupClock.ElapsedMs - phaseStart);
         SaveSession(); // running now: CleanShutdown = false until normal close
 
         if (!string.IsNullOrEmpty(initialFile) && File.Exists(initialFile))
@@ -315,8 +343,13 @@ public partial class MainWindow
                 string.Equals(t.Doc.SourcePath, initialFull,
                     StringComparison.OrdinalIgnoreCase));
             if (!alreadyOpen)
+            {
+                double openStart = Models.AppStartupClock.ElapsedMs;
                 await AddPathsAsync(new[] { initialFile },
                                     recursiveFolders: false, activate: true);
+                DiagSvc.Phase(true, "initialFileOpen",
+                    Models.AppStartupClock.ElapsedMs - openStart);
+            }
         }
     }
 
@@ -352,12 +385,12 @@ public partial class MainWindow
                 });
             }
 
-            var journalTabs = SessionStore.RestorableTabs(previous);
+            var journalTabs = SessionSvc.RestorableTabs(previous);
             // Which restored tab becomes active: the journaled active
             // tab when it survived, else the tab nearest its place.
             string? activeKey = previous.ActiveTabIndex >= 0 &&
                                 previous.ActiveTabIndex < previous.Tabs.Count
-                ? SessionStore.TabKey(previous.Tabs[previous.ActiveTabIndex])
+                ? SessionSvc.TabKey(previous.Tabs[previous.ActiveTabIndex])
                 : null;
             DocumentTab? activeTab = null;
             var restoredTabs = new List<DocumentTab>();
@@ -369,7 +402,7 @@ public partial class MainWindow
                 if (FindTabFor(journal.Path) is { } already)
                 {
                     restoredTabs.Add(already);
-                    if (SessionStore.TabKey(journal) == activeKey)
+                    if (SessionSvc.TabKey(journal) == activeKey)
                         activeTab = already;
                     continue;
                 }
@@ -385,14 +418,14 @@ public partial class MainWindow
                     };
                     _tabs.Add(tab);
                     restoredTabs.Add(tab);
-                    if (SessionStore.TabKey(journal) == activeKey)
+                    if (SessionSvc.TabKey(journal) == activeKey)
                         activeTab = tab;
                 }
                 catch (Exception ex)
                 {
                     // One bad file must not lose the rest of the
                     // session; its annotations remain in autosave.
-                    ErrorLog.Append(ex, "RestoreSession:" + journal.Path);
+                    DiagSvc.AppendError(ex, "RestoreSession:" + journal.Path);
                     skipped.Add(Path.GetFileName(journal.Path));
                 }
             }
@@ -434,7 +467,7 @@ public partial class MainWindow
         }
         catch (Exception ex)
         {
-            ErrorLog.Append(ex, "RestoreSessionAsync");
+            DiagSvc.AppendError(ex, "RestoreSessionAsync");
             return _tabs.Count > 0;
         }
         finally
@@ -485,6 +518,9 @@ public partial class MainWindow
                               Math.Max(0, loaded.Pages.Count - 1)),
             Entry = entry,
             ProjectPath = journal.ProjectPath,
+            // Dual autosave identity (project + source) may be
+            // stale on restore: one write at close re-syncs both.
+            AutosaveDirty = !string.IsNullOrWhiteSpace(journal.ProjectPath),
             SourceName = string.IsNullOrWhiteSpace(journal.SourceName)
                 ? entry.Name : journal.SourceName,
         };
@@ -506,16 +542,16 @@ public partial class MainWindow
         {
             string ext = Path.GetExtension(entry.Path).ToLowerInvariant();
             var opened = ext == ".pdf"
-                ? DocumentService.OpenPdf(entry.Path,
+                ? Docs.OpenPdf(entry.Path,
                       File.ReadAllBytes(entry.Path), entry.Name)
                 : ext == ".pptx"
-                    ? DocumentService.OpenPptx(entry.Path, entry.Name)
-                    : DocumentService.OpenImage(entry.Path);
+                    ? Docs.OpenPptx(entry.Path, entry.Name)
+                    : Docs.OpenImage(entry.Path);
             if (!string.IsNullOrWhiteSpace(projectPath) &&
-                AnnotationStore.TryLoadDocument(
+                AutosaveSvc.TryLoadDocument(
                     projectPath, opened.OriginalSizes, out var projectInk))
                 return (opened, projectInk);
-            return (opened, AnnotationStore.LoadDocument(
+            return (opened, AutosaveSvc.LoadDocument(
                 entry.Path, opened.OriginalSizes));
         });
     }
@@ -531,10 +567,39 @@ public partial class MainWindow
     /// cut or update at any point reopens exactly these tabs.
     /// Suppressed while a restore is rebuilding the session.
     /// </summary>
+    // Session journal writes are serialised on a background
+    // chain: capture is cheap UI work, fsync/replace is not and
+    // must never sit on opening/tab-switch/close paths. Order is
+    // preserved; close waits the chain before its final write.
+    private readonly object _sessionWriteLock = new();
+    private Task _sessionWriteChain = Task.CompletedTask;
+
     private void SaveSession(bool cleanShutdown = false,
+                             bool restoreAfterUpdate = false,
+                             bool sync = false)
+    {
+        var data = CaptureSessionData(cleanShutdown, restoreAfterUpdate);
+        if (data == null) return;
+        if (sync) { SessionSvc.Save(data); return; }
+        lock (_sessionWriteLock)
+        {
+            _sessionWriteChain = _sessionWriteChain.ContinueWith(
+                _ => SessionSvc.Save(data),
+                TaskScheduler.Default);
+        }
+    }
+
+    private Task SessionWritesDrained()
+    {
+        lock (_sessionWriteLock) return _sessionWriteChain;
+    }
+
+    /// <summary>UI-thread snapshot of the session journal; the disk
+    /// write itself can run in the background (instant close).</summary>
+    private SessionData? CaptureSessionData(bool cleanShutdown = false,
                              bool restoreAfterUpdate = false)
     {
-        if (_restoringSession) return;
+        if (_restoringSession) return null;
         if (restoreAfterUpdate) _updateRestoreJournaled = true;
         else if (_updateRestoreJournaled)
         {
@@ -560,7 +625,7 @@ public partial class MainWindow
         // Background tabs: their library entry page follows the tab.
         foreach (var tab in _tabs)
             if (tab.Entry != null) tab.Entry.Page = tab.Page;
-        SessionStore.Save(new SessionData
+        return new SessionData
         {
             CleanShutdown = cleanShutdown,
             RestoreAfterUpdate = restoreAfterUpdate,
@@ -570,7 +635,7 @@ public partial class MainWindow
             Tabs = _tabs.Select(SessionTabFor).ToList(),
             ActiveTabIndex = _activeTab == null
                 ? -1 : _tabs.IndexOf(_activeTab),
-        });
+        };
     }
 
     private void ScheduleSessionSave()
@@ -597,15 +662,15 @@ public partial class MainWindow
     public void EmergencySave()
     {
         try { SaveCurrentSync(); }
-        catch (Exception ex) { ErrorLog.Append(ex, "EmergencySave:autosave"); }
-        try { SaveSession(cleanShutdown: false); }
-        catch (Exception ex) { ErrorLog.Append(ex, "EmergencySave:session"); }
+        catch (Exception ex) { DiagSvc.AppendError(ex, "EmergencySave:autosave"); }
+        try { SaveSession(cleanShutdown: false, sync: true); }
+        catch (Exception ex) { DiagSvc.AppendError(ex, "EmergencySave:session"); }
     }
 
     // Background autosave (audit H3): serialize+write off the UI
     // thread, single-flight, coalescing to the latest snapshot.
     // Every snapshot gets a monotonic sequence number; writers hold
-    // _autosaveWriteGate around AnnotationStore.Save (shared .tmp/.bak
+    // _autosaveWriteGate around AutosaveSvc.Save (shared .tmp/.bak
     // paths) and skip any job a newer save has already superseded, so
     // a slow background write can never overwrite a sync save.
     private readonly object _autosaveLock = new();
@@ -613,6 +678,12 @@ public partial class MainWindow
     private Task? _autosaveTask;
     private long _autosaveSeq;
     private long _autosaveWrittenSeq;
+    // Changed-only close tracking: _inkChangeSeq bumps on every
+    // ScheduleAutosave; _autosaveDirty clears only when a write
+    // of the latest change succeeds.
+    private long _inkChangeSeq;
+    private long _autosaveSavedChangeSeq = -1;
+    private volatile bool _autosaveDirty;
     // Data-safety honesty: true when the last autosave attempt
     // (after retries) failed. Close prompts must not claim ink is
     // autosaved while this is set.
@@ -638,7 +709,7 @@ public partial class MainWindow
             return;
         }
         _autosaveFailed = true;
-        ErrorLog.AppendInfo("Autosave failed: " + context, "Autosave");
+        DiagSvc.AppendInfo("Autosave failed: " + context, "Autosave");
         // Never interrupt annotation with a warning: resilient
         // retries/fallbacks keep running in the background, and
         // only if saving is STILL failing after a grace period —
@@ -699,6 +770,8 @@ public partial class MainWindow
 
     private bool SaveTabAutosave(DocumentTab tab)
     {
+        // Changed-only: a clean tab's ink is already on disk.
+        if (!tab.AutosaveDirty && !_autosaveFailed) return true;
         // A tab saved as a project has two autosave identities: live
         // edits autosave under the project path, reopening the source
         // file reads the source path. Write both on close paths so
@@ -722,17 +795,18 @@ public partial class MainWindow
             {
                 try
                 {
-                    ok = AnnotationStore.Save(path, tab.Strokes,
+                    ok = AutosaveSvc.Save(path, tab.Strokes,
                                               tab.Pages, tab.Doc.PageCount) && ok;
                 }
                 catch (Exception ex)
-                { ErrorLog.Append(ex, "SaveTabAutosave"); ok = false; }
+                { DiagSvc.AppendError(ex, "SaveTabAutosave"); ok = false; }
             }
             lock (_autosaveLock)
                 if (ok && seq > _autosaveWrittenSeq)
                     _autosaveWrittenSeq = seq;
         }
-        DiagnosticsLog.Autosave(ok,
+        if (ok) tab.AutosaveDirty = false;
+        DiagSvc.Autosave(ok,
             saveSw.Elapsed.TotalMilliseconds, tab.Strokes.Count, "tab");
         NoteAutosaveResult(ok, tab.Doc.DisplayName);
         return ok;
@@ -742,12 +816,24 @@ public partial class MainWindow
     // SaveCurrentBackground, felt as a click/tool hitch on dense
     // pages. Now the UI copies two reference arrays (cheap) and
     // DrainAutosave deep-clones on its background thread.
-    private (long Seq, string Path, Models.Stroke[] Strokes,
+    private (long Seq, long ChangeSeq, string Path,
+             Models.Stroke[] Strokes,
              Models.PageEntry[] Pages, int Count)? _autosavePending;
 
     private void SaveCurrentBackground()
     {
         if (_doc == null || string.IsNullOrEmpty(_doc.SourcePath)) return;
+        // Changed-only: nothing changed since the last
+        // successful write = no clone/serialise/fsync at all.
+        if (!_autosaveDirty
+            && Volatile.Read(ref _inkChangeSeq)
+                == Volatile.Read(ref _autosaveSavedChangeSeq))
+        {
+            DiagSvc.Log("autosave",
+                "skip reason=unchanged seq=" +
+                Volatile.Read(ref _inkChangeSeq));
+            return;
+        }
         var strokes = (_strokes ?? new List<Models.Stroke>()).ToArray();
         var pages = _pages.ToArray();
         if (_activeEntry != null)
@@ -760,16 +846,25 @@ public partial class MainWindow
         int count = _doc.PageCount;
         lock (_autosaveLock)
         {
-            _autosavePending = (++_autosaveSeq, path, strokes, pages, count);
+            _autosavePending = (++_autosaveSeq,
+                Volatile.Read(ref _inkChangeSeq),
+                path, strokes, pages, count);
             _autosaveTask ??= Task.Run(DrainAutosave);
         }
     }
 
     private void DrainAutosave()
     {
+        // Item 5: allocation failure during clone/serialise
+        // sheds caches (queued on the UI thread) and requeues
+        // this snapshot a bounded number of times instead of
+        // dropping it — autosave retry/fallback preserved.
+        long oomJobSeq = -1;
+        int oomRetries = 0;
         while (true)
         {
-            (long Seq, string Path, Models.Stroke[] Strokes,
+            (long Seq, long ChangeSeq, string Path,
+             Models.Stroke[] Strokes,
              Models.PageEntry[] Pages, int Count) job;
             lock (_autosaveLock)
             {
@@ -824,11 +919,11 @@ public partial class MainWindow
                                     break;
                             var saveSw = System.Diagnostics
                                 .Stopwatch.StartNew();
-                            ok = Services.BackendWorker.TryAutosave(
+                            ok = BackendSvc.TryAutosave(
                                      job.Path, strokes, pages, job.Count)
-                                 || AnnotationStore.Save(
+                                 || AutosaveSvc.Save(
                                      job.Path, strokes, pages, job.Count);
-                            DiagnosticsLog.Autosave(ok,
+                            DiagSvc.Autosave(ok,
                                 saveSw.Elapsed.TotalMilliseconds,
                                 strokes.Count, "background");
                             if (ok)
@@ -837,77 +932,146 @@ public partial class MainWindow
                                         _autosaveWrittenSeq = job.Seq;
                         }
                     }
-                    if (ok) NoteAutosaveResult(true, job.Path);
+                    if (ok)
+                    {
+                        Interlocked.Exchange(
+                            ref _autosaveSavedChangeSeq,
+                            Math.Max(job.ChangeSeq,
+                                Volatile.Read(
+                                    ref _autosaveSavedChangeSeq)));
+                        if (job.ChangeSeq >=
+                            Volatile.Read(ref _inkChangeSeq))
+                        {
+                            _autosaveDirty = false;
+                            if (_activeTab != null)
+                                _activeTab.AutosaveDirty = false;
+                        }
+                        NoteAutosaveResult(true, job.Path);
+                    }
                 }
             }
             catch (Exception ex)
             {
                 // Never let one failed write kill the drain loop (a dead
                 // task used to stop autosave for the rest of the session).
-                ErrorLog.Append(ex, "DrainAutosave");
+                DiagSvc.AppendError(ex, "DrainAutosave");
+                if (ex is OutOfMemoryException)
+                {
+                    RequestPressureShedFromBackground();
+                    if (oomJobSeq != job.Seq)
+                    {
+                        oomJobSeq = job.Seq;
+                        oomRetries = 0;
+                    }
+                    bool requeue = false;
+                    lock (_autosaveLock)
+                    {
+                        if (oomRetries < 5
+                            && job.Seq > _autosaveWrittenSeq
+                            && _autosavePending == null)
+                        {
+                            _autosavePending = job;
+                            requeue = true;
+                        }
+                    }
+                    DiagSvc.Log("memory",
+                        $"autosaveOom seq={job.Seq} " +
+                        $"retry={oomRetries} requeued={requeue}");
+                    if (requeue)
+                    {
+                        oomRetries++;
+                        NoteAutosaveResult(false, job.Path);
+                        Thread.Sleep(2000);
+                        continue;
+                    }
+                }
                 NoteAutosaveResult(false, job.Path);
             }
         }
     }
 
-    private bool SaveCurrentSync()
+    private sealed record AutosaveSnapshot(
+        long Seq, long ChangeSeq, string Path, string SourcePath,
+        Models.Stroke[] Strokes, Models.PageEntry[] Pages, int Count);
+
+    /// <summary>UI-thread reference snapshot only (cheap); cloning,
+    /// serialising and fsync happen in WriteAutosaveSnapshot, which
+    /// instant-close runs in the background after the window hides.</summary>
+    private AutosaveSnapshot? CaptureAutosaveSnapshot()
     {
         Canvas?.FlushEraseAndFinalize();
-        // Flush: snapshot the current state, then write it under the
-        // same write gate as the background drain. The pending flag is
-        // cleared and the sequence advanced first, so an unstarted
-        // background job is skipped instead of racing (and an in-flight
-        // one finishes before this newer write begins, never after).
-        if (_doc == null || string.IsNullOrEmpty(_doc.SourcePath)) return true;
-        // Untouched document (no ink, unmodified sequence, no
-        // pending background job): nothing to write. The clone +
-        // fsync on every file switch was pure open delay.
-        if ((_strokes?.Count ?? 0) == 0 && !_autosaveTimer.IsEnabled &&
-            !Models.PageSequence.IsModified(_pages, _doc.PageCount))
-        {
-            lock (_autosaveLock)
-                if (_autosavePending == null && !_autosaveFailed) return true;
-        }
-        var strokes = (_strokes ?? new List<Models.Stroke>()).Select(s => s.Clone()).ToList();
-        var pages = _pages.Select(p => p.Clone()).ToList();
+        if (_doc == null || string.IsNullOrEmpty(_doc.SourcePath))
+            return null;
+        // Changed-only: unchanged ink already on disk is not
+        // re-cloned/re-serialised/re-fsynced at close (that full
+        // rewrite was the multi-second closing load).
+        bool pending;
+        lock (_autosaveLock) pending = _autosavePending != null;
+        if (!Models.OpenClosePolicy.NeedsAutosave(
+                _autosaveDirty, pending,
+                _autosaveTimer.IsEnabled, _autosaveFailed))
+            return null;
         string path = _activeTab?.ProjectPath ?? _doc.SourcePath;
-        int count = _doc.PageCount;
         long seq;
         lock (_autosaveLock)
         {
             _autosavePending = null;
             seq = ++_autosaveSeq;
         }
+        if (_activeEntry != null)
+        {
+            _activeEntry.Page = _page;
+            _activeEntry.HasAnnotations = (_strokes?.Count ?? 0) > 0 ||
+                Models.PageSequence.IsModified(_pages, _doc.PageCount);
+        }
+        return new AutosaveSnapshot(seq,
+            Volatile.Read(ref _inkChangeSeq), path, _doc.SourcePath,
+            (_strokes ?? new List<Models.Stroke>()).ToArray(),
+            _pages.ToArray(), _doc.PageCount);
+    }
+
+    private bool WriteAutosaveSnapshot(AutosaveSnapshot snap, string mode)
+    {
+        var strokes = snap.Strokes.Select(x => x.Clone()).ToList();
+        var pages = snap.Pages.Select(x => x.Clone()).ToList();
         bool ok;
         lock (_autosaveWriteGate)
         {
             var saveSw = System.Diagnostics.Stopwatch.StartNew();
             try
             {
-                ok = AnnotationStore.Save(path, strokes, pages, count);
-                // Both identities: source reopen must not resurrect
-                // stale ink after project-path live edits.
-                if (!string.Equals(path, _doc.SourcePath,
+                ok = AutosaveSvc.Save(
+                    snap.Path, strokes, pages, snap.Count);
+                if (!string.Equals(snap.Path, snap.SourcePath,
                         StringComparison.OrdinalIgnoreCase))
-                    ok = AnnotationStore.Save(
-                        _doc.SourcePath, strokes, pages, count) && ok;
+                    ok = AutosaveSvc.Save(
+                        snap.SourcePath, strokes, pages, snap.Count) && ok;
             }
             catch (Exception ex)
-            { ErrorLog.Append(ex, "SaveCurrentSync"); ok = false; }
-            DiagnosticsLog.Autosave(ok,
-                saveSw.Elapsed.TotalMilliseconds,
-                strokes.Count, "sync");
+            { DiagSvc.AppendError(ex, "WriteAutosaveSnapshot"); ok = false; }
+            DiagSvc.Autosave(ok,
+                saveSw.Elapsed.TotalMilliseconds, strokes.Count, mode);
             lock (_autosaveLock)
-                if (ok && seq > _autosaveWrittenSeq) _autosaveWrittenSeq = seq;
+                if (ok && snap.Seq > _autosaveWrittenSeq)
+                    _autosaveWrittenSeq = snap.Seq;
         }
-        NoteAutosaveResult(ok, path);
-        if (_activeEntry != null)
+        if (ok)
+            Interlocked.Exchange(ref _autosaveSavedChangeSeq,
+                Math.Max(snap.ChangeSeq,
+                    Volatile.Read(ref _autosaveSavedChangeSeq)));
+        if (ok && snap.ChangeSeq >= Volatile.Read(ref _inkChangeSeq))
         {
-            _activeEntry.Page = _page;
-            _activeEntry.HasAnnotations = strokes.Count > 0 ||
-                Models.PageSequence.IsModified(pages, count);
+            _autosaveDirty = false;
+            if (_activeTab != null) _activeTab.AutosaveDirty = false;
         }
+        NoteAutosaveResult(ok, snap.Path);
         return ok;
+    }
+
+    private bool SaveCurrentSync()
+    {
+        var snap = CaptureAutosaveSnapshot();
+        return snap == null || WriteAutosaveSnapshot(snap, "sync");
     }
 
     // ----- Import -----
@@ -920,7 +1084,7 @@ public partial class MainWindow
         // .ink projects open as tabs directly (never library entries:
         // the embedded document + editable ink live in the project).
         var projectPaths = pathList
-            .Where(p => ProjectFile.IsProjectPath(p) && File.Exists(p))
+            .Where(p => ProjectSvc.IsProjectPath(p) && File.Exists(p))
             .ToList();
         if (projectPaths.Count > 0)
         {
@@ -983,7 +1147,7 @@ public partial class MainWindow
             foreach (var entry in entries)
             {
                 if (generation != _badgeGeneration) return;
-                bool has = AnnotationStore.HasAnnotations(entry.Path);
+                bool has = AutosaveSvc.HasAnnotations(entry.Path);
                 if (entry.HasAnnotations != has)
                     changed.Add((entry, has));
             }
@@ -1007,7 +1171,7 @@ public partial class MainWindow
     private async void ImportFolder_Click(object sender, RoutedEventArgs e)
     {
         try { await ImportFolder_ClickAsync(); }
-        catch (Exception ex) { ErrorLog.Append(ex, "ImportFolder_Click"); }
+        catch (Exception ex) { DiagSvc.AppendError(ex, "ImportFolder_Click"); }
     }
 
     private async Task ImportFolder_ClickAsync()
@@ -1073,11 +1237,6 @@ public partial class MainWindow
             StartScreen.Visibility = Visibility.Collapsed;
             UpdateDockVisibility();
             CloseFileBtn.Visibility = Visibility.Visible;
-            ExportPdfBtn.IsEnabled = true;
-            if (ExportPdfMenuBtn != null) ExportPdfMenuBtn.IsEnabled = true;
-            ExportPngBtn.IsEnabled = true;
-            
-            
             if (AddPageToolbarBtn != null) AddPageToolbarBtn.IsEnabled = true;
             ThumbsPanel.Visibility = Visibility.Collapsed;
             ClosePopovers();
@@ -1103,9 +1262,7 @@ public partial class MainWindow
             SaveSession();
             try { await RenderCurrentPageAsync(); }
             finally { _tabActivationInProgress = false; }
-            _ = Dispatcher.BeginInvoke(
-                System.Windows.Threading.DispatcherPriority.Background,
-                () => { if (ReferenceEquals(doc, _doc)) BuildThumbnails(); });
+            // Thumbnails deferred until panel opens (Count_Click).
 
             // Suggestion banner when previous annotation came back.
             RestoreBanner.Visibility =
@@ -1117,7 +1274,7 @@ public partial class MainWindow
         }
         catch (Exception ex)
         {
-            ErrorLog.Append(ex, "ActivateEntryAsync");
+            DiagSvc.AppendError(ex, "ActivateEntryAsync");
             if (!_closing)
                 MessageBox.Show(this, "Could not open this file.\n\n" + ex.Message,
                     "AnyInk", MessageBoxButton.OK, MessageBoxImage.Warning);
@@ -1144,7 +1301,7 @@ public partial class MainWindow
     {
         try { await LibraryList_SelectionChangedAsync(); }
         catch (Exception ex)
-        { ErrorLog.Append(ex, "LibraryList_SelectionChanged"); }
+        { DiagSvc.AppendError(ex, "LibraryList_SelectionChanged"); }
     }
 
     private async Task LibraryList_SelectionChangedAsync()
@@ -1205,7 +1362,7 @@ public partial class MainWindow
     private async void LibraryRemove_Click(object sender, RoutedEventArgs e)
     {
         try { await LibraryRemove_ClickAsync(e); }
-        catch (Exception ex) { ErrorLog.Append(ex, "LibraryRemove_Click"); }
+        catch (Exception ex) { DiagSvc.AppendError(ex, "LibraryRemove_Click"); }
     }
 
     private async Task LibraryRemove_ClickAsync(RoutedEventArgs e)
@@ -1218,7 +1375,7 @@ public partial class MainWindow
         if (tag.StartsWith("copy|", StringComparison.Ordinal))
         {
             try { Clipboard.SetText(tag[5..]); }
-            catch (Exception ex) { Services.ErrorLog.Append(ex, "CopyFilePath"); }
+            catch (Exception ex) { DiagSvc.AppendError(ex, "CopyFilePath"); }
             return;
         }
         if (tag.StartsWith("loc|", StringComparison.Ordinal))
@@ -1231,7 +1388,7 @@ public partial class MainWindow
                     { UseShellExecute = true });
             }
             catch (Exception ex)
-            { Services.ErrorLog.Append(ex, "OpenFileLocation"); }
+            { DiagSvc.AppendError(ex, "OpenFileLocation"); }
             return;
         }
         string path = tag;
@@ -1349,11 +1506,6 @@ public partial class MainWindow
         ThumbsPanel.Visibility = Visibility.Collapsed;
         ClosePopovers();
         Title = "AnyInk";
-        ExportPdfBtn.IsEnabled = false;
-        if (ExportPdfMenuBtn != null) ExportPdfMenuBtn.IsEnabled = false;
-        ExportPngBtn.IsEnabled = false;
-        
-        
         if (AddPageToolbarBtn != null) AddPageToolbarBtn.IsEnabled = false;
         // No document: just clear stale thumbnails, never rebuild them.
         _thumbs.Clear();
@@ -1413,11 +1565,12 @@ public partial class MainWindow
     private async void ExportAll_Click(object sender, RoutedEventArgs e)
     {
         try { await ExportAll_ClickAsync(); }
-        catch (Exception ex) { ErrorLog.Append(ex, "ExportAll_Click"); }
+        catch (Exception ex) { DiagSvc.AppendError(ex, "ExportAll_Click"); }
     }
 
     private async Task ExportAll_ClickAsync()
     {
+        if (!ExportModuleEnabled) return;
         if (_library.Count == 0)
         {
             MessageBox.Show(this, "The library is empty. Add files or import a folder first.",
@@ -1449,7 +1602,7 @@ public partial class MainWindow
                 BatchBar.Value = entries.Count == 0 ? 100 : (double)i / entries.Count * 100;
 
                 bool isActive = ReferenceEquals(entry, _activeEntry);
-                if (!isActive && !AnnotationStore.HasAnnotations(entry.Path))
+                if (!isActive && !AutosaveSvc.HasAnnotations(entry.Path))
                 {
                     skipped++;
                     continue;
@@ -1468,20 +1621,20 @@ public partial class MainWindow
                     {
                         string ext = Path.GetExtension(entry.Path).ToLowerInvariant();
                         var doc = ext == ".pdf"
-                            ? DocumentService.OpenPdf(entry.Path, File.ReadAllBytes(entry.Path), entry.Name)
+                            ? Docs.OpenPdf(entry.Path, File.ReadAllBytes(entry.Path), entry.Name)
                             : ext == ".pptx"
-                                ? DocumentService.OpenPptx(entry.Path, entry.Name)
-                                : DocumentService.OpenImage(entry.Path);
+                                ? Docs.OpenPptx(entry.Path, entry.Name)
+                                : Docs.OpenImage(entry.Path);
                         var loaded = activeStrokes != null && activePages != null
                             ? new LoadedAnnotations(activePages, activeStrokes)
-                            : AnnotationStore.LoadDocument(entry.Path, doc.OriginalSizes);
+                            : AutosaveSvc.LoadDocument(entry.Path, doc.OriginalSizes);
                         bool modified = Models.PageSequence.IsModified(
                             loaded.Pages, doc.PageCount);
                         if (loaded.Strokes.Count == 0 && !modified)
                             throw new InvalidOperationException("no annotations");
-                        if (!Services.BackendWorker.TryExportPdf(
+                        if (!BackendSvc.TryExportPdf(
                                 doc, loaded.Pages, loaded.Strokes, output))
-                            ExportService.ExportPdf(doc, loaded.Pages, loaded.Strokes, output);
+                            ExportSvc.ExportPdf(doc, loaded.Pages, loaded.Strokes, output);
                         // doc (with its bytes) goes out of scope here: one at a time.
                     }, token);
                     exported++;

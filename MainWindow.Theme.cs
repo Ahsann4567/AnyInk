@@ -33,8 +33,8 @@ public partial class MainWindow
 
     private void ApplyTheme()
     {
-        bool dark = ThemeModule.IsDark(_themeMode, SystemUsesDarkTheme());
-        foreach (var (key, hex) in ThemeModule.Palette(dark))
+        bool dark = ThemeSvc.IsDark(_themeMode, SystemUsesDarkTheme());
+        foreach (var (key, hex) in ThemeSvc.Palette(dark))
         {
             Application.Current.Resources[key] =
                 new SolidColorBrush(
@@ -42,12 +42,15 @@ public partial class MainWindow
         }
         // Selected-tool state cache: force repaint of active pills
         // under the new palette on next sync.
+        // Item 4: full-size logo from the UHD pack on a UHD
+        // panel (once loaded), right-sized default otherwise;
+        // same artwork either way.
         var logo = new BitmapImage(new Uri(
-            dark ? "pack://application:,,,/Assets/logo-dark.png"
-                 : "pack://application:,,,/Assets/logo.png"));
+            UhdSvc.LogoUriString(dark, PanelWidthPx,
+                                 PanelHeightPx),
+            UriKind.Absolute));
         LogoAbout.Source = logo;
-        _toolBtnState.Clear();
-        _pickerBtnState.Clear();
+        Controls.ToolIconFactory.ClearToolButtonState();
         _toolUiSynced = false;
         SelectTool(_tool, keepPopover: true);
         // Code-built surfaces hold brush instances directly:
@@ -59,7 +62,7 @@ public partial class MainWindow
         SyncSettingsTexts();
         ApplySettingsFilter();
         InvalidateVisual();
-        Services.DiagnosticsLog.Log("theme",
+        DiagSvc.Log("theme",
             $"mode={_themeMode} dark={dark}");
         if (!_themeSystemWired)
         {

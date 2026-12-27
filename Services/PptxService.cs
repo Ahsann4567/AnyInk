@@ -1744,7 +1744,7 @@ public static class PptxService
             if (_ignoreHidden)
                 gfx.DrawRectangle(XBrushes.White, 0, 0,
                                   slideWidthPt, slideHeightPt);
-            DrawBackground(gfx, root, slideWidthPt, slideHeightPt);
+            DrawBackground(gfx, root, slidePath, slideWidthPt, slideHeightPt);
 
             bool showMaster = !string.Equals(
                 (string?)root.Attribute("showMasterSp"), "0",
@@ -1789,12 +1789,12 @@ public static class PptxService
         }
 
         private void DrawBackground(XGraphics gfx, XElement slideRoot,
-                                    double w, double h)
+                                    string slidePath, double w, double h)
         {
             // Slide bg wins, then layout, then master (PowerPoint order).
             foreach (var (doc, path) in new[]
                      {
-                         ((XDocument?)null, (string?)null),
+                         ((XDocument?)null, (string?)slidePath),
                          (_ctx.LayoutDoc, _ctx.LayoutPath),
                          (_ctx.MasterDoc, _ctx.MasterPath)
                      })

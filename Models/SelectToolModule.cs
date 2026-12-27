@@ -26,7 +26,7 @@ public sealed class SelectToolModule
     /// so duplicate flavours are harmless.</summary>
     public static bool DragMayFeedEveryFlavour(string drag) =>
         drag is "SelectRect" or "SelectLasso" or "SelectMove"
-            or "SelectScale" or "SelectRotate" or "TableLine";
+            or "SelectScale" or "SelectFree" or "SelectRotate" or "TableLine";
 
     public ToolPressOutcome Press(InputFlavour f, int id) =>
         Session.Press(f, id);

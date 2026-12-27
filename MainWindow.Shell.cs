@@ -23,7 +23,7 @@ public partial class MainWindow
             timer.Stop();
             if (_closing || !IsLoaded) return;
             try { OfferShortcutOnce(); }
-            catch (Exception ex) { ErrorLog.Append(ex, "OfferShortcutOnce"); }
+            catch (Exception ex) { DiagSvc.AppendError(ex, "OfferShortcutOnce"); }
         };
         Loaded += (_, _) => { if (!_closing) timer.Start(); };
         // Register Open-with silently, but AFTER first paint and
@@ -34,30 +34,30 @@ public partial class MainWindow
         {
             try
             {
-                string marker = Path.Combine(AnnotationStore.AppDataDir,
+                string marker = Path.Combine(CacheSvc.AppDataDir,
                     "shell-registered.txt");
                 string exe = Environment.ProcessPath ?? "";
                 if (File.Exists(marker) &&
                     File.ReadAllText(marker).Trim() == exe) return;
-                ShellIntegration.RegisterPdfOpenWith();
-                Directory.CreateDirectory(AnnotationStore.AppDataDir);
+                ShellSvc.RegisterPdfOpenWith();
+                Directory.CreateDirectory(CacheSvc.AppDataDir);
                 File.WriteAllText(marker, exe);
             }
-            catch (Exception ex) { ErrorLog.Append(ex, "RegisterPdfOpenWith"); }
+            catch (Exception ex) { DiagSvc.AppendError(ex, "RegisterPdfOpenWith"); }
         });
     }
 
     private void OfferShortcutOnce()
     {
         if (_closing) return;
-        string flag = ShellLogic.OfferFlagPath(AnnotationStore.AppDataDir);
-        if (!ShellLogic.ShouldOfferShortcut(File.Exists(flag), ShellIntegration.ShortcutExists))
+        string flag = ShellLogic.OfferFlagPath(CacheSvc.AppDataDir);
+        if (!ShellLogic.ShouldOfferShortcut(File.Exists(flag), ShellSvc.ShortcutExists))
             return;
 
         // Record the offer whatever the answer: ask once, never nag.
         try
         {
-            Directory.CreateDirectory(AnnotationStore.AppDataDir);
+            Directory.CreateDirectory(CacheSvc.AppDataDir);
             File.WriteAllText(flag, DateTime.UtcNow.ToString("O"));
         }
         catch { /* best effort */ }
@@ -76,8 +76,8 @@ public partial class MainWindow
     {
         try
         {
-            ShellIntegration.RegisterPdfOpenWith();
-            ShellIntegration.OpenDefaultAppsSettings();
+            ShellSvc.RegisterPdfOpenWith();
+            ShellSvc.OpenDefaultAppsSettings();
             MessageBox.Show(this,
                 "Windows Settings খুলেছে।\n" +
                 "AnyInk সিলেক্ট করে .pdf-এর জন্য AnyInk বেছে নিন, " +
@@ -88,7 +88,7 @@ public partial class MainWindow
         }
         catch (Exception ex)
         {
-            ErrorLog.Append(ex, "SetPdfDefault");
+            DiagSvc.AppendError(ex, "SetPdfDefault");
             MessageBox.Show(this,
                 "Settings খোলা যায়নি। Windows Settings → Apps → " +
                 "Default apps → AnyInk থেকে .pdf সিলেক্ট করুন।\n\n" + ex.Message,
@@ -103,8 +103,8 @@ public partial class MainWindow
     {
         try
         {
-            ShellIntegration.CreateDesktopShortcut();
-            ShellIntegration.RegisterPdfOpenWith();
+            ShellSvc.CreateDesktopShortcut();
+            ShellSvc.RegisterPdfOpenWith();
             if (showResult)
                 MessageBox.Show(this,
                     "Desktop shortcut তৈরি হয়েছে।\n" +
@@ -115,7 +115,7 @@ public partial class MainWindow
         }
         catch (Exception ex)
         {
-            ErrorLog.Append(ex, "CreateShortcutAndRegister");
+            DiagSvc.AppendError(ex, "CreateShortcutAndRegister");
             MessageBox.Show(this,
                 "Shortcut তৈরি করা যায়নি।\n\n" + ex.Message,
                 "AnyInk", MessageBoxButton.OK, MessageBoxImage.Warning);

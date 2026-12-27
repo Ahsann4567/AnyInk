@@ -75,6 +75,25 @@ public partial class MainWindow
             ApplyResponsive(force: true);
             AnchorToolbar();
             UpdateLayout();
+            // Verify-and-redo (exit): stale restore bounds
+            // after maximize logged off-screen rects, and a
+            // normal window could land partly off-monitor.
+            // Maximized is correct as-is; normal bounds are
+            // clamped into the monitor once more.
+            if (direction == FullscreenDirection.Exit
+                && WindowState == WindowState.Normal)
+            {
+                var mon = WorkAreaRectDip();
+                var cb = FullscreenTransitionModule.ClampBounds(
+                    Left, Top, Width, Height,
+                    mon.Left, mon.Top, mon.Width, mon.Height);
+                if (Math.Abs(cb.L - Left) > 1
+                    || Math.Abs(cb.T - Top) > 1
+                    || Math.Abs(cb.W - Width) > 1
+                    || Math.Abs(cb.H - Height) > 1)
+                    SetWindowBoundsAtomic(
+                        new Rect(cb.L, cb.T, cb.W, cb.H), Topmost);
+            }
             Canvas?.ShiftOffset(0, 0);
             _lastClockColourAt = DateTime.MinValue;
             UpdateClockColour();
@@ -88,12 +107,13 @@ public partial class MainWindow
             _fullscreenTracker = null;
         }
         sw.Stop();
-        DiagnosticsLog.Artefact(
+        DiagSvc.Artefact(
             direction == FullscreenDirection.Enter
                 ? ToolArtefact.FullscreenEntered
                 : ToolArtefact.FullscreenExited,
             tracker.Describe(sw.Elapsed.TotalMilliseconds) +
-            $" bounds={Left:0},{Top:0} {Width:0}x{Height:0}");
+            $" bounds={Left:0},{Top:0} {Width:0}x{Height:0}" +
+            $" state={WindowState}");
         // Gesture/registry work after the frame is on screen: it
         // journals + writes HKCU + broadcasts WM_SETTINGCHANGE,
         // which used to stick the transition mid-flight. State is
@@ -106,13 +126,14 @@ public partial class MainWindow
                 as HwndSource;
             if (wantFullscreen)
             {
-                WindowsTouchGestures.Acquire("fullscreen");
-                WindowsTouchGestures.Apply(source, "fullscreen");
+                GestureSvc.Acquire("fullscreen");
+                GestureSvc.Apply(source?.Handle ?? IntPtr.Zero, "fullscreen");
             }
             else
             {
-                WindowsTouchGestures.RestoreOnFullscreenExit(source);
-                WindowsTouchGestures.Release("exit-fullscreen");
+                GestureSvc.RestoreOnFullscreenExit(
+                    source?.Handle ?? IntPtr.Zero);
+                GestureSvc.Release("exit-fullscreen");
             }
         });
     }
@@ -168,7 +189,7 @@ public partial class MainWindow
         }
         catch (Exception ex)
         {
-            ErrorLog.Append(ex, "FullscreenSuppressRedraw");
+            DiagSvc.AppendError(ex, "FullscreenSuppressRedraw");
             return false;
         }
     }

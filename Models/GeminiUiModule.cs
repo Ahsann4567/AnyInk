@@ -36,7 +36,7 @@ public static class GeminiUiModule
     public static bool ChromeEffectsEnabled(int tier, bool weak) => false;
     public static bool ChromeAnimationEnabled(int tier, bool weak,
                                               bool animationsOn) =>
-        tier >= 1 && !weak && animationsOn;
+        false; // one-path: chrome animation off everywhere
 
     /// <summary>Fullscreen lives ONLY in the bottom dock (and its
     /// exit state there); never duplicated in the top bar.</summary>

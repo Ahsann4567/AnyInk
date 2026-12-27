@@ -26,9 +26,9 @@ public partial class MainWindow
 
     private void InitUpdate()
     {
-        string version = "v" + UpdateService.CurrentVersion;
+        string version = "v" + UpdateSvc.CurrentVersion;
         StartVersionText.Text = $"Free and open source (MIT) · by AhsAn · {version}";
-        if (AboutVersionText != null) AboutVersionText.Text = "Version " + UpdateService.CurrentVersion;
+        if (AboutVersionText != null) AboutVersionText.Text = "Version " + UpdateSvc.CurrentVersion;
         if (AboutUpdateStatus != null)
             AboutUpdateStatus.Text = $"Current version {version}";
 
@@ -39,10 +39,10 @@ public partial class MainWindow
         {
             try
             {
-                UpdateService.CleanupStaleDownloads(
-                    UpdateService.UpdatesDir, UpdateService.CurrentVersion);
+                UpdateSvc.CleanupStaleDownloads(
+                    UpdateSvc.UpdatesDir, UpdateSvc.CurrentVersion);
             }
-            catch (Exception ex) { ErrorLog.Append(ex, "UpdateCleanup"); }
+            catch (Exception ex) { DiagSvc.AppendError(ex, "UpdateCleanup"); }
         });
 
         // Automatic check once, a few seconds after startup, fully silent:
@@ -53,11 +53,11 @@ public partial class MainWindow
             {
                 await Task.Delay(TimeSpan.FromSeconds(4));
                 if (_closing) return;
-                var result = await UpdateService.CheckAsync();
+                var result = await UpdateSvc.CheckAsync();
                 if (_closing || result.Status != UpdateCheckStatus.UpdateAvailable ||
                     result.Info == null) return;
-                var dismissed = UpdateService.LoadDismissedVersion(UpdateService.AppDataDir);
-                if (!UpdateService.ShouldShowBanner(result.Info, UpdateService.CurrentVersion, dismissed))
+                var dismissed = UpdateSvc.LoadDismissedVersion(UpdateSvc.AppDataDir);
+                if (!UpdateSvc.ShouldShowBanner(result.Info, UpdateSvc.CurrentVersion, dismissed))
                     return;
                 var info = result.Info;
                 await Dispatcher.InvokeAsync(() =>
@@ -68,7 +68,7 @@ public partial class MainWindow
             catch (Exception ex)
             {
                 // Silent for the user, but never invisible to us.
-                ErrorLog.Append(ex, "AutoUpdateCheck");
+                DiagSvc.AppendError(ex, "AutoUpdateCheck");
             }
         });
     }
@@ -81,7 +81,7 @@ public partial class MainWindow
         if (AboutUpdateStatus != null) AboutUpdateStatus.Text = "Checking for updates...";
         try
         {
-            var result = await UpdateService.CheckAsync();
+            var result = await UpdateSvc.CheckAsync();
             switch (result.Status)
             {
                 case UpdateCheckStatus.UpdateAvailable when result.Info != null:
@@ -96,23 +96,23 @@ public partial class MainWindow
                             "no downloadable AnyInk.exe.\n\nOpen the GitHub release page?",
                             "AnyInk update", MessageBoxButton.YesNo,
                             MessageBoxImage.Information) == MessageBoxResult.Yes)
-                        OpenInBrowser(result.ReleasePageUrl ?? UpdateService.ReleasesPageUrl);
+                        OpenInBrowser(result.ReleasePageUrl ?? UpdateSvc.ReleasesPageUrl);
                     break;
                 case UpdateCheckStatus.UpToDate:
                     if (AboutUpdateStatus != null)
                         AboutUpdateStatus.Text =
-                            $"You are up to date — v{UpdateService.CurrentVersion} is the latest. সর্বশেষ version-ই চলছে।";
+                            $"You are up to date — v{UpdateSvc.CurrentVersion} is the latest. সর্বশেষ version-ই চলছে।";
                     break;
                 default:
                     if (AboutUpdateStatus != null)
                         AboutUpdateStatus.Text =
-                            UpdateService.FailureMessage(result.Failure);
+                            UpdateSvc.FailureMessage(result.Failure);
                     break;
             }
         }
         catch (Exception ex)
         {
-            ErrorLog.Append(ex, "ManualUpdateCheck");
+            DiagSvc.AppendError(ex, "ManualUpdateCheck");
             if (!_closing && AboutUpdateStatus != null)
                 AboutUpdateStatus.Text = "Could not check for updates. " + ex.Message;
         }
@@ -140,7 +140,7 @@ public partial class MainWindow
         _downloadedUpdatePath = null;
         UpdateBannerText.Text =
             $"নতুন version v{info.Version} এসেছে — এখনই update করবেন? " +
-            $"(current v{UpdateService.CurrentVersion})";
+            $"(current v{UpdateSvc.CurrentVersion})";
         UpdateProgress.Visibility = Visibility.Collapsed;
         UpdateNowBtn.Visibility = Visibility.Visible;
         UpdateNowBtn.Content = "Update now";
@@ -169,7 +169,7 @@ public partial class MainWindow
         // a still-newer release will show again. (After download, "Later"
         // only hides it for this session and keeps the downloaded file.)
         if (_pendingUpdate != null && _downloadedUpdatePath == null)
-            UpdateService.SaveDismissedVersion(UpdateService.AppDataDir, _pendingUpdate.Version);
+            UpdateSvc.SaveDismissedVersion(UpdateSvc.AppDataDir, _pendingUpdate.Version);
         HideUpdateBanner();
     }
 
@@ -204,8 +204,8 @@ public partial class MainWindow
                 UpdateProgress.Value = pct;
                 UpdateBannerText.Text = $"Downloading v{info.Version}... {pct}%";
             });
-            _downloadedUpdatePath = await UpdateService.DownloadAsync(
-                info, UpdateService.UpdatesDir, progress, cts.Token);
+            _downloadedUpdatePath = await UpdateSvc.DownloadAsync(
+                info, UpdateSvc.UpdatesDir, progress, cts.Token);
             if (_closing) return;
 
             UpdateProgress.Visibility = Visibility.Collapsed;
@@ -222,7 +222,7 @@ public partial class MainWindow
         }
         catch (Exception ex)
         {
-            ErrorLog.Append(ex, "UpdateDownload");
+            DiagSvc.AppendError(ex, "UpdateDownload");
             if (_closing) return;
             UpdateProgress.Visibility = Visibility.Collapsed;
             UpdateCancelBtn.Visibility = Visibility.Collapsed;
@@ -256,9 +256,9 @@ public partial class MainWindow
         string step = "checking the downloaded file";
         try
         {
-            if (!File.Exists(downloaded) || !UpdateService.IsMzFile(downloaded) ||
+            if (!File.Exists(downloaded) || !UpdateSvc.IsMzFile(downloaded) ||
                 (info.Sha256Digest != null &&
-                 !UpdateService.Sha256MatchesFile(downloaded, info.Sha256Digest)))
+                 !UpdateSvc.Sha256MatchesFile(downloaded, info.Sha256Digest)))
             {
                 // Downloaded file vanished/corrupt (cleaner/antivirus):
                 // offer re-download instead of failing in the helper.
@@ -281,7 +281,7 @@ public partial class MainWindow
 
             step = "autosaving annotations";
             try { SaveCurrentSync(); }
-            catch (Exception ex) { ErrorLog.Append(ex, "RestartForUpdate:autosave"); }
+            catch (Exception ex) { DiagSvc.AppendError(ex, "RestartForUpdate:autosave"); }
             // Background tabs too: their ink was autosaved when they
             // were switched away from, but an update restart is the
             // one moment to re-verify every tab before exit.
@@ -291,15 +291,15 @@ public partial class MainWindow
                 foreach (var tab in _tabs.ToList())
                     SaveTabAutosave(tab);
             }
-            catch (Exception ex) { ErrorLog.Append(ex, "RestartForUpdate:tab-autosave"); }
+            catch (Exception ex) { DiagSvc.AppendError(ex, "RestartForUpdate:tab-autosave"); }
 
             step = "saving the session";
             // Not a clean shutdown: journal every open tab with
             // RestoreAfterUpdate so the new version reopens them
             // silently. If the helper never relaunches, the next
             // manual start still restores instead of losing tabs.
-            try { SaveSession(cleanShutdown: false, restoreAfterUpdate: true); }
-            catch (Exception ex) { ErrorLog.Append(ex, "RestartForUpdate:session"); }
+            try { SaveSession(cleanShutdown: false, restoreAfterUpdate: true, sync: true); }
+            catch (Exception ex) { DiagSvc.AppendError(ex, "RestartForUpdate:session"); }
 
             step = "starting the update helper";
             // The downloaded exe runs once as the swap helper
@@ -316,11 +316,11 @@ public partial class MainWindow
             var helperStart = new ProcessStartInfo
             {
                 FileName = downloaded,
-                WorkingDirectory = UpdateService.UpdatesDir,
+                WorkingDirectory = UpdateSvc.UpdatesDir,
                 UseShellExecute = false,
                 CreateNoWindow = true
             };
-            foreach (string arg in UpdateService.BuildApplyUpdateArguments(
+            foreach (string arg in UpdateSvc.BuildApplyUpdateArguments(
                          Environment.ProcessId, exePath, downloaded,
                          info.Sha256Digest, relaunchArg))
                 helperStart.ArgumentList.Add(arg);
@@ -349,7 +349,7 @@ public partial class MainWindow
                 _thumbCts?.Cancel();
                 _downloadCts?.Cancel();
             }
-            catch (Exception ex) { ErrorLog.Append(ex, "RestartForUpdate:stop-timers"); }
+            catch (Exception ex) { DiagSvc.AppendError(ex, "RestartForUpdate:stop-timers"); }
 
             var app = Application.Current;
             if (app != null) app.Shutdown();
@@ -357,7 +357,7 @@ public partial class MainWindow
         }
         catch (Exception ex)
         {
-            ErrorLog.Append(ex, "RestartForUpdate:" + step);
+            DiagSvc.AppendError(ex, "RestartForUpdate:" + step);
             _closing = false; // app is still running; keep it fully usable
             // Session was marked RestoreAfterUpdate for the restart
             // that never happened: back to crash-recovery journaling
@@ -388,7 +388,7 @@ public partial class MainWindow
         }
         catch (Exception ex)
         {
-            ErrorLog.Append(ex, "ShowUpdateFallback");
+            DiagSvc.AppendError(ex, "ShowUpdateFallback");
         }
     }
 
@@ -407,7 +407,7 @@ public partial class MainWindow
 
     private static void OpenInBrowser(string? url)
     {
-        if (string.IsNullOrWhiteSpace(url)) url = UpdateService.ReleasesPageUrl;
+        if (string.IsNullOrWhiteSpace(url)) url = UpdateSvc.ReleasesPageUrl;
         try
         {
             Process.Start(new ProcessStartInfo { FileName = url, UseShellExecute = true });

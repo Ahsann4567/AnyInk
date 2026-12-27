@@ -50,6 +50,22 @@ public sealed class InkCanvas : Control
     private readonly Dictionary<int, Ptr> _ptrs = new();
     private Stroke? _live;
     private bool _palmErase;
+    // Wet-ink segments (item 2, Avalonia form): committed
+    // stroke geometries are cached in page coordinates and
+    // drawn under the view transform, so a repaint never
+    // re-outlines old ink; live segment bounds are recorded
+    // as diagnostics evidence (WetInkSegmentLogic).
+    // Honest limit: Avalonia 11.3's public API has no
+    // dirty-rect invalidation (InvalidateVisual() only), so
+    // rasterisation is whole-control on Linux; the segment
+    // win here is CPU (cached geometries, no re-outlining),
+    // and the live tip geometry rebuilds per move, bounded
+    // by the live stroke. Windows WPF has true segment
+    // dirty bounds via retained visuals.
+    private readonly Dictionary<Stroke,
+        (int Count, double Hash, StreamGeometry Geo)>
+        _geoCache = new();
+    private readonly WetInkSegmentStats _wetStats = new();
 
     public double FitWidthScale => Bounds.Width > 0 ? Bounds.Width / PageWidthPt : 1;
     public int ZoomPercent => (int)Math.Round(FitWidthScale * ZoomFactor * 100);
@@ -176,7 +192,15 @@ public sealed class InkCanvas : Control
             var last = _live.Points[^1];
             if (Math.Abs(pp.X - last.X) + Math.Abs(pp.Y - last.Y) > 0.4)
                 _live.Points.Add(new InkPoint(pp.X, pp.Y, Pressure(e)));
-            InvalidateVisual();
+            // Segment dirty rect only: newest capsule in view
+            // coordinates, padded for AA + tip cap.
+            var (scale, _, _) = Transform();
+            double radius = (_live.Width / 2 + 2) * scale;
+            var a = ToView(last.X, last.Y);
+            var dirty = WetInkSegmentLogic.CapsuleBounds(
+                a.X, a.Y, pos.X, pos.Y, radius);
+            _wetStats.RecordSegment(dirty, Bounds.Width, Bounds.Height);
+            InvalidateVisual(); // no dirty-rect API in Avalonia 11.3
         }
     }
 
@@ -222,6 +246,12 @@ public sealed class InkCanvas : Control
     {
         if (_live is { Points.Count: > 0 })
         {
+            if (_wetStats.HasEvidence)
+                AhsAnnotate.Services.DiagnosticsLog.Log("wetink",
+                    _wetStats.Summary("linux",
+                        _live.IsHighlighterInk
+                            ? "Highlighter" : "Pen"));
+            _wetStats.Reset();
             Strokes.Add(_live);
             InkChanged?.Invoke();
         }
@@ -347,7 +377,14 @@ public sealed class InkCanvas : Control
             Strokes.Clear(); Strokes.AddRange(result);
             InkChanged?.Invoke();
         }
-        InvalidateVisual();
+        // Eraser dirty rect: only the duster capsule repaints.
+        var (scale, _, _) = Transform();
+        var centre = ToView(page.X, page.Y);
+        double r = (radius + 2) * scale;
+        var dirty = WetInkSegmentLogic.CapsuleBounds(
+            centre.X, centre.Y, centre.X, centre.Y, r);
+        _wetStats.RecordSegment(dirty, Bounds.Width, Bounds.Height);
+        InvalidateVisual(); // no dirty-rect API in Avalonia 11.3
     }
 
     public override void Render(DrawingContext ctx)
@@ -364,7 +401,8 @@ public sealed class InkCanvas : Control
         if (_live != null) DrawStroke(ctx, _live, s);
         if (_shaping)
             DrawStroke(ctx, new Stroke { Color = ColorHex, Width = Thickness,
-                Points = ShapePoints(_shapeStart, _shapeNow) }, s);
+                Points = ShapePoints(_shapeStart, _shapeNow) }, s,
+                cacheGeometry: false);
         if (_lasso.Count > 1)
         {
             var geo = new StreamGeometry();
@@ -422,7 +460,8 @@ public sealed class InkCanvas : Control
         }
     }
 
-    private void DrawStroke(DrawingContext ctx, Stroke stroke, double scale)
+    private void DrawStroke(DrawingContext ctx, Stroke stroke, double scale,
+                            bool cacheGeometry = true)
     {
         if (stroke.Points.Count == 0) return;
         if (TextAnnotationModule.IsText(stroke))
@@ -456,17 +495,42 @@ public sealed class InkCanvas : Control
         // and ignored pressure width). Same RibbonOutline +
         // midpoint-quadratic smoothing as Windows committed ink,
         // so the line is smooth and a single colour at any zoom.
+        // Geometry is built in PAGE coordinates and cached per
+        // committed stroke; the view transform is pushed at
+        // draw time, so pan/zoom/dirty-rect repaints never
+        // re-outline old ink (item 2).
+        var geo = GeometryFor(stroke,
+            cache: cacheGeometry && !ReferenceEquals(stroke, _live));
+        if (geo == null) return;
+        var (_, ox, oy) = Transform();
+        using (ctx.PushTransform(
+                   Matrix.CreateScale(scale, scale) *
+                   Matrix.CreateTranslation(ox, oy)))
+            ctx.DrawGeometry(brush, null, geo);
+    }
+
+    private StreamGeometry? GeometryFor(Stroke stroke, bool cache)
+    {
+        double hash = stroke.Points.Count;
+        if (stroke.Points.Count > 0)
+            hash = hash * 31 + stroke.Points[0].X * 7
+                 + stroke.Points[^1].X * 13
+                 + stroke.Points[^1].Y * 17 + stroke.Width;
+        if (cache && _geoCache.TryGetValue(stroke, out var hit)
+            && hit.Count == stroke.Points.Count
+            && hit.Hash == hash)
+            return hit.Geo;
         var outline = InkGeometry.RibbonOutline(
             stroke.Points, stroke.Width, stroke.Profile,
             stroke.PressureSensitive);
-        if (outline.Count < 3) return;
+        if (outline.Count < 3) return null;
         var geo = new StreamGeometry();
         using (var g = geo.Open())
         {
             g.SetFillRule(FillRule.NonZero);
             int n = outline.Count;
-            Point P(int i) => ToView(outline[i].X, outline[i].Y);
-            Point Mid(int i, int j) => ToView(
+            Point P(int i) => new(outline[i].X, outline[i].Y);
+            Point Mid(int i, int j) => new(
                 (outline[i].X + outline[j].X) / 2,
                 (outline[i].Y + outline[j].Y) / 2);
             g.BeginFigure(Mid(n - 1, 0), true);
@@ -474,7 +538,12 @@ public sealed class InkCanvas : Control
                 g.QuadraticBezierTo(P(i), Mid(i, (i + 1) % n));
             g.EndFigure(true);
         }
-        ctx.DrawGeometry(brush, null, geo);
+        if (cache)
+        {
+            if (_geoCache.Count > 1024) _geoCache.Clear();
+            _geoCache[stroke] = (stroke.Points.Count, hash, geo);
+        }
+        return geo;
     }
 
     public static Color Parse(string hex)

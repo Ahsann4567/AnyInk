@@ -118,11 +118,28 @@ public sealed partial class PageCanvas
         catch { return 0; } // board does not report contact size
     }
 
+    /// <summary>Both contact axes (WPF DIP) for the
+    /// PalmFormula WPF threshold (width&gt;54, height&gt;81).
+    /// 0x0 when the board reports no size: cluster fallback.</summary>
+    private static (double Width, double Height) ContactBounds(
+        TouchEventArgs e, UIElement relativeTo)
+    {
+        try
+        {
+            var size = e.GetTouchPoint(relativeTo).Size;
+            return (size.Width, size.Height);
+        }
+        catch { return (0, 0); }
+    }
+
     /// <summary>One finger begins ink/erase with the selected tool,
     /// exactly like the stylus path (same stroke, same commit).</summary>
     private void BeginTouchInk(Point pos, double contactSize, int touchId,
                                string flavour = "touch")
     {
+        if (IsUnderToolbar(pos)) return;
+        if (Tool is ToolKind.Pen or ToolKind.Highlighter
+            && HasSelection) ClearSelection();
         _liveStrokeStartedUtc = DateTime.UtcNow;
         WritingStarted?.Invoke(this, EventArgs.Empty);
         _pointerOwner.TryClaim(PointerOwner.Touch);
@@ -167,6 +184,7 @@ public sealed partial class PageCanvas
                               bool lastPacket = true,
                               string flavour = "touch")
     {
+        if (IsUnderToolbar(pos)) return; // no ink under glass
         if (_drag == DragMode.Erase)
         {
             EraseAt(pos);
@@ -273,6 +291,11 @@ public sealed partial class PageCanvas
     public void RawPointerDown(int pointerId, bool isTouch, Point pos,
                                double contactSize)
     {
+        if (IsUnderToolbar(pos)) return;
+        NoteRawContactSize(pos, contactSize);
+        // Multitouch owns contacts via WPF touch/stylus; raw
+        // size cached above so MultiDown can adopt it.
+        if (MultiTouchEnabled) return;
         bool otherDown = _rawPointersDown.Count > 0
             || _contacts.Count > 0 || _touchWriting;
         _rawPointersDown.Add(pointerId);
@@ -303,6 +326,7 @@ public sealed partial class PageCanvas
                                int packetCount = 1,
                                bool lastPacket = true)
     {
+        NoteRawContactSize(pos, contactSize);
         if (!_rawPointersDown.Contains(pointerId)) return;
         // Only the owning contact feeds the drag: a second
         // finger/palm/pen landing mid-drag must not hijack the
@@ -334,6 +358,7 @@ public sealed partial class PageCanvas
             case DragMode.SelectLasso:
             case DragMode.SelectMove:
             case DragMode.SelectScale:
+            case DragMode.SelectFree:
             case DragMode.SelectRotate:
             case DragMode.TableLine:
                 SelectDragTo(pos);
@@ -367,7 +392,21 @@ public sealed partial class PageCanvas
 
     protected override void OnTouchDown(TouchEventArgs e)
     {
+        if (IsUnderToolbar(e.GetTouchPoint(this).Position))
+        { e.Handled = true; return; } // toolbar press wins
+        NoteCanvasInput();
         RaisePageInteraction();
+        var touchBounds = ContactBounds(e, this);
+        if (MultiDown($"touch:{e.TouchDevice.Id}",
+                e.GetTouchPoint(this).Position,
+                ContactSize(e, this), isPen: false,
+                InkDynamics.FingerPressure(ContactSize(e, this)),
+                touchBounds.Width, touchBounds.Height))
+        {
+            e.TouchDevice.Capture(this);
+            e.Handled = true;
+            return;
+        }
         // Always track contacts, even while the stylus is down: if the
         // stylus lifts mid-rub the hand is already known. Handled=true
         // prevents mouse promotion; finger ink is handled explicitly
@@ -491,6 +530,12 @@ public sealed partial class PageCanvas
         if (PinchDown("touch", e.TouchDevice.Id, pos)) return;
         if (InkPointerDown("touch", e.TouchDevice.Id, pos,
                            contactSize)) return;
+        // Third contact landing near the others is a palm,
+        // whatever the tool: erase session, not a handle grab.
+        // Far-apart contacts (second teacher) never cluster.
+        if (_contacts.Count >= PalmLogic.PalmContactCount
+            && PalmContactsClustered()
+            && TryStartPalmErase()) return;
         // Duplicate touch flavour of a mouse/stylus-owned edit
         // drag (shape/select/lasso/table line): never restarts
         // the drag at the same finger, but ADOPT it as the touch
@@ -503,7 +548,7 @@ public sealed partial class PageCanvas
         if (_touchId == null && !_touchEditing && !_touchWriting
             && _drag is DragMode.Shape or DragMode.SelectRect
                 or DragMode.SelectLasso or DragMode.SelectMove
-                or DragMode.SelectScale or DragMode.SelectRotate
+                or DragMode.SelectScale or DragMode.SelectFree or DragMode.SelectRotate
                 or DragMode.TableLine or DragMode.RulerMove
                 or DragMode.RulerRotate or DragMode.ProtractorMove or DragMode.ProtractorRotate)
         {
@@ -532,7 +577,7 @@ public sealed partial class PageCanvas
         // contact — the first finger's remaining moves/lift are
         // inert because editing/touch-id are cleared.
         if (_touches.Count > 1 && _drag is DragMode.SelectMove
-                or DragMode.SelectScale or DragMode.SelectRotate
+                or DragMode.SelectScale or DragMode.SelectFree or DragMode.SelectRotate
                 or DragMode.TableLine or DragMode.SelectRect
                 or DragMode.SelectLasso or DragMode.Shape)
         {
@@ -640,6 +685,12 @@ public sealed partial class PageCanvas
             _touchEditing = true;
             return;
         }
+        if (Tool == ToolKind.Shapes && TryPolygonFillPress(pos))
+        {
+            _touchEditing = true;
+            _touchId = e.TouchDevice.Id;
+            return;
+        }
         if (Tool is ToolKind.Pointer or ToolKind.Select or ToolKind.Shapes
                 && !PageSwapPending &&
                 TryBeginShapeEdit(pos, shapesOnly: Tool == ToolKind.Shapes))
@@ -711,6 +762,11 @@ public sealed partial class PageCanvas
 
     protected override void OnTouchMove(TouchEventArgs e)
     {
+        if (MultiMove($"touch:{e.TouchDevice.Id}",
+                e.GetTouchPoint(this).Position,
+                ContactSize(e, this),
+                InkDynamics.FingerPressure(ContactSize(e, this))))
+        { e.Handled = true; return; }
         if (_contacts.IsRejected(e.TouchDevice.Id))
         {
             // Inert for writing/pan, but its movement is exactly
@@ -796,6 +852,20 @@ public sealed partial class PageCanvas
         }
 
         if (StylusWriting && !_touchWriting) return; // resting hand
+        // Palm cluster over a selection: erase, never drag a
+        // handle into a shrink (tester point 3). 3+ contacts
+        // near each other; TryStartPalmErase cancels the
+        // transform drag and restores the selection first.
+        if (_contacts.Count >= PalmLogic.PalmContactCount
+            && PalmContactsClustered()
+            && _drag is DragMode.SelectMove or DragMode.SelectScale
+                or DragMode.SelectFree or DragMode.SelectRotate
+                or DragMode.TableLine or DragMode.SelectRect
+                or DragMode.SelectLasso or DragMode.Shape)
+        {
+            if (TryStartPalmErase()) return;
+        }
+        if (_palmActive) { PalmEraseStep(); return; }
         if (_touchEditing)
         {
             if (e.TouchDevice.Id == _touchId)
@@ -944,6 +1014,15 @@ public sealed partial class PageCanvas
     protected override void OnTouchUp(TouchEventArgs e)
     {
         _lastTouchActivityUtc = DateTime.UtcNow;
+        if (MultiUp($"touch:{e.TouchDevice.Id}",
+                e.GetTouchPoint(this).Position,
+                ContactSize(e, this),
+                InkDynamics.FingerPressure(ContactSize(e, this))))
+        {
+            e.TouchDevice.Capture(null);
+            e.Handled = true;
+            return;
+        }
         // Single-palm contact lifting ends its erase session as
         // one undo (below-2 multi-contact rule must not strand
         // it); diagnostic summary logs candidate/palm contacts.

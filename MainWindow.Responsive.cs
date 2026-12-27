@@ -99,7 +99,7 @@ public partial class MainWindow
             {
                 double want = RenderPolicy.CacheRenderAtScale(
                     _uiScale,
-                    Services.GraphicsInfo.Profile.ToolbarCacheMaxScale);
+                    GraphicsSvc.Profile.ToolbarCacheMaxScale);
                 if (Math.Abs(_toolbarCache.RenderAtScale - want) > 0.01)
                     _toolbarCache.RenderAtScale = want;
             }
@@ -111,7 +111,7 @@ public partial class MainWindow
         catch (Exception ex)
         {
             // Chrome sizing must never take the app down.
-            Services.ErrorLog.Append(ex, "ApplyResponsive");
+            DiagSvc.AppendError(ex, "ApplyResponsive");
         }
     }
 

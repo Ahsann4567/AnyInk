@@ -10,6 +10,7 @@ using System.Windows.Shapes;
 using System.Windows.Threading;
 using AhsAnnotate.Models;
 using AhsAnnotate.Services;
+using AhsAnnotate.Foundation;
 
 namespace AhsAnnotate;
 
@@ -28,12 +29,64 @@ public sealed record ScreenshotInsert(
 
 public partial class ScreenAnnotateWindow : Window
 {
+    // Foundation services (item 3), cached after first resolve.
+    // This window itself stays in lazy AnyInk.ScreenUi.dll.
+    private static ITouchPalmService? _palmSvc;
+    private static ITouchPalmService PalmSvc =>
+        _palmSvc ??= AnyInkServices.Resolve<ITouchPalmService>();
+    private static IScreenAnnotateService? _screenSvc;
+    private static IScreenAnnotateService ScreenSvc =>
+        _screenSvc ??=
+            AnyInkServices.Resolve<IScreenAnnotateService>();
+    private static IExportService? _exportSvc;
+    private static IExportService ExportSvc =>
+        _exportSvc ??= AnyInkServices.Resolve<IExportService>();
+    private static IDockService? _dockSvc;
+    private static IDockService DockSvc =>
+        _dockSvc ??= AnyInkServices.Resolve<IDockService>();
+    private static IGraphicsService? _graphicsSvc;
+    private static IGraphicsService GraphicsSvc =>
+        _graphicsSvc ??=
+            AnyInkServices.Resolve<IGraphicsService>();
+    private static IGestureBlockService? _gestureSvc;
+    private static IGestureBlockService GestureSvc =>
+        _gestureSvc ??=
+            AnyInkServices.Resolve<IGestureBlockService>();
+    private static IDiagnosticsService? _diagSvc;
+    private static IDiagnosticsService DiagSvc =>
+        _diagSvc ??=
+            AnyInkServices.Resolve<IDiagnosticsService>();
+    private static IPluginModuleService? _pluginSvc;
+    private static IPluginModuleService PluginSvc =>
+        _pluginSvc ??=
+            AnyInkServices.Resolve<IPluginModuleService>();
+
+    /// <summary>Eraser module gate (audit fix): built-in
+    /// default enabled until discovery completes.</summary>
+    private static bool EraserModuleEnabled =>
+        !PluginSvc.Discovered
+        || PluginSvc.IsEnabled("anyink.eraser");
+
+    protected override void OnSourceInitialized(EventArgs e)
+    {
+        base.OnSourceInitialized(e);
+        // Same all-gestures/feedback block as the main window.
+        GestureSvc.ApplyEarly(
+            (PresentationSource.FromVisual(this)
+                as System.Windows.Interop.HwndSource)
+                ?.Handle ?? IntPtr.Zero);
+    }
+
     public bool AllowClose { get; set; }
     public event Action? MinimizeToBubbleRequested;
     public event Action? CloseToAppRequested;
     /// <summary>Annotated screenshot -> insert as page after the
     /// current slide. False when no document is open.</summary>
     public event Func<ScreenshotInsert, bool>? AddToSlidesRequested;
+    /// <summary>Free-screenshot crop -> paste as a free-scale
+    /// image annotation on the EXISTING slide. False when no
+    /// document is open.</summary>
+    public event Func<ScreenshotInsert, bool>? PasteToSlideRequested;
 
     /// <summary>
     /// Toolbar home for this showing. When the main window passes
@@ -108,7 +161,7 @@ public partial class ScreenAnnotateWindow : Window
         // Exact alignment, no lift: Screen button centre stays
         // precisely where it was clicked, bar does not shift.
         OverlayToolbar.Margin = new Thickness(x, y, 0, 0);
-        DiagnosticsLog.Artefact(ToolArtefact.ScreenToolbarShown,
+        DiagSvc.Artefact(ToolArtefact.ScreenToolbarShown,
             $"margin={x:0},{y:0} scale={uiScale:0.00}");
     }
 
@@ -287,7 +340,7 @@ public partial class ScreenAnnotateWindow : Window
         // the fresh-down stale reset (<=80 ms silence). Timer
         // only backstops a below-2/suppressed remainder.
         if ((_inkPalmActive || _palmActive)
-            && _inkPointers.Count < 2
+            && _inkPointers.Count < InkPointerTracker.PalmPointerCount
             && _lastPalmActivityUtc != DateTime.MinValue
             && (now - _lastPalmActivityUtc).TotalMilliseconds
                 >= InkPointerTracker.PalmStaleResetMs)
@@ -304,7 +357,7 @@ public partial class ScreenAnnotateWindow : Window
     private static double NowMs => Environment.TickCount64;
 
     private void LogInkPointer(string what) =>
-        ErrorLog.AppendInfo(
+        DiagSvc.AppendInfo(
             $"overlay {what}: pointers={_inkPointers.Count}" +
             $"[{string.Join(",", _inkPointers.Keys)}] " +
             $"inkPalm={_inkPalmActive} suppressed={_inkPalmSuppressed} " +
@@ -353,9 +406,11 @@ public partial class ScreenAnnotateWindow : Window
         if (_inkTwoFingerInert && !discardZigzag) return;
         LogInkPointer(
             $"twoFinger inert discardZigzag={discardZigzag}");
+        bool young = (DateTime.UtcNow - _strokeStartedUtc)
+                     .TotalMilliseconds < 1200;
         if (_touchDrawing || Ink.Current != null)
         {
-            if (discardZigzag) CancelTouchStroke();
+            if (discardZigzag || young) CancelTouchStroke();
             else { _touchDrawing = false; _touchDrawingId = null; EndInput(); }
         }
         if (_erasing) { CommitErase(); _erasing = false; }
@@ -387,12 +442,8 @@ public partial class ScreenAnnotateWindow : Window
         }
         if (_inkPointers.IsTwoFinger)
         {
-            // 2-finger rub (v0.7.15, same as PageCanvas): both
-            // travelled together = duster; mistouch stays inert.
-            if (_inkPointers.TwoFingerRubQualified())
-                BeginInkPalm(alwaysDiscard: false);
-            else
-                EnterTwoFingerInert(discardZigzag: false);
+            // Two fingers NEVER erase (2026-12-27).
+            EnterTwoFingerInert(discardZigzag: false);
             return true;
         }
         return _inkPalmSuppressed || _inkTwoFingerInert;
@@ -485,37 +536,68 @@ public partial class ScreenAnnotateWindow : Window
     private bool _dragFromGrip;
     private string? _dragKind;
 
+
+    private Rect _lastOverlayExclusion = Rect.Empty;
+    private void UpdateOverlayToolbarClip()
+    {
+        try
+        {
+            if (Ink == null || OverlayToolbar == null) return;
+            Rect rect = Rect.Empty;
+            if (OverlayToolbar.Visibility == Visibility.Visible
+                && OverlayToolbar.ActualWidth > 0)
+            {
+                var tl = OverlayToolbar.TranslatePoint(
+                    new Point(0, 0), Ink);
+                rect = new Rect(tl.X, tl.Y,
+                    OverlayToolbar.ActualWidth,
+                    OverlayToolbar.ActualHeight);
+            }
+            if (rect == _lastOverlayExclusion) return;
+            _lastOverlayExclusion = rect;
+            if (rect.IsEmpty || Ink.ActualWidth <= 0)
+            { Ink.Clip = null; return; }
+            Ink.Clip = new CombinedGeometry(
+                GeometryCombineMode.Exclude,
+                new RectangleGeometry(new Rect(
+                    0, 0, Ink.ActualWidth, Ink.ActualHeight)),
+                new RectangleGeometry(rect));
+        }
+        catch { /* layout transient */ }
+    }
+
     public ScreenAnnotateWindow()
     {
         InitializeComponent();
+        LayoutUpdated += (_, _) => UpdateOverlayToolbarClip();
         // Weak PC: no shadow blur on the floating toolbar/status
         // pill (uncached BlurRadius-30/22 re-raster per move).
-        if (!GraphicsInfo.Profile.ShadowsEnabled)
+        if (!GraphicsSvc.Profile.ShadowsEnabled)
         {
             if (OverlayToolbar != null) OverlayToolbar.Effect = null;
             if (StatusPill != null) StatusPill.Effect = null;
         }
         // Same glossy 3D icons as the main toolbar, verbatim from
         // the shared factory (thin stroke icons read ancient).
-        OvPointerBtn.Content = MainWindow.MakeGlossyToolIcon("Pointer");
-        OvPenBtn.Content = MainWindow.MakeGlossyToolIcon("Fountain");
-        OvHighlighterBtn.Content = MainWindow.MakeGlossyToolIcon("Highlighter");
-        OvEraserBtn.Content = MainWindow.MakeGlossyToolIcon("EraserPartial");
-        OvLaserBtn.Content = MainWindow.MakeGlossyToolIcon("Laser");
-        OvUndoBtn.Content = MainWindow.MakeGlossyToolIcon("Undo");
-        OvShotBtn.Content = MainWindow.MakeGlossyToolIcon("Export");
-        OvBubbleBtn.Content = MainWindow.MakeGlossyToolIcon("Bubble");
+        OvPointerBtn.Content = Controls.ToolIconFactory.MakeGlossyToolIcon("Pointer");
+        OvPenBtn.Content = Controls.ToolIconFactory.MakeGlossyToolIcon("Fountain");
+        OvHighlighterBtn.Content = Controls.ToolIconFactory.MakeGlossyToolIcon("Highlighter");
+        OvEraserBtn.Content = Controls.ToolIconFactory.MakeGlossyToolIcon("EraserPartial");
+        OvLaserBtn.Content = Controls.ToolIconFactory.MakeGlossyToolIcon("Laser");
+        OvUndoBtn.Content = Controls.ToolIconFactory.MakeGlossyToolIcon("Undo");
+        OvShotBtn.Content = Controls.ToolIconFactory.MakeGlossyToolIcon("Export");
+        OvBubbleBtn.Content = Controls.ToolIconFactory.MakeGlossyToolIcon("Bubble");
         // Overlay collapse grip: same Screen bubble icon, icon only.
-        var collapseIcon = MainWindow.MakeGlossyToolIcon("Bubble");
+        var collapseIcon = Controls.ToolIconFactory.MakeGlossyToolIcon("Bubble");
         collapseIcon.HorizontalAlignment = HorizontalAlignment.Center;
         collapseIcon.VerticalAlignment = VerticalAlignment.Center;
         collapseIcon.IsHitTestVisible = false;
         OverlayGrip.Child = collapseIcon;
-        OvCloseBtn.Content = MainWindow.MakeGlossyToolIcon("Close");
-        OvScreenBtn.Content = MainWindow.MakeScreenIcon();
+        OvCloseBtn.Content = Controls.ToolIconFactory.MakeGlossyToolIcon("Close");
+        OvScreenBtn.Content = Controls.ToolIconFactory.MakeScreenIcon();
         // Non-tool buttons get the same hue chip as main toolbar.
         foreach (var b in new[] { OvUndoBtn, OvClearBtn, OvShotBtn,
-                                  OvSlideBtn, OvBubbleBtn, OvCloseBtn })
+                                  OvFreeShotBtn, OvSlideBtn, OvBubbleBtn, OvCloseBtn })
             SetActive(b, false);
         BuildColorAndThickness();
         SelectTool(OvTool.Pen);
@@ -709,6 +791,7 @@ public partial class ScreenAnnotateWindow : Window
             _statusTimer.Stop();
             StatusPill!.Visibility = Visibility.Collapsed;
         };
+        WireFreeShotInput();
     }
 
     private bool IsInButton(object? source) => IsIn(source, typeof(Button));
@@ -762,7 +845,7 @@ public partial class ScreenAnnotateWindow : Window
             BubbleControlModule.TapCollapses(
                 pos.X - _gripTouchStart.X, pos.Y - _gripTouchStart.Y))
         {
-            DiagnosticsLog.Artefact(
+            DiagSvc.Artefact(
                 ToolArtefact.BubbleControlTapped, "screen toolbar bubble");
             MinimizeToBubbleRequested?.Invoke();
         }
@@ -809,7 +892,7 @@ public partial class ScreenAnnotateWindow : Window
                     (Color)ColorConverter.ConvertFromString(colorHex)),
                 Stroke = new SolidColorBrush(Color.FromArgb(70, 0, 0, 0)),
                 StrokeThickness = 1,
-                Effect = GraphicsInfo.Profile.ShadowsEnabled
+                Effect = GraphicsSvc.Profile.ShadowsEnabled
                     ? new System.Windows.Media.Effects.DropShadowEffect
                     {
                         BlurRadius = 5, ShadowDepth = 1.6,
@@ -856,7 +939,7 @@ public partial class ScreenAnnotateWindow : Window
                 Style = (Style)Application.Current.Resources["ToolButton"],
                 Tag = "Thickness",
                 Content = dot,
-                ToolTip = DockLogic.ThicknessLabel(thickness),
+                ToolTip = DockSvc.ThicknessLabel(thickness),
             };
             void Apply() { _thickness = captured; UpdateThicknessButtons(); }
             button.PreviewMouseLeftButtonDown += (_, e) => { Apply(); e.Handled = true; };
@@ -894,10 +977,12 @@ public partial class ScreenAnnotateWindow : Window
     private static void SetActive(Button? button, bool active) =>
         // Same colourful 3D chip + white-ring/scale selection as
         // the main bottom toolbar (v0.7.7).
-        MainWindow.SetToolButtonActive(button, active);
+        Controls.ToolIconFactory.SetToolButtonActive(button, active);
 
     private void SelectTool(OvTool tool)
     {
+        if (tool == OvTool.Eraser && !EraserModuleEnabled)
+            return;
         if (_tool != tool) ResetTouchInput();
         _tool = tool;
         Ink.Cursor = Cursors.Arrow; // visible unless actively writing
@@ -928,7 +1013,7 @@ public partial class ScreenAnnotateWindow : Window
     }
     private void OvBubble_Click(object sender, RoutedEventArgs e)
     {
-        DiagnosticsLog.Artefact(
+        DiagSvc.Artefact(
             ToolArtefact.BubbleControlTapped, "screen bubble button");
         MinimizeToBubbleRequested?.Invoke();
     }
@@ -939,12 +1024,12 @@ public partial class ScreenAnnotateWindow : Window
     private async void OvShot_Click(object sender, RoutedEventArgs e)
     {
         try { await CaptureAndUseAsync(addToSlides: false); }
-        catch (Exception ex) { ErrorLog.Append(ex, "OvShot_Click"); }
+        catch (Exception ex) { DiagSvc.AppendError(ex, "OvShot_Click"); }
     }
     private async void OvSlide_Click(object sender, RoutedEventArgs e)
     {
         try { await CaptureAndUseAsync(addToSlides: true); }
-        catch (Exception ex) { ErrorLog.Append(ex, "OvSlide_Click"); }
+        catch (Exception ex) { DiagSvc.AppendError(ex, "OvSlide_Click"); }
     }
 
     private void UpdateUndoButton() => OvUndoBtn.IsEnabled = _undo.Count > 0;
@@ -1142,7 +1227,7 @@ public partial class ScreenAnnotateWindow : Window
         ManipulationCompleted += (_, e) => e.Handled = true;
         Deactivated += (_, _) =>
         {
-            ErrorLog.AppendInfo(
+            DiagSvc.AppendInfo(
                 $"overlay deactivated: state={WindowState} " +
                 $"contacts={_contacts.Count} palmErasing={_palmActive} " +
                 $"visible={IsVisible}", "Input");
@@ -1156,7 +1241,7 @@ public partial class ScreenAnnotateWindow : Window
         };
         StateChanged += (_, _) =>
         {
-            ErrorLog.AppendInfo(
+            DiagSvc.AppendInfo(
                 $"overlay stateChanged: state={WindowState} " +
                 $"contacts={_contacts.Count} visible={IsVisible}",
                 "Input");
@@ -1239,6 +1324,14 @@ public partial class ScreenAnnotateWindow : Window
         bool rejected = TrackTouchDown(
             e.TouchDevice.Id, tp.Position, size,
             _touchDrawing ? _touchDrawingId : null);
+        // PalmFormula owner lock on the overlay too.
+        try { Ink.CaptureTouch(e.TouchDevice); } catch { }
+        if (PalmSvc.IsBigTouch(
+                Models.PalmFormulaPath.Wpf,
+                tp.Size.Width, tp.Size.Height))
+            DiagSvc.Log("palm-formula",
+                $"screen wpfBigTouch id={e.TouchDevice.Id} " +
+                $"w={tp.Size.Width:0} h={tp.Size.Height:0}");
         e.Handled = true; // no mouse promotion: we handle touch ourselves
         if (InkPointerDown("touch", e.TouchDevice.Id, tp.Position))
             return;
@@ -1397,7 +1490,7 @@ public partial class ScreenAnnotateWindow : Window
         if (sig != _lastPalmLogSig)
         {
             _lastPalmLogSig = sig;
-            ErrorLog.AppendInfo(
+            DiagSvc.AppendInfo(
                 $"overlay palm check contacts={_contacts.Count} " +
                 $"active={_contacts.ActiveCount} phase={phase} " +
                 $"tool={PalmTool} stylusWriting={stylusWriting} " +
@@ -1509,6 +1602,7 @@ public partial class ScreenAnnotateWindow : Window
         bool ctrl = (Keyboard.Modifiers & ModifierKeys.Control) != 0;
         switch (e.Key)
         {
+            case Key.Escape when _freeShotActive: EndFreeShot(); break;
             case Key.Escape: MinimizeToBubbleRequested?.Invoke(); break;
             case Key.V when !ctrl: SelectTool(OvTool.Pointer); break;
             case Key.P when !ctrl: SelectTool(OvTool.Pen); break;
@@ -1555,7 +1649,7 @@ public partial class ScreenAnnotateWindow : Window
             // encode runs off the UI thread so nothing freezes.
             var (bitmap, pxW, pxH) = await CaptureCompositeBitmapAsync();
             byte[] png = await Task.Run(() =>
-                Services.ExportService.RunOnSta(() =>
+                ExportSvc.RunOnSta(() =>
                 {
                     using var ms = new MemoryStream();
                     var encoder = new PngBitmapEncoder();
@@ -1576,11 +1670,11 @@ public partial class ScreenAnnotateWindow : Window
                 "AnyInk");
             Directory.CreateDirectory(folder);
             string path = IOPath.Combine(folder,
-                ScreenInkLogic.ScreenshotFileName(DateTime.Now));
+                ScreenSvc.ScreenshotFileName(DateTime.Now));
             for (int n = 2; File.Exists(path); n++)
                 path = IOPath.Combine(folder,
                     IOPath.GetFileNameWithoutExtension(
-                        ScreenInkLogic.ScreenshotFileName(DateTime.Now)) + $"-{n}.png");
+                        ScreenSvc.ScreenshotFileName(DateTime.Now)) + $"-{n}.png");
             await File.WriteAllBytesAsync(path, png);
             ShowStatus(addToSlides
                 ? "No document open — screenshot saved: Pictures\\AnyInk\\" + IOPath.GetFileName(path)
@@ -1588,7 +1682,7 @@ public partial class ScreenAnnotateWindow : Window
         }
         catch (Exception ex)
         {
-            ErrorLog.Append(ex, "ScreenAnnotateScreenshot");
+            DiagSvc.AppendError(ex, "ScreenAnnotateScreenshot");
             ShowStatus("Screenshot failed — see error.log");
         }
         finally
@@ -1633,7 +1727,7 @@ public partial class ScreenAnnotateWindow : Window
             {
                 dc.DrawImage(desktop, new Rect(0, 0, dipW, dipH));
                 foreach (var stroke in strokes)
-                    ExportService.DrawStrokeWpf(dc, stroke, 1.0);
+                    ExportSvc.DrawStrokeWpf(dc, stroke, 1.0);
             }
             var target = new RenderTargetBitmap(w, h,
                 96 * dpi.DpiScaleX, 96 * dpi.DpiScaleY, PixelFormats.Pbgra32);
@@ -1647,6 +1741,223 @@ public partial class ScreenAnnotateWindow : Window
             Activate();
             Focus();
         }
+    }
+
+
+    // ----- Free screenshot (area select -> copy / slide) -----
+
+    private bool _freeShotActive;
+    private bool _freeDragging;
+    private Point _freeStart;
+    private (double X, double Y, double W, double H) _freeRect;
+
+    private void OvFreeShot_Click(object sender, RoutedEventArgs e) =>
+        BeginFreeShot();
+
+    private void BeginFreeShot()
+    {
+        if (_capturing) return;
+        _freeShotActive = true;
+        _freeDragging = false;
+        _freeRect = default;
+        FreeShotRect.Visibility = Visibility.Collapsed;
+        FreeShotBar.Visibility = Visibility.Collapsed;
+        FreeShotHint.Visibility = Visibility.Visible;
+        FreeShotLayer.Visibility = Visibility.Visible;
+        // Centre the hint pill near the top of the stage.
+        FreeShotHint.Measure(new Size(double.PositiveInfinity,
+                                      double.PositiveInfinity));
+        Canvas.SetLeft(FreeShotHint,
+            Math.Max(8, (ActualWidth - FreeShotHint.DesiredSize.Width) / 2));
+        Canvas.SetTop(FreeShotHint, 26);
+        SetActive(OvFreeShotBtn, true);
+        Focus();
+    }
+
+    private void EndFreeShot()
+    {
+        _freeShotActive = false;
+        _freeDragging = false;
+        FreeShotLayer.Visibility = Visibility.Collapsed;
+        SetActive(OvFreeShotBtn, false);
+    }
+
+    private void WireFreeShotInput()
+    {
+        void Down(Point pos)
+        {
+            if (!_freeShotActive) return;
+            _freeDragging = true;
+            _freeStart = pos;
+            _freeRect = (pos.X, pos.Y, 0, 0);
+            FreeShotBar.Visibility = Visibility.Collapsed;
+            FreeShotHint.Visibility = Visibility.Collapsed;
+            UpdateFreeRectVisual();
+        }
+        void Move(Point pos)
+        {
+            if (!_freeDragging) return;
+            _freeRect = ScreenSvc.NormalizeFreeRect(
+                _freeStart.X, _freeStart.Y, pos.X, pos.Y,
+                ActualWidth, ActualHeight);
+            UpdateFreeRectVisual();
+        }
+        void Up()
+        {
+            if (!_freeDragging) return;
+            _freeDragging = false;
+            if (!ScreenSvc.IsUsableFreeRect(_freeRect.W, _freeRect.H))
+            {
+                // Tap / hair drag = cancel the selection, stay in
+                // free-shot mode so the teacher can drag again.
+                FreeShotRect.Visibility = Visibility.Collapsed;
+                FreeShotHint.Visibility = Visibility.Visible;
+                return;
+            }
+            ShowFreeShotBar();
+        }
+        FreeShotLayer.MouseLeftButtonDown += (_, e) =>
+        { Down(e.GetPosition(FreeShotLayer)); FreeShotLayer.CaptureMouse(); e.Handled = true; };
+        FreeShotLayer.MouseMove += (_, e) =>
+        { if (_freeDragging) { Move(e.GetPosition(FreeShotLayer)); e.Handled = true; } };
+        FreeShotLayer.MouseLeftButtonUp += (_, e) =>
+        { Up(); FreeShotLayer.ReleaseMouseCapture(); e.Handled = true; };
+        FreeShotLayer.TouchDown += (_, e) =>
+        { Down(e.GetTouchPoint(FreeShotLayer).Position); e.Handled = true; };
+        FreeShotLayer.TouchMove += (_, e) =>
+        { Move(e.GetTouchPoint(FreeShotLayer).Position); e.Handled = true; };
+        FreeShotLayer.TouchUp += (_, e) => { Up(); e.Handled = true; };
+        FreeShotLayer.StylusDown += (_, e) =>
+        { Down(e.GetPosition(FreeShotLayer)); e.Handled = true; };
+        FreeShotLayer.StylusMove += (_, e) =>
+        { if (_freeDragging) { Move(e.GetPosition(FreeShotLayer)); e.Handled = true; } };
+        FreeShotLayer.StylusUp += (_, e) => { Up(); e.Handled = true; };
+    }
+
+    private void UpdateFreeRectVisual()
+    {
+        FreeShotRect.Visibility = Visibility.Visible;
+        Canvas.SetLeft(FreeShotRect, _freeRect.X);
+        Canvas.SetTop(FreeShotRect, _freeRect.Y);
+        FreeShotRect.Width = _freeRect.W;
+        FreeShotRect.Height = _freeRect.H;
+    }
+
+    private void ShowFreeShotBar()
+    {
+        FreeShotBar.Visibility = Visibility.Visible;
+        FreeShotBar.Measure(new Size(double.PositiveInfinity,
+                                     double.PositiveInfinity));
+        double bw = FreeShotBar.DesiredSize.Width;
+        double bh = FreeShotBar.DesiredSize.Height;
+        double x = Math.Clamp(_freeRect.X + (_freeRect.W - bw) / 2,
+                              8, Math.Max(8, ActualWidth - bw - 8));
+        // Below the selection; above it when the bottom is tight.
+        double y = _freeRect.Y + _freeRect.H + 10;
+        if (y + bh > ActualHeight - 8)
+            y = Math.Max(8, _freeRect.Y - bh - 10);
+        Canvas.SetLeft(FreeShotBar, x);
+        Canvas.SetTop(FreeShotBar, y);
+    }
+
+    private void FreeCancel_Click(object sender, RoutedEventArgs e) =>
+        EndFreeShot();
+
+    private async void FreeCopy_Click(object sender, RoutedEventArgs e)
+    {
+        try { await CaptureFreeShotAsync(FreeShotUse.CopyOnly); }
+        catch (Exception ex) { DiagSvc.AppendError(ex, "FreeCopy_Click"); }
+    }
+    private async void FreeNewSlide_Click(object sender, RoutedEventArgs e)
+    {
+        try { await CaptureFreeShotAsync(FreeShotUse.NewSlide); }
+        catch (Exception ex) { DiagSvc.AppendError(ex, "FreeNewSlide_Click"); }
+    }
+    private async void FreeThisSlide_Click(object sender, RoutedEventArgs e)
+    {
+        try { await CaptureFreeShotAsync(FreeShotUse.ThisSlide); }
+        catch (Exception ex) { DiagSvc.AppendError(ex, "FreeThisSlide_Click"); }
+    }
+
+    private enum FreeShotUse { CopyOnly, NewSlide, ThisSlide }
+
+    /// <summary>Capture desktop+ink, crop to the dragged area,
+    /// copy the crop straight to the clipboard (always), then
+    /// optionally add it as a new slide or paste it free-scale
+    /// on the existing slide.</summary>
+    private async Task CaptureFreeShotAsync(FreeShotUse use)
+    {
+        if (_capturing || !ScreenSvc.IsUsableFreeRect(_freeRect.W, _freeRect.H))
+            return;
+        _capturing = true;
+        var rect = _freeRect;
+        double dipW = ActualWidth, dipH = ActualHeight;
+        EndFreeShot(); // selection UI never appears in the crop
+        try
+        {
+            Ink.FlushEraseQueue();
+            var (full, pxW, pxH) = await CaptureCompositeBitmapAsync();
+            var (cx, cy, cw, ch) = ScreenSvc.CropPixels(
+                rect.X, rect.Y, rect.W, rect.H, dipW, dipH, pxW, pxH);
+            var crop = new CroppedBitmap(full,
+                new Int32Rect(cx, cy, cw, ch));
+            crop.Freeze();
+            byte[] png = await Task.Run(() =>
+                ExportSvc.RunOnSta(() =>
+                {
+                    using var ms = new MemoryStream();
+                    var encoder = new PngBitmapEncoder();
+                    encoder.Frames.Add(BitmapFrame.Create(crop));
+                    encoder.Save(ms);
+                    return ms.ToArray();
+                }));
+
+            // Direct copy, always: paste anywhere (Ctrl+V).
+            bool copied = false;
+            try { Clipboard.SetImage(crop); copied = true; }
+            catch (Exception ex) { DiagSvc.AppendError(ex, "FreeShotClipboard"); }
+
+            var insert = new ScreenshotInsert(png, cw, ch, crop);
+            string status;
+            switch (use)
+            {
+                case FreeShotUse.NewSlide
+                    when AddToSlidesRequested?.Invoke(insert) == true:
+                    DiagSvc.Artefact(
+                        ToolArtefact.FreeScreenshotNewSlide,
+                        $"{cw}x{ch}px copied={copied}");
+                    status = "Copied — added as a new slide";
+                    break;
+                case FreeShotUse.ThisSlide
+                    when PasteToSlideRequested?.Invoke(insert) == true:
+                    DiagSvc.Artefact(
+                        ToolArtefact.FreeScreenshotThisSlide,
+                        $"{cw}x{ch}px copied={copied}");
+                    // Main window returns to the front for scaling.
+                    return;
+                case FreeShotUse.NewSlide:
+                case FreeShotUse.ThisSlide:
+                    status = copied
+                        ? "Copied — no document open for a slide"
+                        : "Screenshot failed — see error.log";
+                    break;
+                default:
+                    DiagSvc.Artefact(
+                        ToolArtefact.FreeScreenshotCopied,
+                        $"{cw}x{ch}px copied={copied}");
+                    status = copied
+                        ? "Copied — paste anywhere with Ctrl+V"
+                        : "Copy failed — see error.log";
+                    break;
+            }
+            ShowStatus(status);
+        }
+        catch (Exception ex)
+        {
+            DiagSvc.AppendError(ex, "FreeScreenshot");
+            ShowStatus("Screenshot failed — see error.log");
+        }
+        finally { _capturing = false; }
     }
 
     private void ShowStatus(string text)

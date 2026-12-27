@@ -1,0 +1,62 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- AnyInk.MainUi.dll: Note-like separate UI module (2026-12-27).
+       MainWindow + toolbar/dock/library/settings UI; the exe is only the App shell.
+       Ships beside AnyInk.exe installed, inside portable single-file. -->
+  <PropertyGroup>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <LangVersion>latest</LangVersion>
+    <AssemblyName>AnyInk.MainUi</AssemblyName>
+    <RootNamespace>AhsAnnotate</RootNamespace>
+    <Product>AnyInk MainUi module</Product>
+    <Authors>AhsAn (Ahsanul Haque)</Authors>
+    <Company>AhsAn</Company>
+    <Copyright>Copyright (c) 2026 AhsAn (Ahsanul Haque)</Copyright>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)' == 'Release'">
+    <DebugType>none</DebugType><DebugSymbols>false</DebugSymbols>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="..\..\MainWindow.AxesGridFill.cs" Link="MainWindow.AxesGridFill.cs" />
+    <Compile Include="..\..\MainWindow.CacheCleanup.cs" Link="MainWindow.CacheCleanup.cs" />
+    <Compile Include="..\..\MainWindow.MemoryPressure.cs" Link="MainWindow.MemoryPressure.cs" />
+    <Compile Include="..\..\MainWindow.Chrome.cs" Link="MainWindow.Chrome.cs" />
+    <Compile Include="..\..\MainWindow.Dock.cs" Link="MainWindow.Dock.cs" />
+    <Compile Include="..\..\MainWindow.FullscreenGuard.cs" Link="MainWindow.FullscreenGuard.cs" />
+    <Compile Include="..\..\MainWindow.FullscreenTransition.cs" Link="MainWindow.FullscreenTransition.cs" />
+    <Compile Include="..\..\MainWindow.GeminiUi.cs" Link="MainWindow.GeminiUi.cs" />
+    <Compile Include="..\..\MainWindow.Library.cs" Link="MainWindow.Library.cs" />
+    <Compile Include="..\..\MainWindow.MultiSelect.cs" Link="MainWindow.MultiSelect.cs" />
+    <Compile Include="..\..\MainWindow.Responsive.cs" Link="MainWindow.Responsive.cs" />
+    <Compile Include="..\..\MainWindow.ScreenAnnotate.cs" Link="MainWindow.ScreenAnnotate.cs" />
+    <Compile Include="..\..\MainWindow.Settings.cs" Link="MainWindow.Settings.cs" />
+    <Compile Include="..\..\MainWindow.Shell.cs" Link="MainWindow.Shell.cs" />
+    <Compile Include="..\..\MainWindow.Tabs.cs" Link="MainWindow.Tabs.cs" />
+    <Compile Include="..\..\MainWindow.TextTool.cs" Link="MainWindow.TextTool.cs" />
+    <Compile Include="..\..\MainWindow.Theme.cs" Link="MainWindow.Theme.cs" />
+    <Compile Include="..\..\MainWindow.Toolbar.cs" Link="MainWindow.Toolbar.cs" />
+    <Compile Include="..\..\MainWindow.Update.cs" Link="MainWindow.Update.cs" />
+    <Compile Include="..\..\MainWindow.xaml.cs" Link="MainWindow.xaml.cs" />
+    <Page Include="..\..\MainWindow.xaml" Link="MainWindow.xaml" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\core\AnyInk.Core.csproj" />
+    <ProjectReference Include="..\touch\AnyInk.Touch.csproj" />
+    <ProjectReference Include="..\geometry\AnyInk.Geometry.csproj" />
+    <ProjectReference Include="..\screen\AnyInk.Screen.csproj" />
+    <ProjectReference Include="..\dock\AnyInk.Dock.csproj" />
+    <ProjectReference Include="..\canvas\AnyInk.Canvas.csproj" />
+    <ProjectReference Include="..\..\ui\AnyInk.UI.csproj" />
+    <ProjectReference Include="..\platform\AnyInk.Platform.csproj" />
+    <ProjectReference Include="..\controls\AnyInk.Controls.csproj" />
+    <ProjectReference Include="..\windowsinput\AnyInk.WindowsInput.csproj" />
+    <ProjectReference Include="..\screenui\AnyInk.ScreenUi.csproj" />
+    <ProjectReference Include="..\resource\AnyInk.Resource.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="AnyInk" />
+  </ItemGroup>
+</Project>

@@ -116,7 +116,7 @@ public partial class MainWindow
             };
             card.Click += async (_, _) =>
             {
-                DiagnosticsLog.Artefact(
+                DiagSvc.Artefact(
                     ToolArtefact.RecentFileOpened, captured.Name);
                 await ActivateEntryAsync(captured);
             };
@@ -135,7 +135,7 @@ public partial class MainWindow
         {
             SyncGeometryButtons();
             GeometryPop.Visibility = Visibility.Visible;
-            DiagnosticsLog.Artefact(
+            DiagSvc.Artefact(
                 ToolArtefact.GeometryPanelOpened,
                 $"tool={_tool} geo={Canvas?.ActiveGeoTool}");
         }
@@ -160,7 +160,7 @@ public partial class MainWindow
         if (_closing) return;
         SaveCurrentSync();
         CaptureActiveTab();
-        var doc = DocumentService.CreateBlankLandscape();
+        var doc = Docs.CreateBlankLandscape();
         var tab = new DocumentTab
         {
             Doc = doc,
@@ -178,7 +178,7 @@ public partial class MainWindow
         _tabs.Add(tab);
         _activeTab = null;
         _ = ActivateTabAsync(tab);
-        DiagnosticsLog.Artefact(ToolArtefact.MathGridPageAdded,
+        DiagSvc.Artefact(ToolArtefact.MathGridPageAdded,
             $"start-screen axes={_mathGridAxes}");
     }
 }

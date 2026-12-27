@@ -275,13 +275,13 @@ public static class PptxLogic
     /// to stay sharp on a 1920 board at 2× zoom — the old flat
     /// 1600 px cap was the blur. Strong PCs keep more.</summary>
     public static double ImageSlideBudgetPx(bool weakPc) =>
-        weakPc ? 3840 : 6144;
+        3840; // one-path image budget for every PC
 
     /// <summary>Per-image decoded-pixel memory guard: one image
     /// may not exceed the weak page-render pixel budget
     /// (8 Mpx ≈ 32 MiB decoded), strong 24 Mpx.</summary>
     public static long ImagePixelBudget(bool weakPc) =>
-        weakPc ? 8_000_000 : 24_000_000;
+        8_000_000; // one-path
 
     /// <summary>Width an embedded image should be stored at:
     /// enough pixels for its on-slide display size (fraction
@@ -307,7 +307,7 @@ public static class PptxLogic
         double capByPixels = Math.Sqrt(
             (double)ImagePixelBudget(weakPc) * sourceWidth / sourceHeight);
         double cap = Math.Min(needed, capByPixels);
-        cap = Math.Min(cap, weakPc ? 4096 : 8192);
+        cap = Math.Min(cap, 4096); // one-path
         if (sourceWidth <= cap) return sourceWidth;
         return Math.Max(1, (int)Math.Round(cap));
     }

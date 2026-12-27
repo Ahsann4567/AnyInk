@@ -1,0 +1,35 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- AnyInk.Resource.Uhd.dll: separate large/UHD resource pack
+       (item 4, 2026-12-27). Full-size raster assets only
+       (2400px logos, 2048px icon, .ico frames to 256px);
+       theme/icons/logo artwork is identical to the default
+       pack, this set only carries larger rasters. Lazy-loaded
+       by name only on a UHD panel (IUhdResourceService);
+       default startup never loads it and a missing pack falls
+       back to AnyInk.Resource.dll. Ships beside AnyInk.exe
+       installed, inside portable single-file. -->
+  <PropertyGroup>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <LangVersion>latest</LangVersion>
+    <AssemblyName>AnyInk.Resource.Uhd</AssemblyName>
+    <RootNamespace>AhsAnnotate.ResourceUhd</RootNamespace>
+    <Product>AnyInk UHD resource pack</Product>
+    <Authors>AhsAn (Ahsanul Haque)</Authors>
+    <Company>AhsAn</Company>
+    <Copyright>Copyright (c) 2026 AhsAn (Ahsanul Haque)</Copyright>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)' == 'Release'">
+    <DebugType>none</DebugType><DebugSymbols>false</DebugSymbols>
+  </PropertyGroup>
+  <ItemGroup>
+    <Resource Include="..\..\Assets\logo.png" Link="Assets\logo.png" />
+    <Resource Include="..\..\Assets\logo-dark.png" Link="Assets\logo-dark.png" />
+    <Resource Include="..\..\Resources\logo\icon-2048.png" Link="Assets\icon.png" />
+    <Resource Include="..\..\Assets\pdf-v3.ico" Link="Assets\pdf-v3.ico" />
+    <Resource Include="..\..\Assets\project-v2.ico" Link="Assets\project-v2.ico" />
+  </ItemGroup>
+</Project>

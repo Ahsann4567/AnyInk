@@ -51,6 +51,9 @@ public sealed partial class PageCanvas
     private double _eraseFrameIntervalMs = 16.7;
     private double _eraseLastFrameMs = double.NaN;
     private bool _eraseMaskShown;
+    // Eraser segment evidence (item 2): dirty rect of the
+    // pending-path mask vs canvas, logged at session end.
+    private readonly WetInkSegmentStats _eraseStats = new();
     // Dirty-region mask: stroke visuals currently carrying the
     // preview mask (usually a handful near the pending path),
     // instead of the whole ink layer.
@@ -329,7 +332,7 @@ public sealed partial class PageCanvas
                     break;
                 case EraseResultKind.Error:
                     _eraseWorkerError = result.Error;
-                    ErrorLog.Append(result.Error!,
+                    DiagSvc.AppendError(result.Error!,
                         "PageCanvas erase worker");
                     break;
             }
@@ -363,7 +366,7 @@ public sealed partial class PageCanvas
             using var dc = visual.RenderOpen();
             if (_visualMembers.TryGetValue(visual, out var members))
                 foreach (var member in members)
-                    ExportService.DrawStrokeWpf(dc, member, 1.0);
+                    ExportSvc.DrawStrokeWpf(dc, member, 1.0);
         }
         _eraseFlushedSeq = Math.Max(_eraseFlushedSeq, _eraseAppliedSeq);
         PrunePendingEraseChunks();
@@ -414,6 +417,7 @@ public sealed partial class PageCanvas
     private void QueueErase(Point screenPos, double radiusDip, bool partial,
                             bool newPath = false)
     {
+        if (IsUnderToolbar(screenPos)) return;
         if (_eraseSnapshot == null)
             BeginEraseSession(partialOnly: partial);
         NoteInteraction(); // erasing: Linear scaling until settled
@@ -508,7 +512,7 @@ public sealed partial class PageCanvas
         double budget = EraseBudgetPolicy.BudgetMs(
             _erasePendingChunks.Count, _eraseCommitPending,
             _eraseFrameIntervalMs,
-            GraphicsInfo.Profile.EraseBudgetScale);
+            GraphicsSvc.Profile.EraseBudgetScale);
         ApplyEraseResults(budget, sw);
         FlushDirtyEraseVisuals(budget, sw);
         // Mask refresh only if the slice still has room (a
@@ -519,7 +523,7 @@ public sealed partial class PageCanvas
         if (_drag == DragMode.Erase || _palmActive)
             RefreshEraseOverlay();
         if (sw.Elapsed.TotalMilliseconds > 0)
-            DiagnosticsLog.EraserProcessed(
+            DiagSvc.EraserProcessed(
                 sw.Elapsed.TotalMilliseconds,
                 _erasePendingChunks.Count);
         if (_eraseWorkerError != null)
@@ -765,6 +769,11 @@ public sealed partial class PageCanvas
         }
         double dirtyArea = Math.Max(0, maxX - minX) *
                            Math.Max(0, maxY - minY);
+        _eraseStats.RecordSegment(
+            new WetInkSegmentLogic.SegmentRect(
+                minX, minY, maxX - minX, maxY - minY)
+                .Scaled(ViewScale),
+            ActualWidth, ActualHeight);
         double layerArea = PageSizePt.Width * PageSizePt.Height;
         if (_eraseMaskBounds == null ||
             !EraseMaskPolicy.UsePerVisualMask(
@@ -788,6 +797,12 @@ public sealed partial class PageCanvas
 
     private void ClearErasePreview()
     {
+        if (_eraseStats.HasEvidence)
+        {
+            DiagSvc.Log("wetink",
+                _eraseStats.Summary("page", "Eraser"));
+            _eraseStats.Reset();
+        }
         if (!_eraseMaskShown && _inkVisual.OpacityMask == null &&
             _eraseMaskedVisuals.Count == 0) return;
         _eraseMaskShown = false;
@@ -919,7 +934,7 @@ public sealed partial class PageCanvas
     private void EraseAt(Point screenPos)
     {
         _eraserPos = screenPos;
-        DiagnosticsLog.EraserSample(_erasePendingChunks.Count);
+        DiagSvc.EraserSample(_erasePendingChunks.Count);
         switch (EraserMode)
         {
             case EraserMode.ClearAll:

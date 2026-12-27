@@ -13,7 +13,8 @@ namespace AhsAnnotate.Services;
 /// (v0.7.14). Board verdict: a 3-finger palm-erase rub sometimes
 /// shrank the window instead of erasing — Windows read the rub as
 /// "swipe down = show desktop". The known HKCU switches (see
-/// <see cref="TouchGestureLogic.Values"/>) are forced to 0, originals
+/// <see cref="TouchGestureLogic.Values"/>) are forced to their
+/// disabled values, originals
 /// journaled to disk first, and restored exactly (value back, or
 /// deleted if it never existed) when the last holder releases, on
 /// app close, or on next start after a crash (stale journal).
@@ -150,37 +151,52 @@ public static class WindowsTouchGestures
     private static readonly Dictionary<IntPtr, GestureConfig[]?>
         GestureOriginals = new();
     private static readonly HashSet<IntPtr> EarlyApplied = new();
+    // FEEDBACK_TYPE 1..11: touch/pen contact, tap, double-tap,
+    // press-and-hold, right-tap, barrel + gesture press-and-tap
+    // visual feedback. Originals captured per window.
+    private static readonly Dictionary<IntPtr, bool?[]>
+        FeedbackOriginals = new();
 
     /// <summary>Early block from OnSourceInitialized: OS
     /// gesture messages are blocked for the main window from
     /// the start, not only after the first fullscreen toggle.
     /// Fullscreen exit must not restore this early block; app
     /// close Restore does. Policy-guarded, never throws.</summary>
-    public static bool ApplyEarly(HwndSource? source)
+    public static bool ApplyEarly(HwndSource? source) =>
+        ApplyEarly(source?.Handle ?? IntPtr.Zero);
+
+    /// <summary>IntPtr form for the Foundation gesture-block
+    /// service (interface carries no WPF types). Identical
+    /// behaviour: zero hwnd is the same logged no-op.</summary>
+    public static bool ApplyEarly(IntPtr hwnd)
     {
-        bool ok = Apply(source, "source-initialized");
-        if (ok && source != null)
+        bool ok = Apply(hwnd, "source-initialized");
+        if (ok && hwnd != IntPtr.Zero)
         {
-            lock (Gate) EarlyApplied.Add(source.Handle);
+            lock (Gate) EarlyApplied.Add(hwnd);
             DiagnosticsLog.Artefact(
                 Models.ToolArtefact.GestureConfigEarlyApplied,
-                $"hwnd={source.Handle}");
+                $"hwnd={hwnd}");
         }
         return ok;
     }
 
     /// <summary>Fullscreen-exit restore that preserves an
     /// early-applied block (LagFixPolicy).</summary>
-    public static bool RestoreOnFullscreenExit(HwndSource? source)
+    public static bool RestoreOnFullscreenExit(HwndSource? source) =>
+        RestoreOnFullscreenExit(source?.Handle ?? IntPtr.Zero);
+
+    /// <summary>IntPtr form; see ApplyEarly(IntPtr).</summary>
+    public static bool RestoreOnFullscreenExit(IntPtr hwnd)
     {
         bool early;
         lock (Gate)
-            early = source != null
-                    && EarlyApplied.Contains(source.Handle);
+            early = hwnd != IntPtr.Zero
+                    && EarlyApplied.Contains(hwnd);
         if (!Models.LagFixPolicy
                 .ShouldRestoreOnFullscreenExit(early))
             return true; // early block stays until app close
-        return Restore(source, "exit-fullscreen");
+        return Restore(hwnd, "exit-fullscreen");
     }
 
     /// <summary>Block OS gesture messages for this window
@@ -200,7 +216,11 @@ public static class WindowsTouchGestures
                     "Input");
                 return false;
             }
-            if (GestureOriginals.ContainsKey(hwnd)) return true;
+            if (GestureOriginals.ContainsKey(hwnd))
+            {
+                ApplyFeedbackOff(hwnd, reason);
+                return true;
+            }
             try
             {
                 GestureOriginals[hwnd] = CaptureGestureConfig(hwnd);
@@ -224,11 +244,21 @@ public static class WindowsTouchGestures
                         "unchanged", "Input");
                     return false;
                 }
+                var readback = CaptureGestureConfig(hwnd);
+                string verify = readback == null
+                    ? "readback unavailable"
+                    : string.Join(",", readback.Select(c =>
+                        $"id{c.Id}:want{c.Want}/block{c.Block}"));
                 ErrorLog.AppendInfo(
                     $"SetGestureConfig applied ({reason}) hwnd={hwnd}: " +
                     "all OS gesture messages blocked for this window " +
-                    "(trial; shell 3/4-finger swipes are a separate " +
-                    "path, registry switches still apply)", "Input");
+                    $"(verify {verify}; shell 3/4/5-finger swipes " +
+                    "are a separate path, registry switches still " +
+                    "apply)", "Input");
+                DiagnosticsLog.Log("gestures",
+                    $"SetGestureConfig applied ({reason}) " +
+                    $"hwnd={hwnd} verify {verify}");
+                ApplyFeedbackOff(hwnd, reason);
                 return true;
             }
             catch (Exception ex)
@@ -263,6 +293,7 @@ public static class WindowsTouchGestures
                 return false;
             GestureOriginals.Remove(hwnd);
             EarlyApplied.Remove(hwnd);
+            RestoreFeedback(hwnd, reason);
             try
             {
                 // Capture failed at Apply time: explicitly re-enable
@@ -305,12 +336,86 @@ public static class WindowsTouchGestures
                                string reason = "trial") =>
         Restore(source?.Handle ?? IntPtr.Zero, reason);
 
+    private static void ApplyFeedbackOff(IntPtr hwnd, string reason)
+    {
+        if (FeedbackOriginals.ContainsKey(hwnd)) return;
+        var originals = new bool?[11];
+        int verifiedOff = 0;
+        for (uint type = 1; type <= 11; type++)
+        {
+            try
+            {
+                uint size = 4; int value = 0;
+                if (GetWindowFeedbackSetting(hwnd, type, 0,
+                        ref size, ref value))
+                    originals[type - 1] = value != 0;
+                int off = 0;
+                if (SetWindowFeedbackSetting(hwnd, type, 0, 4, ref off))
+                {
+                    uint rs = 4; int read = -1;
+                    if (GetWindowFeedbackSetting(hwnd, type, 0,
+                            ref rs, ref read) && read == 0)
+                        verifiedOff++;
+                }
+            }
+            catch { /* older build: logged by count below */ }
+        }
+        FeedbackOriginals[hwnd] = originals;
+        DiagnosticsLog.Log("gestures",
+            $"window feedback off ({reason}) hwnd={hwnd} " +
+            $"verifiedOff={verifiedOff}/11");
+        ErrorLog.AppendInfo(
+            $"window feedback off ({reason}) hwnd={hwnd} " +
+            $"verifiedOff={verifiedOff}/11", "Input");
+    }
+
+    private static void RestoreFeedback(IntPtr hwnd, string reason)
+    {
+        if (!FeedbackOriginals.TryGetValue(hwnd, out var originals))
+            return;
+        FeedbackOriginals.Remove(hwnd);
+        int restored = 0;
+        for (uint type = 1; type <= 11; type++)
+        {
+            // Uncaptured original: re-enable (Windows default).
+            int value = originals[type - 1] == false ? 0 : 1;
+            try
+            {
+                if (SetWindowFeedbackSetting(hwnd, type, 0, 4,
+                        ref value))
+                    restored++;
+            }
+            catch { /* window may already be gone */ }
+        }
+        DiagnosticsLog.Log("gestures",
+            $"window feedback restored ({reason}) hwnd={hwnd} " +
+            $"restored={restored}/11");
+    }
+
+    [DllImport("user32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool SetWindowFeedbackSetting(
+        IntPtr hwnd, uint feedback, uint flags, uint size,
+        ref int config);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetWindowFeedbackSetting(
+        IntPtr hwnd, uint feedback, uint flags, ref uint size,
+        ref int config);
+
     /// <summary>Read the window's current per-gesture config so
     /// Restore can put it back exactly. Null on any failure.</summary>
     private static GestureConfig[]? CaptureGestureConfig(IntPtr hwnd)
     {
         try
         {
+            // Global config first (id 0): some builds reject
+            // the per-id array with win32Error=87.
+            var global = new[] { new GestureConfig { Id = 0 } };
+            if (GetGestureConfig(hwnd, 0, 1, global,
+                    (uint)Marshal.SizeOf<GestureConfig>()))
+                return global;
             var config = new[]
             {
                 new GestureConfig { Id = GidZoom },
@@ -347,27 +452,159 @@ public static class WindowsTouchGestures
         IntPtr hwnd, uint reserved, uint count,
         [In, Out] GestureConfig[] config, uint size);
 
+
+    /// <summary>Permanent opt-in block: writes ALL gesture
+    /// switches (every category — touchscreen, touchpad, edge,
+    /// press-and-hold, pen flicks, feedback, hot corners,
+    /// pen-workspace button) and does NOT restore them on
+    /// deactivate/close, so the disabled values are present at
+    /// sign-in (Windows caches them then — the temporary hold
+    /// alone could never bite). Off writes each value's enabled
+    /// default back (EnabledValue: Disable* corners 0,
+    /// GestureVisualization bitmask 31, Wisp modes 1, rest 1).
+    /// Every write is read back and logged per value; a
+    /// non-DWORD original is never overwritten and a
+    /// policy-locked value is skipped, both counted as not
+    /// verified. A choice made during a temporary hold is
+    /// folded into the journal so the hold's restore lands on
+    /// the permanent target instead of undoing it.
+    /// Honest limit: the shell may cache these until sign-out,
+    /// so 3/4/5-finger swipes can still fire this session; the
+    /// fullscreen snap-back (unchanged) covers the gap.
+    /// Essential pen/touch/pinch switches are never written
+    /// (TouchGestureLogic.ForbiddenNames). Never throws.</summary>
+    public static bool SetPermanentGestureBlock(bool off)
+    {
+        lock (Gate)
+        {
+            bool allOk = true;
+            var detail = new List<string>();
+            bool journalTouched = false;
+            foreach (var v in TouchGestureLogic.PermanentValues)
+            {
+                int target = TouchGestureLogic
+                    .PermanentTarget(v, off);
+                if (DeniedValueIds.Contains(v.Id))
+                {
+                    allOk = false;
+                    detail.Add($"{v.Name}:policy-locked skipped");
+                    continue;
+                }
+                try
+                {
+                    using var key = Registry.CurrentUser
+                        .CreateSubKey(v.KeyPath);
+                    if (key == null)
+                    {
+                        allOk = false;
+                        detail.Add($"{v.Name}:key unavailable");
+                        continue;
+                    }
+                    object? raw = key.GetValue(v.Name);
+                    if (raw != null && raw is not int)
+                    {
+                        // Never overwrite data we cannot put
+                        // back exactly (same rule as the hold).
+                        allOk = false;
+                        detail.Add(
+                            $"{v.Name}:non-DWORD original skipped");
+                        continue;
+                    }
+                    key.SetValue(v.Name, target,
+                                 RegistryValueKind.DWord);
+                    bool verified = key.GetValue(v.Name) is int got
+                                    && got == target;
+                    if (!verified) allOk = false;
+                    detail.Add(verified
+                        ? $"{v.Name}={target} verified"
+                        : $"{v.Name}:readback NOT {target}");
+                    if (verified && _journal != null)
+                        journalTouched |= TouchGestureLogic
+                            .ApplyPermanentToJournal(
+                                _journal, v, target);
+                }
+                catch (Exception ex) when (IsAccessDenied(ex))
+                {
+                    allOk = false;
+                    DeniedValueIds.Add(v.Id);
+                    detail.Add($"{v.Name}:policy-locked skipped");
+                }
+                catch (Exception ex)
+                {
+                    allOk = false;
+                    detail.Add($"{v.Name}:failed {ex.GetType().Name}");
+                }
+            }
+            if (journalTouched && _journal != null)
+            {
+                try { SaveJournal(_journal); }
+                catch (Exception ex)
+                {
+                    ErrorLog.Append(ex,
+                        "WindowsTouchGestures.PermanentJournal");
+                }
+            }
+            string summary =
+                $"permanent gesture block off={off} " +
+                $"categories={string.Join("+", TouchGestureLogic.Categories)} " +
+                $"verified={allOk}: {string.Join(", ", detail)}. " +
+                "Note: shell may apply only after sign-out; " +
+                "fullscreen snap-back covers this session.";
+            DiagnosticsLog.Log("gestures", summary);
+            ErrorLog.AppendInfo(summary, "Input");
+            BroadcastSettingChange();
+            return allOk;
+        }
+    }
+
     private static void DisableLocked(string reason)
     {
         // A journal already on disk (crash, then fullscreen again
         // before startup restore ran) holds the TRUE originals:
         // keep it, never overwrite with our own disabled values.
         _journal = LoadJournal() ?? CaptureOriginals();
+        // Journal from an older build may lack newer switches:
+        // capture those originals now (untouched so far) and
+        // merge, so every known switch is covered this hold.
+        var knownIds = _journal
+            .Select(e => e.KeyPath + "\\" + e.Name).ToHashSet();
+        foreach (var extra in CaptureOriginals())
+            if (!knownIds.Contains(extra.KeyPath + "\\" + extra.Name))
+                _journal.Add(extra);
         SaveJournal(_journal); // on disk BEFORE touching registry
         var changed = new List<string>();
+        var verified = new List<string>();
         foreach (var e in _journal)
         {
             string id = e.KeyPath + "\\" + e.Name;
+            if (e.Unsupported)
+            {
+                e.Changed = false;
+                verified.Add($"{e.Name}:unsupported-original skipped");
+                continue;
+            }
             if (DeniedValueIds.Contains(id)) { e.Changed = false; continue; }
+            int target = TouchGestureLogic.Find(e.KeyPath, e.Name)
+                ?.DisabledValue ?? TouchGestureLogic.DisabledValue;
             try
             {
                 using var key = Registry.CurrentUser.CreateSubKey(e.KeyPath)
                     ?? throw new InvalidOperationException(
                         "Registry key could not be created: " + e.KeyPath);
-                key.SetValue(e.Name, TouchGestureLogic.DisabledValue,
-                             RegistryValueKind.DWord);
-                e.Changed = true;
-                changed.Add(e.Name);
+                key.SetValue(e.Name, target, RegistryValueKind.DWord);
+                // Read back: only a verified 0 counts as
+                // applied (policy/driver may silently revert).
+                object? applied = key.GetValue(e.Name);
+                e.Changed = applied is int av && av == target;
+                if (e.Changed)
+                {
+                    changed.Add(e.Name);
+                    verified.Add(
+                        $"{e.Name}:{(e.Existed ? e.Value.ToString() : "absent")}->{target} verified");
+                }
+                else
+                    verified.Add(
+                        $"{e.Name}:readback={(applied?.ToString() ?? "absent")} NOT applied");
             }
             catch (Exception ex) when (IsAccessDenied(ex))
             {
@@ -389,14 +626,15 @@ public static class WindowsTouchGestures
         }
         else SaveJournal(_journal);
         if (changed.Count > 0) BroadcastSettingChange();
-        ErrorLog.AppendInfo(
+        string summary =
             $"touch gestures disabled ({reason}): " +
-            (changed.Count == 0
+            (verified.Count == 0
                 ? "no switch could be changed"
-                : string.Join(", ", changed.Select(n => n + "=0"))) +
+                : string.Join(", ", verified)) +
             ". Note: some Windows builds apply this only after " +
-            "sign-out; fullscreen snap-back covers this session.",
-            "Input");
+            "sign-out; fullscreen snap-back covers this session.";
+        ErrorLog.AppendInfo(summary, "Input");
+        DiagnosticsLog.Log("gestures", summary);
     }
 
     private static void RestoreLocked(string reason)
@@ -410,6 +648,7 @@ public static class WindowsTouchGestures
             // Never-changed (policy-locked) values need no restore.
             // Legacy journals have Changed=false throughout; those
             // entries are attempted once below via the fallback.
+            if (e.Unsupported) continue;
             if (!e.Changed && _journal.Any(x => x.Changed)) continue;
             string id = e.KeyPath + "\\" + e.Name;
             if (DeniedValueIds.Contains(id)) continue;
@@ -421,7 +660,17 @@ public static class WindowsTouchGestures
                     key.SetValue(e.Name, e.Value, RegistryValueKind.DWord);
                 else
                     key.DeleteValue(e.Name, throwOnMissingValue: false);
-                restored++;
+                object? back = key.GetValue(e.Name);
+                bool okBack = e.Existed
+                    ? back is int bv && bv == e.Value
+                    : back == null;
+                if (okBack) restored++;
+                else if (e.Changed) failed.Add(id);
+                DiagnosticsLog.Log("gestures",
+                    $"restore {e.Name} -> " +
+                    $"{(e.Existed ? e.Value.ToString() : "absent")} " +
+                    $"readback={(back?.ToString() ?? "absent")} " +
+                    $"verified={okBack}");
             }
             catch (Exception ex) when (IsAccessDenied(ex))
             {
@@ -454,7 +703,11 @@ public static class WindowsTouchGestures
         }
         if (restored > 0) BroadcastSettingChange();
         ErrorLog.AppendInfo(
-            $"touch gestures restored to originals ({reason})", "Input");
+            $"touch gestures restored to originals ({reason}) " +
+            $"verified={restored} failed={failed.Count}", "Input");
+        DiagnosticsLog.Log("gestures",
+            $"restored ({reason}) verified={restored} " +
+            $"failed={failed.Count}");
     }
 
     private static bool IsAccessDenied(Exception ex) =>
@@ -486,6 +739,7 @@ public static class WindowsTouchGestures
                 Name = v.Name,
                 Existed = raw is int,
                 Value = raw is int i ? i : 0,
+                Unsupported = raw != null && raw is not int,
             });
         }
         return entries;
@@ -516,14 +770,28 @@ public static class WindowsTouchGestures
     // it immediately, others still want sign-out (logged above).
     private static void BroadcastSettingChange()
     {
+        // Fire-and-forget: 7 shell broadcasts can each wait up
+        // to 200ms on a hung window — that wait must never sit
+        // on opening, deactivation or closing.
+        _ = Task.Run(() =>
+        {
         try
         {
             SendMessageTimeout(HWND_BROADCAST, WM_SETTINGCHANGE,
                 IntPtr.Zero, "Policy", SMTO_ABORTIFHUNG, 200, out _);
             SendMessageTimeout(HWND_BROADCAST, WM_SETTINGCHANGE,
                 IntPtr.Zero, "intl", SMTO_ABORTIFHUNG, 200, out _);
+            SendMessageTimeout(HWND_BROADCAST, WM_SETTINGCHANGE,
+                IntPtr.Zero, "PrecisionTouchPad",
+                SMTO_ABORTIFHUNG, 200, out _);
+            foreach (string area in new[]
+                     { "Touch", "Pen", "Cursors", "EdgeUI",
+                       "PenWorkspace" })
+                SendMessageTimeout(HWND_BROADCAST, WM_SETTINGCHANGE,
+                    IntPtr.Zero, area, SMTO_ABORTIFHUNG, 200, out _);
         }
         catch { /* best effort */ }
+        });
     }
 
     private const int WM_SETTINGCHANGE = 0x001A;

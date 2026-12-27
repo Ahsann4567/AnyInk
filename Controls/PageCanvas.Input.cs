@@ -163,18 +163,18 @@ public sealed partial class PageCanvas
     {
         switch (_drag)
         {
-            case DragMode.SelectMove or DragMode.SelectScale
+            case DragMode.SelectMove or DragMode.SelectScale or DragMode.SelectFree
                 or DragMode.SelectRotate or DragMode.TableLine:
                 FinishTransformDrag();
                 break;
             case DragMode.SelectRect:
                 CancelOverlayPaint();
-                DiagnosticsLog.Artefact(ToolArtefact.SelectCancelled, "kind=Rectangle reason=secondFinger");
+                DiagSvc.Artefact(ToolArtefact.SelectCancelled, "kind=Rectangle reason=secondFinger");
                 break;
             case DragMode.SelectLasso:
                 CancelOverlayPaint();
                 _lassoPoints.Clear();
-                DiagnosticsLog.Artefact(ToolArtefact.SelectCancelled, "kind=Lasso reason=secondFinger");
+                DiagSvc.Artefact(ToolArtefact.SelectCancelled, "kind=Lasso reason=secondFinger");
                 break;
             case DragMode.Shape:
                 _liveStroke = null; // cancel the half-drawn shape
@@ -392,7 +392,18 @@ public sealed partial class PageCanvas
     // stroke / palm session is live, later contacts still register
     // wherever they land (second finger = palm erase proof).
     private bool InkToolActiveAt(Point pos) =>
-        PalmLogic.IsInkTool(Tool)
+        (PalmLogic.IsInkTool(Tool)
+         // Palm over a selection (Select/Lasso/Shapes): track
+         // pointers so 3+ near contacts erase instead of the
+         // first finger dragging a handle and shrinking the
+         // selection (tester point 3, fingers-as-stylus path).
+         || (Tool is ToolKind.Select or ToolKind.Lasso
+                 or ToolKind.Shapes
+             && PalmEraseEnabled
+             && (HasSelection || _inkPointers.Count > 0
+                 || _drag is DragMode.SelectMove
+                     or DragMode.SelectScale or DragMode.SelectFree
+                     or DragMode.SelectRotate)))
         && (GeometryAllowsInkAt(pos)
             || _touchWriting || _inkPointers.Count > 0)
         && !_realPenDown && !PageSwapPending;
@@ -439,11 +450,20 @@ public sealed partial class PageCanvas
                  force: true);
         if (_inkPointers.IsPalm)
         {
+            DiagSvc.Log("palm-formula",
+                $"single-owner palm cluster pointers=" +
+                $"{_inkPointers.Count} size={contactSize:0} " +
+                (contactSize > 0
+                    ? "path=size"
+                    : "path=cluster-fallback-no-width"));
             BeginInkPalm(alwaysDiscard: false);
             return true;
         }
         if (_inkPointers.IsTwoFinger)
         {
+            DiagSvc.Log("palm-formula",
+                "single-owner second finger ignored " +
+                "(two-finger eraser removed)");
             EnterTwoFingerInert(discardZigzag: false);
             return true;
         }
@@ -463,14 +483,20 @@ public sealed partial class PageCanvas
         LogInput($"twoFinger inert pointers={_inkPointers.Count}" +
                  $"[{string.Join(",", _inkPointers.Keys)}] " +
                  $"discardZigzag={discardZigzag}", force: true);
+        // Young stroke = palm landing scribble: discard, so
+        // finger1->finger2->finger3 never commits stray ink
+        // outside the erased area. Established stroke commits.
+        bool young = (DateTime.UtcNow - _liveStrokeStartedUtc)
+                     .TotalMilliseconds < 1200;
         if (_touchWriting)
         {
-            if (discardZigzag) CancelTouchInk();
-            else EndTouchInk(); // commit, never discard on mistouch
+            if (discardZigzag || young) CancelTouchInk();
+            else EndTouchInk();
         }
         else if (_drag == DragMode.Draw)
         {
-            if (discardZigzag) { _liveStroke = null; ClearLiveInk(); }
+            if (discardZigzag || young)
+            { _liveStroke = null; ClearLiveInk(); }
             else FinishLiveStroke();
             _drag = DragMode.None;
             _pointerOwner.Release();
@@ -479,8 +505,13 @@ public sealed partial class PageCanvas
         // finish it (one undo) instead of leaving it live under
         // the inert pair.
         if (_drag is DragMode.TableLine or DragMode.SelectMove
-                or DragMode.SelectScale or DragMode.SelectRotate)
-            EndDragForSecondFinger();
+                or DragMode.SelectScale or DragMode.SelectFree or DragMode.SelectRotate)
+        {
+            CancelTransformDrag(); // restore, never shrink-commit
+            _drag = DragMode.None;
+            _touchEditing = false;
+            _pointerOwner.Release();
+        }
         _inkTwoFingerInert = true;
         _touchId = null;
         _touchVelocity = new Vector(0, 0);
@@ -526,13 +557,9 @@ public sealed partial class PageCanvas
         }
         if (_inkPointers.IsTwoFinger)
         {
-            // 2-finger rub (v0.7.15): both fingers travelled
-            // together = duster. Landing/mistouch alone (one
-            // finger still, or neither travelled) stays inert.
-            if (_inkPointers.TwoFingerRubQualified())
-                BeginInkPalm(alwaysDiscard: false);
-            else
-                EnterTwoFingerInert(discardZigzag: false);
+            // Two fingers NEVER erase (2026-12-27): inert pair
+            // until a third contact forms the palm cluster.
+            EnterTwoFingerInert(discardZigzag: false);
             return true;
         }
         return _inkPalmSuppressed || _inkTwoFingerInert;
@@ -616,8 +643,13 @@ public sealed partial class PageCanvas
             _pointerOwner.Release();
         }
         if (_drag is DragMode.TableLine or DragMode.SelectMove
-                or DragMode.SelectScale or DragMode.SelectRotate)
-            EndDragForSecondFinger();
+                or DragMode.SelectScale or DragMode.SelectFree or DragMode.SelectRotate)
+        {
+            CancelTransformDrag();
+            _drag = DragMode.None;
+            _touchEditing = false;
+            _pointerOwner.Release();
+        }
         _inkPalmActive = true;
         _inkPalmSuppressed = false;
         _inkTwoFingerInert = false;
@@ -633,6 +665,10 @@ public sealed partial class PageCanvas
         BeginEraseSession(partialOnly: true);
         _lastPalmActivityUtc = DateTime.UtcNow;
         _palmPos = new Point(cx, cy);
+        _palmRub.Reset(cx, cy, NowMs);
+        _palmRubLogged = false;
+        DiagSvc.Log("palm",
+            $"palmCluster pointers={_inkPointers.Count} tool={Tool}");
         WritingStarted?.Invoke(this, EventArgs.Empty);
         PalmEraseStep();
     }
@@ -643,6 +679,8 @@ public sealed partial class PageCanvas
     /// every later finger a "second contact" with no ink.</summary>
     public void ResetTouchInput(bool commitLive = true)
     {
+        if (commitLive) EndAllMultiTouch();
+        else { _multi.Clear(); _multiAlias.Clear(); PaintMultiNow(); }
         if (_palmActive) EndPalmErase(force: true);
         else _palm.Reset();
         _palmResetTimer.Stop();
@@ -669,14 +707,14 @@ public sealed partial class PageCanvas
             }
         }
         if (_drag is DragMode.TableLine or DragMode.SelectMove
-                or DragMode.SelectScale or DragMode.SelectRotate)
+                or DragMode.SelectScale or DragMode.SelectFree or DragMode.SelectRotate)
         {
             FinishTransformDrag();
             _drag = DragMode.None;
         }
         if (_drag is DragMode.SelectRect or DragMode.SelectLasso)
         {
-            DiagnosticsLog.Artefact(ToolArtefact.SelectCancelled,
+            DiagSvc.Artefact(ToolArtefact.SelectCancelled,
                 $"kind={_drag} reason=reset");
             CancelOverlayPaint();
             _lassoPoints.Clear();
@@ -694,6 +732,8 @@ public sealed partial class PageCanvas
         _stylusDown = false;
         _realPenDown = false;
         _pointerOwner.Release();
+        _palmRub.Clear();
+        ReleaseCanvasCapture(clearOwner: true);
         _swipeGate.Lift();
     }
 
@@ -716,7 +756,7 @@ public sealed partial class PageCanvas
         string inkKeys = string.Join(",", _inkPointers.Keys);
         bool inkPalm = _inkPalmActive, stylus = _stylusDown;
         bool realPen = _realPenDown, swap = PageSwapPending;
-        ErrorLog.AppendInfoLazy(() =>
+        DiagSvc.AppendInfoLazy(() =>
             $"input {what}: owner={owner} drag={drag} " +
             $"tool={tool} geo={geo} touches={touches}/{contacts} " +
             $"touchWriting={tw}/{twId} " +

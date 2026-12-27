@@ -25,6 +25,8 @@ public sealed partial class PageCanvas
 
     public void SetPage(BitmapSource? image, Size pageSizePt, IReadOnlyList<Stroke> strokes)
     {
+        // Multitouch writers commit on the OLD page first.
+        EndAllMultiTouch();
         // Page swap mid-drain: finish the erase on the old page
         // first so its undo/autosave land on the right page.
         if (_eraseSnapshot != null)
@@ -83,6 +85,7 @@ public sealed partial class PageCanvas
         var clamped = ClampedOffset(ViewOffset);
         if (clamped != ViewOffset) ViewOffset = clamped;
         SyncBaseTransform();
+        ApplyToolbarClip();
         InvalidateVisual();
     }
 
@@ -209,14 +212,14 @@ public sealed partial class PageCanvas
     private void QueueSupersampleUpgrade(Stroke stroke)
     {
         if (!InkPolishEnabled) return;
-        if (GraphicsInfo.Profile.InkSupersampleFactor(
-                GraphicsInfo.Tier) <= 1)
+        if (GraphicsSvc.Profile.InkSupersampleFactor(
+                GraphicsSvc.Tier) <= 1)
             return; // weak PC / Tier 0: vector is the final quality
         _pendingSupersample.Add(stroke);
         _supersampleTimer ??= new DispatcherTimer();
         _supersampleTimer.Stop();
         _supersampleTimer.Interval = TimeSpan.FromMilliseconds(
-            GraphicsInfo.Profile.SupersampleUpgradeDelayMs);
+            GraphicsSvc.Profile.SupersampleUpgradeDelayMs);
         _supersampleTimer.Tick -= SupersampleUpgradeTick;
         _supersampleTimer.Tick += SupersampleUpgradeTick;
         _supersampleTimer.Start();
@@ -229,10 +232,11 @@ public sealed partial class PageCanvas
             || LagFixPolicy.WheelRecentlyActive(
                 (DateTime.UtcNow - _lastWheelUtc).TotalMilliseconds);
         if (inertiaWheel && _pendingSupersample.Count > 0)
-            Services.DiagnosticsLog.ArtefactCount(
+            DiagSvc.ArtefactCount(
                 ToolArtefact.SupersampleBlockedInertiaWheel);
         if (!PerfPolicy.CanUpgradeSupersample(
-                dragActive: _drag != DragMode.None,
+                dragActive: _drag != DragMode.None
+                    || MultiTouchActive,
                 eraseActive: _eraseSnapshot != null,
                 inertiaActive: _inertiaTimer.IsEnabled,
                 wheelActive: LagFixPolicy.WheelRecentlyActive(
@@ -243,13 +247,13 @@ public sealed partial class PageCanvas
             if (_pendingSupersample.Count > 0)
             {
                 _supersampleTimer!.Interval = TimeSpan.FromMilliseconds(
-                    GraphicsInfo.Profile.SupersampleUpgradeDelayMs);
+                    GraphicsSvc.Profile.SupersampleUpgradeDelayMs);
                 _supersampleTimer.Start();
             }
             return;
         }
         var batch = _pendingSupersample
-            .Take(GraphicsInfo.Profile.SupersampleUpgradeBatch).ToList();
+            .Take(GraphicsSvc.Profile.SupersampleUpgradeBatch).ToList();
         foreach (var st in batch) _pendingSupersample.Remove(st);
         // Only strokes still on the page with a sole visual:
         // shared erase visuals keep vector until a full rebuild
@@ -266,7 +270,7 @@ public sealed partial class PageCanvas
         if (_pendingSupersample.Count > 0)
         {
             _supersampleTimer!.Interval = TimeSpan.FromMilliseconds(
-                GraphicsInfo.Profile.SupersampleUpgradeBatchDelayMs);
+                GraphicsSvc.Profile.SupersampleUpgradeBatchDelayMs);
             _supersampleTimer.Start();
         }
     }
@@ -464,7 +468,7 @@ public sealed partial class PageCanvas
         // the new one (view changes mid-stroke are rare — pan/zoom
         // while writing — so this O(n) once is fine).
         if (_drag == DragMode.Draw && _liveStroke != null &&
-            _liveInkVisual.Children.Count > 0)
+            _liveInkVisual.Children.Count > 1)
         {
             ClearLiveInk();
             AppendLiveInk();
@@ -577,17 +581,17 @@ public sealed partial class PageCanvas
         // to learn bounds, so on Tier 0 every stroke was outlined
         // twice per rebuild on exactly the weak PCs it protects.
         if (supersample &&
-            GraphicsInfo.Profile.InkSupersampleFactor(
-                GraphicsInfo.Tier) > 1 &&
+            GraphicsSvc.Profile.InkSupersampleFactor(
+                GraphicsSvc.Tier) > 1 &&
             _inkBitmapPixels <
-                GraphicsInfo.Profile.InkBitmapBudgetPixels)
+                GraphicsSvc.Profile.InkBitmapBudgetPixels)
         {
             var raster = SupersampledInk.TryRender(
-                dc => ExportService.DrawStrokeWpf(dc, stroke, 1.0),
+                dc => ExportSvc.DrawStrokeWpf(dc, stroke, 1.0),
                 InkDisplayScale, out long pixels,
-                budgetPixels: GraphicsInfo.Profile.InkBitmapBudgetPixels - _inkBitmapPixels);
+                budgetPixels: GraphicsSvc.Profile.InkBitmapBudgetPixels - _inkBitmapPixels);
             if (raster != null && _inkBitmapPixels + pixels <=
-                    GraphicsInfo.Profile.InkBitmapBudgetPixels)
+                    GraphicsSvc.Profile.InkBitmapBudgetPixels)
             {
                 _inkBitmapPixels += pixels;
                 _visualPixels[raster] = pixels;
@@ -597,7 +601,7 @@ public sealed partial class PageCanvas
         }
         var visual = new DrawingVisual();
         using var dc = visual.RenderOpen();
-        ExportService.DrawStrokeWpf(dc, stroke, 1.0);
+        ExportSvc.DrawStrokeWpf(dc, stroke, 1.0);
         return visual;
     }
 

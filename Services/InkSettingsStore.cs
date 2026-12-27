@@ -13,9 +13,10 @@ namespace AhsAnnotate.Services;
 public sealed class InkSettings
 {
     public List<string> Palette { get; set; } = InkPalette.NormalizePalette(null);
-    public int PenSlot { get; set; }
+    public int PenSlot { get; set; } = InkPalette.DefaultPenSlot;
     public int HighlighterSlot { get; set; } = 1;
-    public string PenColor { get; set; } = InkPalette.DefaultFrontColors[0];
+    public string PenColor { get; set; } =
+        InkPalette.DefaultFrontColors[InkPalette.DefaultPenSlot];
     public string HighlighterColor { get; set; } = InkPalette.DefaultFrontColors[1];
     /// <summary>Custom (non-slot) colours: picking wheel/hex/eyedropper
     /// sets these, never the main five.</summary>
@@ -54,6 +55,10 @@ public sealed class InkSettings
     /// with the same 2.0 default for every pen. Saved pre-v0.7.4
     /// thickness resets once to 2.0; slider choices after kept.</summary>
     public bool FixedThicknessPresets { get; set; }
+    /// <summary>One-time: inherited near-white pen colour
+    /// (old default, invisible on white pages) migrates to
+    /// blue once; an explicit white pick afterwards sticks.</summary>
+    public bool PenColorVisibleDefault { get; set; }
     /// <summary>One-time marker for the 1/2/3 front-three presets
     /// (default middle 2, same for every pen/brush): settings saved
     /// under the old 1.5/2.0/2.5 presets reset once to the middle
@@ -104,13 +109,42 @@ public sealed class InkSettings
     /// default, teacher opts in from the eraser options.</summary>
     public bool ThumbEraserEnabled { get; set; }
     /// <summary>Settings toggles (teacher/PC choice, persisted):
-    /// two-finger palm erase, diagnostics log, neighbour-page
+    /// palm-cluster erase, diagnostics log, neighbour-page
     /// prefetch (off saves RAM/CPU on weak PCs), idle ink polish
     /// (supersample upgrade; off keeps plain vector ink).</summary>
     public bool PalmEraseEnabled { get; set; } = true;
+    /// <summary>Multitouch multi-pen mode: off = normal
+    /// palm-cluster erase; on = per-contact ink + palm-area
+    /// eraser. Off by default.</summary>
+    public bool MultiTouchEnabled { get; set; }
+    /// <summary>Permanent Windows 3/4-finger gesture block on
+    /// this PC (opt-in; needs one sign-out to apply, because
+    /// Windows caches the shell setting at sign-in).</summary>
+    public bool WinGesturesOffPermanent { get; set; }
     public bool DiagnosticsEnabled { get; set; } = true;
     public bool PrefetchEnabled { get; set; } = true;
     public bool InkPolishEnabled { get; set; } = true;
+    /// <summary>Own D3D ink surface (separate ink layer,
+    /// background-thread segment rendering). Default OFF
+    /// until a board A/B verdict: the proven WPF retained-
+    /// visual path stays default; turning it on is the board
+    /// test, and any device failure falls back automatically.</summary>
+    public bool D3DInkEnabled { get; set; }
+    /// <summary>Board type for raw HID palm decision:
+    /// Auto (app decides per board from device identity/caps/
+    /// width range) / Ir / Capacitive. Default Auto; the
+    /// teacher never has to supply both boards' information.</summary>
+    public string BoardTypeMode { get; set; } = "Auto";
+    /// <summary>Plug-in feature modules the teacher disabled
+    /// in Settings (module ids). Built-ins are enabled unless
+    /// listed here; a missing/broken module never crashes
+    /// the core.</summary>
+    public List<string> DisabledPluginModules { get; set; } = new();
+    /// <summary>External plug-in DLLs the teacher explicitly
+    /// consented to in Settings, as "filename.dll|sha256"
+    /// keys. Empty = no external DLL is ever loaded; a
+    /// replaced DLL (different hash) needs fresh consent.</summary>
+    public List<string> ConsentedPluginModules { get; set; } = new();
     /// <summary>Theme: Light / Dark / System (follow Windows).</summary>
     public string ThemeMode { get; set; } = "Light";
 
@@ -174,6 +208,31 @@ public sealed class InkSettings
         StampSize = InkPalette.ClampStampSize(StampSize);
         TextSize = TextAnnotationModule.ClampSize(TextSize);
         ThemeMode = ThemeModule.Parse(ThemeMode).ToString();
+        BoardTypeMode = BoardTypeMode?.Trim().ToLowerInvariant() switch
+        {
+            "ir" => "Ir",
+            "capacitive" => "Capacitive",
+            _ => "Auto",
+        };
+        DisabledPluginModules = (DisabledPluginModules ?? new())
+            .Where(id => !string.IsNullOrWhiteSpace(id))
+            .Select(id => id.Trim())
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .Take(128).ToList();
+        ConsentedPluginModules = (ConsentedPluginModules ?? new())
+            .Where(key => !string.IsNullOrWhiteSpace(key))
+            .Select(key => key.Trim().ToLowerInvariant())
+            .Distinct(StringComparer.Ordinal)
+            .Take(128).ToList();
+        if (!PenColorVisibleDefault
+            && InkPalette.IsNearWhite(PenColor))
+        {
+            PenSlot = InkPalette.DefaultPenSlot;
+            PenColor = Palette[PenSlot];
+            if (InkPalette.IsNearWhite(PenColor))
+                PenColor = InkPalette.DefaultFrontColors[
+                    InkPalette.DefaultPenSlot];
+        }
         return this;
     }
 }

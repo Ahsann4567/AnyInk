@@ -42,6 +42,10 @@ public partial class MainWindow
         public Point ViewOffset { get; set; }
         public bool HasView { get; set; }
         public ViewMode Mode { get; set; } = ViewMode.FitWidth;
+        /// <summary>Ink/pages changed since last successful
+        /// autosave (changed-only close: clean tabs are not
+        /// rewritten at close).</summary>
+        public bool AutosaveDirty { get; set; }
 
         public string Key => TabLogic.KeyFor(
             ProjectPath != null && Entry == null
@@ -80,6 +84,7 @@ public partial class MainWindow
         _activeTab.ViewOffset = Canvas.ViewOffset;
         _activeTab.HasView = true;
         _activeTab.Mode = _mode;
+        _activeTab.AutosaveDirty = _autosaveDirty;
     }
 
     private void LoadTabFields(DocumentTab tab)
@@ -92,6 +97,7 @@ public partial class MainWindow
         _redo = tab.Redo;
         _activeEntry = tab.Entry;
         _mode = tab.Mode;
+        _autosaveDirty = tab.AutosaveDirty;
     }
 
     private DocumentTab? FindTabFor(string path)
@@ -161,9 +167,7 @@ public partial class MainWindow
         try
         {
             await RenderCurrentPageAsync();
-            _ = Dispatcher.BeginInvoke(
-                System.Windows.Threading.DispatcherPriority.Background,
-                () => { if (ReferenceEquals(tab.Doc, _doc)) BuildThumbnails(); });
+            // Thumbnails deferred until panel opens (Count_Click).
             if (_pendingTabView is { } pending)
             {
                 // Swap already happened without consuming it (cached page):
@@ -179,17 +183,23 @@ public partial class MainWindow
         SaveSession();
     }
 
+    /// <summary>One place for document button state
+    /// (audit fix): export/save are open AND export-module
+    /// enabled; nothing else sets these buttons directly.</summary>
     private void UpdateDocButtons()
     {
         bool open = _doc != null;
-        ExportPdfBtn.IsEnabled = open;
-        if (ExportPdfMenuBtn != null) ExportPdfMenuBtn.IsEnabled = open;
-        ExportPngBtn.IsEnabled = open;
-        
-        
-        if (AddPageToolbarBtn != null) AddPageToolbarBtn.IsEnabled = open;
-        if (SaveProjectBtn != null) SaveProjectBtn.IsEnabled = open;
-        if (SaveProjectAsBtn != null) SaveProjectAsBtn.IsEnabled = open;
+        bool export = open && ExportModuleEnabled;
+        if (ExportPdfBtn != null) ExportPdfBtn.IsEnabled = export;
+        if (ExportPdfMenuBtn != null)
+            ExportPdfMenuBtn.IsEnabled = export;
+        if (ExportPngBtn != null) ExportPngBtn.IsEnabled = export;
+        if (AddPageToolbarBtn != null)
+            AddPageToolbarBtn.IsEnabled = open;
+        if (SaveProjectBtn != null)
+            SaveProjectBtn.IsEnabled = export;
+        if (SaveProjectAsBtn != null)
+            SaveProjectAsBtn.IsEnabled = export;
     }
 
     /// <summary>Any open tab with annotations/page changes?
@@ -214,26 +224,36 @@ public partial class MainWindow
         _appClosePromptRunning = true;
         try
         {
-            SaveCurrentSync();
+            // Prompt first, saves in background: sync fsync of
+            // every tab before the popup was the close hang.
+            // Final close writes active + dirty background tabs
+            // in the background and only then exits.
+            SaveCurrentBackground();
             CaptureActiveTab();
             foreach (var tab in _tabs.ToList())
             {
-                SaveTabAutosave(tab);
-                if (!PageSequence.CloseSavePromptNeeded(
+                // Export module disabled: no .ink prompt
+                // (autosave still protects the ink).
+                if (!ExportModuleEnabled
+                    || !PageSequence.CloseSavePromptNeeded(
                         tab.Strokes.Count, tab.Pages,
                         tab.Doc.PageCount))
                     continue;
-                var answer = MessageBox.Show(this,
+                Activate();
+                DiagSvc.Info("close",
+                    $"prompt shown tab={tab.Doc.DisplayName}");
+                var answer = Controls.InAppDialog.ShowYesNoCancel(this,
                     $"Save \u201c{tab.Doc.DisplayName}\u201d as an " +
                     "editable .ink file before closing AnyInk?\n\n" +
                     "Yes \u2014 choose where to save the .ink file.\n" +
                     "No \u2014 close without a .ink file. " +
                     AutosaveAssurance() + "\n" +
                     "Cancel \u2014 keep AnyInk open.",
-                    "AnyInk \u2014 save as .ink?",
-                    MessageBoxButton.YesNoCancel,
-                    MessageBoxImage.Question);
-                if (answer == MessageBoxResult.Cancel) return;
+                    "AnyInk \u2014 save as .ink?");
+                DiagSvc.Info("close",
+                    $"prompt answer={answer}");
+                if (answer == MessageBoxResult.Cancel)
+                { _allowAppClose = false; return; }
                 if (answer == MessageBoxResult.Yes)
                 {
                     if (!ReferenceEquals(tab, _activeTab))
@@ -255,7 +275,8 @@ public partial class MainWindow
         }
         catch (Exception ex)
         {
-            ErrorLog.Append(ex, "PromptSaveInkBeforeAppClose");
+            _allowAppClose = false;
+            DiagSvc.AppendError(ex, "PromptSaveInkBeforeAppClose");
         }
         finally
         {
@@ -290,19 +311,19 @@ public partial class MainWindow
         // PDF: ask about saving an editable .ink file. Yes =
         // .ink save dialog, No = close (autosave remains),
         // Cancel = stay. No annotations/changes = no popup.
-        if (PageSequence.CloseSavePromptNeeded(
+        if (ExportModuleEnabled
+            && PageSequence.CloseSavePromptNeeded(
                 tab.Strokes.Count, tab.Pages, tab.Doc.PageCount))
         {
-            var answer = MessageBox.Show(this,
+            Activate();
+            var answer = Controls.InAppDialog.ShowYesNoCancel(this,
                 $"Save “{tab.Doc.DisplayName}” as an editable " +
                 ".ink file before closing?\n\n" +
                 "Yes — choose where to save the .ink file.\n" +
                 "No — close without a .ink file. " +
                 AutosaveAssurance() + "\n" +
                 "Cancel — keep it open.",
-                "AnyInk — save as .ink?",
-                MessageBoxButton.YesNoCancel,
-                MessageBoxImage.Question);
+                "AnyInk — save as .ink?");
             if (answer == MessageBoxResult.Cancel) return; // stay
             if (answer == MessageBoxResult.Yes)
             {
@@ -495,7 +516,7 @@ public partial class MainWindow
         if (_closing) return;
         SaveCurrentSync();
         CaptureActiveTab();
-        var doc = DocumentService.CreateBlankLandscape();
+        var doc = Docs.CreateBlankLandscape();
         var tab = new DocumentTab
         {
             Doc = doc,
@@ -535,6 +556,12 @@ public partial class MainWindow
     private async Task<bool> SaveProjectAsync(bool saveAs)
     {
         if (_doc == null || _activeTab == null) return false;
+        if (!ExportModuleEnabled)
+        {
+            DiagSvc.Log("plugin",
+                "save .ink blocked: export module disabled");
+            return false;
+        }
         string? path = !saveAs ? _activeTab.ProjectPath : null;
         if (path == null)
         {
@@ -543,8 +570,8 @@ public partial class MainWindow
                 Title = "Save editable project (.ink)",
                 Filter = "AnyInk project (.ink)|*.ink",
                 FileName = Path.GetFileNameWithoutExtension(
-                               _doc.DisplayName) + ProjectFile.Extension,
-                DefaultExt = ProjectFile.Extension,
+                               _doc.DisplayName) + ProjectSvc.Extension,
+                DefaultExt = ProjectSvc.Extension,
                 AddExtension = true,
             };
             if (dialog.ShowDialog(this) != true) return false;
@@ -565,10 +592,22 @@ public partial class MainWindow
             {
                 var images = new Dictionary<string, byte[]>();
                 var missing = new List<string>();
+                foreach (var stroke in strokes.Where(
+                             s => s.Kind == ShapeKind.Image &&
+                                  !string.IsNullOrWhiteSpace(s.ImageFile)))
+                {
+                    string? imagePath =
+                        AutosaveSvc.FindImageFile(stroke.ImageFile);
+                    if (imagePath != null && File.Exists(imagePath))
+                        images[Path.GetFileName(stroke.ImageFile!)] =
+                            File.ReadAllBytes(imagePath);
+                    else
+                        missing.Add(stroke.ImageFile!);
+                }
                 foreach (var entry in pages.Where(p => p.IsImagePage))
                 {
                     string? imagePath =
-                        AnnotationStore.PageImagePath(doc.SourcePath, entry);
+                        AutosaveSvc.PageImagePath(doc.SourcePath, entry);
                     if (imagePath != null && File.Exists(imagePath))
                         images[Path.GetFileName(entry.ImageFile!)] =
                             File.ReadAllBytes(imagePath);
@@ -581,7 +620,7 @@ public partial class MainWindow
                 if (documentBytes.Length == 0)
                     throw new InvalidDataException(
                         "The source document bytes are unavailable.");
-                ProjectFile.Save(path, new ProjectData
+                ProjectSvc.Save(path, new ProjectData
                 {
                     Manifest = new ProjectManifest
                     {
@@ -620,10 +659,10 @@ public partial class MainWindow
                         ++_autosaveSeq;
                     }
                     lock (_autosaveWriteGate)
-                        AnnotationStore.Save(path, strokes,
+                        AutosaveSvc.Save(path, strokes,
                             pages, doc.PageCount);
                 }
-                catch (Exception ex) { ErrorLog.Append(ex, "SaveProjectAutosave"); }
+                catch (Exception ex) { DiagSvc.AppendError(ex, "SaveProjectAutosave"); }
                 return missing;
             });
             tab.ProjectPath = path;
@@ -645,7 +684,7 @@ public partial class MainWindow
         }
         catch (Exception ex)
         {
-            ErrorLog.Append(ex, "SaveProjectAsync");
+            DiagSvc.AppendError(ex, "SaveProjectAsync");
             MessageBox.Show(this, "Project save failed.\n\n" + ex.Message,
                 "AnyInk", MessageBoxButton.OK,
                 MessageBoxImage.Warning);
@@ -700,7 +739,7 @@ public partial class MainWindow
         }
         catch (Exception ex)
         {
-            ErrorLog.Append(ex, "OpenProjectAsync");
+            DiagSvc.AppendError(ex, "OpenProjectAsync");
             if (!_closing)
                 MessageBox.Show(this,
                     "Could not open this project.\n\n" + ex.Message,
@@ -725,22 +764,22 @@ public partial class MainWindow
         var (doc, data) = await Task.Run(() =>
         {
             OpenDocument? opened = null;
-            var project = ProjectFile.Load(full, (manifest, bytes) =>
+            var project = ProjectSvc.Load(full, (manifest, bytes) =>
             {
                 string display = string.IsNullOrWhiteSpace(
                                      manifest.DisplayName)
                     ? Path.GetFileName(full)
                     : manifest.DisplayName;
                 opened = manifest.SourceKind == "image"
-                    ? DocumentService.OpenImageBytes(full, bytes, display)
-                    : DocumentService.OpenPdf(full, bytes, display);
+                    ? Docs.OpenImageBytes(full, bytes, display)
+                    : Docs.OpenPdf(full, bytes, display);
                 return opened.OriginalSizes;
             });
             // Extract page images where the renderer/exporter
             // already look for them (autosave page-images folder).
             if (project.PageImages.Count > 0)
             {
-                string dir = AnnotationStore.PageImagesDir(full);
+                string dir = AutosaveSvc.PageImagesDir(full);
                 Directory.CreateDirectory(dir);
                 foreach (var (name, bytes) in project.PageImages)
                 {
@@ -752,7 +791,7 @@ public partial class MainWindow
                 }
             }
             // Newer autosave (unsaved edits) wins over embedded ink.
-            if (AnnotationStore.TryLoadDocument(
+            if (AutosaveSvc.TryLoadDocument(
                     full, opened!.OriginalSizes, out var autosave))
             {
                 project = new ProjectData
@@ -829,8 +868,8 @@ public partial class MainWindow
     {
         var (doc, loaded, hasAutosave) = await Task.Run(() =>
         {
-            var blank = DocumentService.CreateBlankLandscape(journal.Path);
-            bool found = AnnotationStore.TryLoadDocument(
+            var blank = Docs.CreateBlankLandscape(journal.Path);
+            bool found = AutosaveSvc.TryLoadDocument(
                 journal.Path, blank.OriginalSizes, out var autosave);
             return (blank, autosave, found);
         });

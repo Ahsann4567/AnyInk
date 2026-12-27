@@ -1,4 +1,5 @@
 using System.Runtime.InteropServices;
+using Microsoft.Win32;
 using System.Windows.Media;
 using AhsAnnotate.Models;
 
@@ -21,17 +22,134 @@ public static class GraphicsInfo
 {
     public static int Tier => RenderPolicy.TierFromRaw(RenderCapability.Tier);
 
-    private static readonly Lazy<HardwareProfile> ProfileLazy = new(() =>
-        HardwareProfile.For(Tier, TotalRamBytes(),
+    private static readonly Lazy<HardwareProfile> BaseProfile = new(() =>
+    {
+        var (px, dpi, panelW, panelH) = PrimaryDisplay();
+        var (gpuBytes, gpuSource) = GpuMemory();
+        return HardwareProfile.For(Tier, TotalRamBytes(),
                             Environment.ProcessorCount,
-                            isX86: !Environment.Is64BitProcess));
+                            isX86: !Environment.Is64BitProcess,
+                            gpuMemoryBytes: gpuBytes,
+                            displayPixels: px, dpiScale: dpi,
+                            gpuSource: gpuSource,
+                            displayWidthPx: panelW,
+                            displayHeightPx: panelH);
+    });
 
-    /// <summary>Weak/strong profile for this machine (cached).</summary>
-    public static HardwareProfile Profile => ProfileLazy.Value;
+    /// <summary>The one profile for every PC. Measured
+    /// RAM/GPU/panel ride along for diagnostics only.</summary>
+    public static HardwareProfile Profile => BaseProfile.Value;
 
-    public static string Label => RenderPolicy.Label(Tier) +
-        (Profile.IsWeak ? " · Weak-PC mode"
-                    : Profile.IsMid ? " · Mid profile" : "");
+    /// <summary>GPU memory + source from the registry only
+    /// (no DXGI/WMI): Display class and Video class adapter
+    /// keys, qwMemorySize (dedicated, QWORD or REG_BINARY —
+    /// the binary shape the old long/int-only reader missed,
+    /// hence gpu=unknown on the tester board), MemorySize and
+    /// AdapterRAM variants. Max over adapters; the winning
+    /// value name + adapter string are logged as the source
+    /// so a board log shows dedicated vs shared/ambiguous.
+    /// 0 = unknown: adaptive policy decides by panel.</summary>
+    private static (long Bytes, string Source) GpuMemory()
+    {
+        try
+        {
+            if (!OperatingSystem.IsWindows()) return (0, "non-windows");
+            long best = 0;
+            string bestSource = "unknown";
+            void Consider(RegistryKey sub, string where)
+            {
+                string adapter =
+                    sub.GetValue("HardwareInformation.AdapterString")
+                        as string
+                    ?? sub.GetValue("DriverDesc") as string
+                    ?? sub.GetValue("Device Description") as string
+                    ?? "";
+                foreach (string key in new[]
+                         { "HardwareInformation.qwMemorySize",
+                           "HardwareInformation.MemorySize",
+                           "HardwareInformation.AdapterRAM",
+                           "AdapterRAM", "MemorySize",
+                           "DedicatedVideoMemory",
+                           "SharedSystemMemory" })
+                {
+                    long v = TesterFixModule.ParseGpuMemoryValue(
+                        sub.GetValue(key));
+                    if (v > best)
+                    {
+                        best = v;
+                        string kind = key.Contains("qwMemorySize")
+                            || key.Contains("Dedicated")
+                            ? "dedicated" : "shared-or-ambiguous";
+                        bestSource = $"{where}:{key}({kind})"
+                            + (adapter.Length > 0
+                                ? $"[{adapter}]" : "");
+                    }
+                }
+            }
+            foreach (string classPath in new[]
+                     { @"SYSTEM\CurrentControlSet\Control\Class\" +
+                       "{4d36e968-e325-11ce-bfc1-08002be10318}",
+                       @"SYSTEM\CurrentControlSet\Control\Video" })
+            {
+                using var cls = Registry.LocalMachine
+                    .OpenSubKey(classPath);
+                if (cls == null) continue;
+                string where = classPath.Contains("Video")
+                    ? "Video" : "DisplayClass";
+                foreach (string name in cls.GetSubKeyNames())
+                {
+                    using var sub = cls.OpenSubKey(name);
+                    if (sub == null) continue;
+                    Consider(sub, where);
+                    // Video\{guid}\0000 layout: one level down.
+                    foreach (string child in sub.GetSubKeyNames())
+                    {
+                        if (child.Length != 4
+                            || !child.All(char.IsDigit)) continue;
+                        using var leaf = sub.OpenSubKey(child);
+                        if (leaf != null) Consider(leaf, where);
+                    }
+                }
+            }
+            return (best, bestSource);
+        }
+        catch { return (0, "registry-error"); }
+    }
+
+    /// <summary>Primary panel pixels + size + DPI scale at
+    /// startup (before any window): GetDC
+    /// HORZRES/VERTRES/LOGPIXELSX. Panel size selects only
+    /// the UHD resource pack (item 4), never quality.</summary>
+    private static (long Pixels, double DpiScale, int WidthPx,
+        int HeightPx) PrimaryDisplay()
+    {
+        try
+        {
+            if (!OperatingSystem.IsWindows()) return (0, 1, 0, 0);
+            IntPtr dc = GetDC(IntPtr.Zero);
+            if (dc == IntPtr.Zero) return (0, 1, 0, 0);
+            try
+            {
+                int w = GetDeviceCaps(dc, 8);   // HORZRES
+                int h = GetDeviceCaps(dc, 10);  // VERTRES
+                int dpi = GetDeviceCaps(dc, 88); // LOGPIXELSX
+                long px = w > 0 && h > 0 ? (long)w * h : 0;
+                double scale = dpi > 0 ? dpi / 96.0 : 1;
+                return (px, scale, Math.Max(0, w), Math.Max(0, h));
+            }
+            finally { ReleaseDC(IntPtr.Zero, dc); }
+        }
+        catch { return (0, 1, 0, 0); }
+    }
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr GetDC(IntPtr hwnd);
+    [DllImport("user32.dll")]
+    private static extern int ReleaseDC(IntPtr hwnd, IntPtr dc);
+    [DllImport("gdi32.dll")]
+    private static extern int GetDeviceCaps(IntPtr dc, int index);
+
+    public static string Label => RenderPolicy.Label(Tier);
 
     /// <summary>Full diagnostic line for the startup log.</summary>
     public static string Describe() => Profile.Describe();
@@ -71,15 +189,14 @@ public static class GraphicsInfo
     }
 
     /// <summary>
-    /// Weak PCs only: cap the managed heap (30% of RAM) so the GC
-    /// returns memory instead of ballooning into paging on a 4 GB
-    /// machine. This is the runtime equivalent of ConserveMemory,
-    /// scoped to weak hardware so a strong PC is untouched (a
-    /// runtimeconfig ConserveMemory would apply to every PC).
+    /// One identical safety rule for every PC: cap the managed
+    /// heap at 30% of known RAM (x86 at most 1 GiB) so the GC
+    /// returns memory instead of ballooning into paging. Crash
+    /// safety only; it never changes quality or budgets.
     /// Best-effort: any failure leaves the GC exactly as it was.
     /// Call once at startup, before the first window.
     /// </summary>
-    public static void ApplyGcLimitIfWeak()
+    public static void ApplyGcSafetyLimit()
     {
         long limit = Profile.GcHeapHardLimitBytes;
         if (limit <= 0) return;
@@ -89,11 +206,11 @@ public static class GraphicsInfo
             GC.RefreshMemoryLimit();
             ErrorLog.AppendInfo(
                 $"GC heap hard limit {limit / (1024 * 1024)} MiB " +
-                "(Weak-PC mode)", "Startup");
+                "(one-path safety rule)", "Startup");
         }
         catch (Exception ex)
         {
-            ErrorLog.Append(ex, "ApplyGcLimitIfWeak");
+            ErrorLog.Append(ex, "ApplyGcSafetyLimit");
         }
     }
 

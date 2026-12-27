@@ -1,0 +1,29 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Subject shape packs in their own assembly: lazy-loaded only
+       when a subject class type is chosen (Models/SubjectShapesLoader.cs).
+       Startup/General/PDF work never load it. Ships beside AnyInk.exe
+       installed, inside the portable single-file bundle. -->
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <LangVersion>latest</LangVersion>
+    <AssemblyName>AnyInk.SubjectShapes</AssemblyName>
+    <RootNamespace>AhsAnnotate</RootNamespace>
+    <Product>AnyInk subject shape packs</Product>
+    <Authors>AhsAn (Ahsanul Haque)</Authors>
+    <Company>AhsAn</Company>
+    <Copyright>Copyright (c) 2026 AhsAn (Ahsanul Haque)</Copyright>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)' == 'Release'">
+    <DebugType>none</DebugType><DebugSymbols>false</DebugSymbols>
+  </PropertyGroup>
+  <ItemGroup>
+    <!-- Real 3D subject icons: Microsoft Fluent Emoji (MIT,
+         Copyright (c) Microsoft Corporation), resized <=192px.
+         Licence text embedded + credited in About. -->
+    <EmbeddedResource Include="icons\*.png" />
+    <EmbeddedResource Include="icons\LICENSE-fluent-emoji.txt" />
+    <EmbeddedResource Include="icons\README.md" />
+  </ItemGroup>
+</Project>

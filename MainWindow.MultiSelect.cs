@@ -5,6 +5,7 @@ using System.Windows.Media;
 using System.Windows.Shapes;
 using AhsAnnotate.Models;
 using AhsAnnotate.Services;
+using AhsAnnotate.Foundation;
 
 namespace AhsAnnotate;
 
@@ -301,7 +302,7 @@ public partial class MainWindow
         _suppressThumbSelection = true;
         ThumbsList?.CaptureMouse();
         if (_thumbDragItem != null) _thumbDragItem.Opacity = 0.55;
-        Services.DiagnosticsLog.Log("thumbs",
+        DiagSvc.Log("thumbs",
             $"longPressReorderArmed from={_thumbDragFrom}");
     }
 
@@ -597,7 +598,7 @@ public partial class MainWindow
     {
         try { await LibraryRemoveSelected_ClickAsync(); }
         catch (Exception ex)
-        { ErrorLog.Append(ex, "LibraryRemoveSelected_Click"); }
+        { DiagSvc.AppendError(ex, "LibraryRemoveSelected_Click"); }
     }
 
     private async Task LibraryRemoveSelected_ClickAsync()
@@ -730,7 +731,7 @@ public partial class MainWindow
                 Math.Max(_pageColourSessionChanged, changes.Count);
             _pageColourSessionColour = parsed;
             if (_pageColourTargets.Count > 1)
-                DiagnosticsLog.ArtefactCount(
+                DiagSvc.ArtefactCount(
                     ToolArtefact.MultiPageColourApplied);
             ScheduleAutosave();
         }
@@ -762,6 +763,7 @@ public partial class MainWindow
                 _thumbs[index].Thumbnail = null;
             }
             _pageCache.Remove(index);
+            _pageCacheAccess.Remove(index);
             if (index == _page) currentChanged = true;
         }
         _thumbsLoaded = false;
@@ -797,7 +799,7 @@ public partial class MainWindow
     private void ClosePageColourPicker()
     {
         if (_pageColourTargetIds.Count > 0)
-            DiagnosticsLog.Artefact(ToolArtefact.MultiPageColourApplied,
+            DiagSvc.Artefact(ToolArtefact.MultiPageColourApplied,
                 $"selectedIds=[{ThumbnailMultiSelectModule.DescribeIds(_pageColourTargetIds)}] " +
                 $"selected={_pageColourTargetIds.Count} " +
                 $"recoloured={_pageColourSessionChanged} " +
@@ -845,7 +847,7 @@ public partial class MainWindow
             foreach (var item in items) _thumbCheckedIds.Add(item.Entry.Id);
         }
         if (items.Count > 1)
-            DiagnosticsLog.Artefact(ToolArtefact.MultiPageDuplicated,
+            DiagSvc.Artefact(ToolArtefact.MultiPageDuplicated,
                 $"pages={items.Count}");
         AfterSequenceChanged(items[0].InsertIndex);
         ScheduleAutosave();
@@ -858,7 +860,7 @@ public partial class MainWindow
         try { await ExportPdf_ClickAsync(selectedOnly: true); }
         catch (Exception ex)
         {
-            ErrorLog.Append(ex, "ThumbExportSelected_Click");
+            DiagSvc.AppendError(ex, "ThumbExportSelected_Click");
             try { SetBusy(false); } catch { /* overlay reset is best-effort */ }
         }
     }
@@ -872,14 +874,14 @@ public partial class MainWindow
         if (ThumbnailMultiSelectModule.AllChecked(_pages, _thumbCheckedIds))
         {
             ClearThumbChecks();
-            DiagnosticsLog.ArtefactCount(ToolArtefact.MultiSelectCleared);
+            DiagSvc.ArtefactCount(ToolArtefact.MultiSelectCleared);
         }
         else
         {
             _thumbSelectMode = true;
             for (int i = 0; i < _pages.Count; i++) SetThumbChecked(i, true);
             foreach (var thumb in _thumbs) thumb.SelectMode = true;
-            DiagnosticsLog.ArtefactCount(ToolArtefact.MultiSelectAll);
+            DiagSvc.ArtefactCount(ToolArtefact.MultiSelectAll);
         }
         UpdateThumbHeader();
     }
@@ -892,7 +894,9 @@ public partial class MainWindow
     // resizes the table. This partial only wires them to undo,
     // autosave and the canvas.
 
-    private readonly ClipboardModule _clipboardModule = new();
+    // Foundation clipboard singleton (item 3): copy survives
+    // page/tab switches, exactly as the window module did.
+    private IClipboardService _clipboardModule => ClipboardSvc;
     // Copy/Paste ONE slot (SelectionBarModule.CopyPasteSlot):
     // Copy click -> Paste icon replaces it in the same place.
     private SelectionBarModule.CopyPasteSlot _copyPasteSlot =
@@ -912,6 +916,7 @@ public partial class MainWindow
         var actions = SelectionBarModule.For(
             eligible, Canvas?.SelectionBarArmed ?? false);
         SyncCopyPasteSlot();
+        SyncShapeStyleFromSelection();
         SelectionBar.Visibility = actions.Count > 0 && _doc != null
             ? Visibility.Visible : Visibility.Collapsed;
         UpdateShapesPasteButton();
@@ -924,17 +929,8 @@ public partial class MainWindow
             CopySelectionBtn.ToolTip =
                 SelectionBarModule.ToolTipFor(_copyPasteSlot);
         }
-        if (SelFlipLeftBtn != null)
-            SelFlipLeftBtn.Visibility = actions.FlipLeft
-                ? Visibility.Visible : Visibility.Collapsed;
-        if (SelFlipRightBtn != null)
-            SelFlipRightBtn.Visibility = actions.FlipRight
-                ? Visibility.Visible : Visibility.Collapsed;
-        if (SelFlipUpBtn != null)
-            SelFlipUpBtn.Visibility = actions.FlipUp
-                ? Visibility.Visible : Visibility.Collapsed;
-        if (SelFlipDownBtn != null)
-            SelFlipDownBtn.Visibility = actions.FlipDown
+        if (DuplicateSelectionBtn != null)
+            DuplicateSelectionBtn.Visibility = actions.Duplicate
                 ? Visibility.Visible : Visibility.Collapsed;
         if (DeleteSelectionBtn != null)
             DeleteSelectionBtn.Visibility = actions.Delete
@@ -965,7 +961,7 @@ public partial class MainWindow
             (!sameSelection || arms != _copyPasteArmCount))
         {
             _copyPasteSlot = SelectionBarModule.Reset;
-            DiagnosticsLog.Artefact(ToolArtefact.SelectionBarShown,
+            DiagSvc.Artefact(ToolArtefact.SelectionBarShown,
                 "reason=copy-paste-slot-reset-to-copy");
         }
         if (_copyPasteSlot == SelectionBarModule.CopyPasteSlot.Copy)
@@ -987,8 +983,8 @@ public partial class MainWindow
             ? Visibility.Visible : Visibility.Collapsed;
         if (show && ShapesPasteText != null)
             ShapesPasteText.Text = _clipboardModule.Count == 1
-                ? "Paste copied shape"
-                : $"Paste copied shapes ({_clipboardModule.Count})";
+                ? "Paste copied annotation"
+                : $"Paste copied annotations ({_clipboardModule.Count})";
     }
 
     private void ShapesPaste_Click(object sender, RoutedEventArgs e)
@@ -1092,13 +1088,24 @@ public partial class MainWindow
         int stored = _clipboardModule.Copy(
             Canvas.SelectedStrokes, ClipboardPageKey());
         if (stored == 0) return;
-        DiagnosticsLog.Artefact(ToolArtefact.SelectionCopied,
+        // Text annotation copy also goes to the Windows
+        // clipboard as plain text (paste into Word/browser).
+        var texts = Canvas.SelectedStrokes
+            .Where(s => s.Kind == ShapeKind.Text &&
+                        !string.IsNullOrWhiteSpace(s.Text))
+            .Select(s => s.Text!.Trim()).ToList();
+        if (texts.Count > 0)
+        {
+            try { Clipboard.SetText(string.Join("\n", texts)); }
+            catch (Exception ex) { DiagSvc.AppendError(ex, "CopyText"); }
+        }
+        DiagSvc.Artefact(ToolArtefact.SelectionCopied,
             $"strokes={stored} kinds=" + string.Join(",",
                 Canvas.SelectedStrokes.Select(s => s.Kind).Distinct()));
         _copyPasteSlot = SelectionBarModule.AfterCopy;
         _copyPasteSelection = Canvas.SelectedStrokes.ToList();
         _copyPasteArmCount = Canvas.SelectionBarArmCount;
-        DiagnosticsLog.Artefact(ToolArtefact.SelectionBarShown,
+        DiagSvc.Artefact(ToolArtefact.SelectionBarShown,
             "reason=copy-slot-replaced-by-paste");
         UpdateSelectionBar();
     }
@@ -1122,6 +1129,36 @@ public partial class MainWindow
     /// <summary>Shapes-panel Paste / Ctrl+V: same slide cascades beside
     /// the original; another slide/tab centres on that page.
     /// One undo unit, pasted ink selected.</summary>
+    /// <summary>Ctrl+V: copied annotations first; when none, a
+    /// clipboard image (free screenshot copied anywhere) pastes
+    /// free-scale on the existing slide.</summary>
+    private void PasteClipboard()
+    {
+        if (_clipboardModule.HasInk) { PasteSelection(); return; }
+        try
+        {
+            if (_doc == null || CurrentEntry == null ||
+                !System.Windows.Clipboard.ContainsImage()) return;
+            var image = System.Windows.Clipboard.GetImage();
+            if (image == null) return;
+            byte[] png;
+            using (var ms = new System.IO.MemoryStream())
+            {
+                var encoder = new System.Windows.Media.Imaging.PngBitmapEncoder();
+                encoder.Frames.Add(
+                    System.Windows.Media.Imaging.BitmapFrame.Create(image));
+                encoder.Save(ms);
+                png = ms.ToArray();
+            }
+            PasteScreenshotOnSlide(new ScreenshotInsert(
+                png, image.PixelWidth, image.PixelHeight, image));
+        }
+        catch (Exception ex)
+        {
+            DiagSvc.AppendError(ex, "PasteClipboardImage");
+        }
+    }
+
     private void PasteSelection(bool showBar = false)
     {
         if (!_clipboardModule.HasInk || CurrentEntry == null ||
@@ -1130,22 +1167,26 @@ public partial class MainWindow
             ClipboardPageKey(),
             CurrentEntry.WidthPt, CurrentEntry.HeightPt);
         if (copies.Count == 0) return;
-        DiagnosticsLog.Artefact(ToolArtefact.SelectionPasted,
+        DiagSvc.Artefact(ToolArtefact.SelectionPasted,
             $"strokes={copies.Count} page={_page + 1}");
         AddPlacedCopies(copies, showBar: showBar);
     }
 
-    /// <summary>Ctrl+D only: instant duplicate beside the
-    /// original. The bar's Copy button is clipboard copy.</summary>
-    private void DuplicateSelection()
+    /// <summary>Ctrl+D / bar Duplicate: instant duplicate
+    /// beside the original, one undo. Bar Copy is clipboard.</summary>
+    private void DuplicateSelection(bool showBar = false)
     {
         if (Canvas == null || !Canvas.HasSelection) return;
         AddPlacedCopies(Canvas.SelectedStrokes
-            .Select(s => s.Clone(18.0, 18.0)).ToList());
+            .Select(s => s.Clone(18.0, 18.0)).ToList(),
+            showBar: showBar);
     }
 
+    private void DuplicateSelection_Click(object sender, RoutedEventArgs e) =>
+        DuplicateSelection(showBar: true);
+
     /// <summary>Adds already-placed copies on the current page
-    /// (undoable), selects them for move/flip/copy again.</summary>
+    /// (undoable), selects them again.</summary>
     private void AddPlacedCopies(List<Stroke> copies,
                                  bool showBar = false)
     {
@@ -1163,9 +1204,6 @@ public partial class MainWindow
         UpdateSelectionBar();
     }
 
-    /// <summary>Four flip directions: mirrored copy touching
-    /// the original on the chosen side. Original stays; one
-    /// undo removes the adjacent copies.</summary>
     private void FlipLeft_Click(object sender, RoutedEventArgs e) =>
         FlipSelection(FlipDirection.Left);
     private void FlipRight_Click(object sender, RoutedEventArgs e) =>

@@ -73,6 +73,10 @@ public sealed class DiagnosticsStats
 
     private readonly object _gate = new();
     public Histogram Frames { get; } = new();
+    /// <summary>Intervals over 250ms are idle gaps between sparse
+    /// renders, not frames; counted separately so p95/max stop
+    /// reporting 21-second "frames" (overall check).</summary>
+    public long IdleGaps { get; private set; }
     public Histogram FramesInkActive { get; } = new();
     public Histogram ShapePaintToFrame { get; } = new();
     public Histogram ToolPress { get; } = new();
@@ -123,6 +127,74 @@ public sealed class DiagnosticsStats
     public void SliderMove() { lock (_gate) SliderMoves++; }
     public void SliderCommit() { lock (_gate) SliderCommits++; }
 
+    // Memory/CPU (item 5): last + peak resource sample and
+    // pressure-episode counters, so diagnostics-summary shows
+    // whether lag came with memory pressure and what was shed.
+    public long ResourceSamples { get; private set; }
+    public MemoryPressureLogic.ResourceSample LastResource { get; private set; }
+    public MemoryPressureLogic.PressureLevel LastPressureLevel { get; private set; }
+    public long PeakWorkingSetBytes { get; private set; }
+    public long PeakPrivateBytes { get; private set; }
+    public long PeakGcHeapBytes { get; private set; }
+    public double PeakCpuPercent { get; private set; } = -1;
+    public long PressureEpisodes { get; private set; }
+    public long PressureSheds { get; private set; }
+    public long PressureWarnings { get; private set; }
+    public long PressureRecoveries { get; private set; }
+    public long ShedEntries { get; private set; }
+    public long ShedBytes { get; private set; }
+
+    public void RecordResource(
+        MemoryPressureLogic.ResourceSample sample,
+        MemoryPressureLogic.PressureLevel level)
+    {
+        lock (_gate)
+        {
+            ResourceSamples++;
+            LastResource = sample;
+            LastPressureLevel = level;
+            PeakWorkingSetBytes = Math.Max(
+                PeakWorkingSetBytes, sample.WorkingSetBytes);
+            PeakPrivateBytes = Math.Max(
+                PeakPrivateBytes, sample.PrivateBytes);
+            PeakGcHeapBytes = Math.Max(
+                PeakGcHeapBytes, sample.GcHeapBytes);
+            if (sample.CpuPercent > PeakCpuPercent)
+                PeakCpuPercent = sample.CpuPercent;
+        }
+    }
+
+    /// <summary>Pressure event counters: episode/shed/warning/
+    /// recovery plus shed totals (entries/bytes actually freed).</summary>
+    public void RecordPressureEvent(
+        bool episodeStarted, bool shed, bool warning,
+        bool recovered, int shedEntries, long shedBytes)
+    {
+        lock (_gate)
+        {
+            if (episodeStarted) PressureEpisodes++;
+            if (shed) PressureSheds++;
+            if (warning) PressureWarnings++;
+            if (recovered) PressureRecoveries++;
+            ShedEntries += Math.Max(0, shedEntries);
+            ShedBytes += Math.Max(0, shedBytes);
+        }
+    }
+
+    /// <summary>Frame p95 for the memory sample line: ink-active
+    /// frames when any were recorded, else all frames; -1 none.</summary>
+    public double FrameP95Ms
+    {
+        get
+        {
+            lock (_gate)
+                return FramesInkActive.Count > 0
+                    ? FramesInkActive.ApproxPercentile(95)
+                    : Frames.Count > 0
+                        ? Frames.ApproxPercentile(95) : -1;
+        }
+    }
+
     public long AutosaveOk { get; private set; }
     public long AutosaveFailed { get; private set; }
     public long Errors { get; private set; }
@@ -145,8 +217,12 @@ public sealed class DiagnosticsStats
     {
         lock (_gate)
         {
-            Frames.Record(frameMs);
-            if (inkActive) FramesInkActive.Record(frameMs);
+            if (frameMs > 250) IdleGaps++;
+            else
+            {
+                Frames.Record(frameMs);
+                if (inkActive) FramesInkActive.Record(frameMs);
+            }
             if (_shapePendingPaints > 0)
             {
                 ShapePresented += _shapePendingPaints;
@@ -250,6 +326,16 @@ public sealed class DiagnosticsStats
     public void Info() { lock (_gate) Infos++; }
     public void Dropped() { lock (_gate) DroppedEvents++; }
 
+    /// <summary>Artefact bump with unified dropped accounting:
+    /// InputLogDropped is a dropped diagnostic event, so the
+    /// summary dropped count must include it (logs showed
+    /// InputLogDropped=2 beside dropped=0).</summary>
+    public void ArtefactBump(ToolArtefact kind)
+    {
+        Artefacts.Bump(kind);
+        if (kind == ToolArtefact.InputLogDropped) Dropped();
+    }
+
     /// <summary>One-line periodic summary for diagnostics.log.</summary>
     public string SummaryLine()
     {
@@ -276,8 +362,28 @@ public sealed class DiagnosticsStats
                 $"commits={SliderCommits} | " +
                 $"autosave ok={AutosaveOk} failed={AutosaveFailed} | " +
                 $"errors={Errors} dropped={DroppedEvents} | " +
+                MemorySummarySegment() + " | " +
                 $"artefacts {Artefacts.Describe()}";
         }
+    }
+
+    private string MemorySummarySegment()
+    {
+        if (ResourceSamples == 0) return "mem samples=0";
+        var s = LastResource;
+        static string MiB(long b) =>
+            b < 0 ? "?" : $"{b / (1024.0 * 1024):0}MiB";
+        return
+            $"mem samples={ResourceSamples} level={LastPressureLevel} " +
+            $"ws={MiB(s.WorkingSetBytes)}/{MiB(PeakWorkingSetBytes)} " +
+            $"private={MiB(s.PrivateBytes)}/{MiB(PeakPrivateBytes)} " +
+            $"gcHeap={MiB(s.GcHeapBytes)}/{MiB(PeakGcHeapBytes)} " +
+            $"cpu={(s.CpuPercent < 0 ? "?" : s.CpuPercent.ToString("0.0") + "%")}" +
+            $"/{(PeakCpuPercent < 0 ? "?" : PeakCpuPercent.ToString("0.0") + "%")} " +
+            $"cache={MiB(s.CacheBytes)} " +
+            $"pressure episodes={PressureEpisodes} sheds={PressureSheds} " +
+            $"shedEntries={ShedEntries} shedBytes={ShedBytes} " +
+            $"warnings={PressureWarnings} recoveries={PressureRecoveries}";
     }
 
     /// <summary>Full session summary (the file the user sends).</summary>
@@ -292,7 +398,7 @@ public sealed class DiagnosticsStats
             sb.AppendLine("[Frames]");
             sb.AppendLine(Frames.Describe("all frames"));
             sb.AppendLine(FramesInkActive.Describe("frames while ink/shape/erase active"));
-            sb.AppendLine($"frames over 25ms: {Frames.Over(25)}, over 50ms: {Frames.Over(50)}");
+            sb.AppendLine($"frames over 25ms: {Frames.Over(25)}, over 50ms: {Frames.Over(50)}, idle gaps (>250ms, not frames): {IdleGaps}");
             sb.AppendLine();
             sb.AppendLine("[Shape preview]");
             sb.AppendLine($"samples={ShapeSamples} paints={ShapePaints} presented={ShapePresented} sessions={ShapeSessions} recognitions={ShapeRecognitions}");
@@ -316,6 +422,10 @@ public sealed class DiagnosticsStats
             sb.AppendLine("[Autosave]");
             sb.AppendLine($"ok={AutosaveOk} failed={AutosaveFailed}");
             sb.AppendLine(Autosave.Describe("autosave write"));
+            sb.AppendLine();
+            sb.AppendLine("[Memory/CPU]");
+            sb.AppendLine(MemorySummarySegment());
+            sb.AppendLine("ws/private/gcHeap are last/peak. level is actual memory pressure (same thresholds every PC); sheds free preview/thumbnail/page-neighbour/disk caches only, never ink/autosave/current page.");
             sb.AppendLine();
             sb.AppendLine("[Errors]");
             sb.AppendLine($"errors={Errors} infos={Infos} dropped diagnostic events={DroppedEvents}");

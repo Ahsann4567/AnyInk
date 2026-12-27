@@ -283,6 +283,27 @@ public static class AnnotationStore
         catch { return null; }
     }
 
+    /// <summary>Find a stored image PNG by bare file name in any
+    /// document's page-images folder (image annotations carry only
+    /// the name; names are GUIDs, so the match is unique).</summary>
+    public static string? FindImageFile(string? name)
+    {
+        if (string.IsNullOrWhiteSpace(name)) return null;
+        try
+        {
+            string file = Path.GetFileName(name);
+            string root = Path.Combine(AnnotationsDir, "page-images");
+            if (!Directory.Exists(root)) return null;
+            foreach (string dir in Directory.GetDirectories(root))
+            {
+                string candidate = Path.Combine(dir, file);
+                if (File.Exists(candidate)) return candidate;
+            }
+        }
+        catch { }
+        return null;
+    }
+
     /// <summary>Stable identity hash for a file: path + length + last write time.</summary>
     public static string FileIdentity(string path)
     {
@@ -702,7 +723,11 @@ public static class AnnotationStore
         try
         {
             if (!Directory.Exists(CacheDir)) return;
+            // Only AnyInk's own PPTX cache files (audit fix):
+            // anything else in the directory is not ours.
             foreach (string f in Directory.GetFiles(CacheDir)
+                         .Where(f => Models.CacheCleanupLogic
+                             .IsPptxCacheFileName(f))
                          .OrderBy(File.GetLastWriteTimeUtc))
             {
                 try { File.Delete(f); } catch { }

@@ -1,0 +1,42 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- AnyInk.Screen.dll: Note-like separate module (2026-12-27).
+       Pure logic only, no WPF; CLR loads it on first use of its
+       types, so start screen does not pay for it. Ships beside
+       AnyInk.exe installed, inside portable single-file. -->
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <LangVersion>latest</LangVersion>
+    <AssemblyName>AnyInk.Screen</AssemblyName>
+    <RootNamespace>AhsAnnotate</RootNamespace>
+    <Product>AnyInk Screen module</Product>
+    <Authors>AhsAn (Ahsanul Haque)</Authors>
+    <Company>AhsAn</Company>
+    <Copyright>Copyright (c) 2026 AhsAn (Ahsanul Haque)</Copyright>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)' == 'Release'">
+    <DebugType>none</DebugType><DebugSymbols>false</DebugSymbols>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="..\..\Models\ScreenAnnotateToolModule.cs" Link="ScreenAnnotateToolModule.cs" />
+    <Compile Include="..\..\Models\ScreenInkLogic.cs" Link="ScreenInkLogic.cs" />
+    <Compile Include="..\..\Models\ScreenLiveInkLogic.cs" Link="ScreenLiveInkLogic.cs" />
+    <Compile Include="..\..\Models\FreeScreenshotModule.cs" Link="FreeScreenshotModule.cs" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\core\AnyInk.Core.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="AnyInk" />
+    <InternalsVisibleTo Include="AnyInk.Platform" />
+    <InternalsVisibleTo Include="AnyInk.Controls" />
+    <InternalsVisibleTo Include="AnyInk.WindowsInput" />
+    <InternalsVisibleTo Include="AnyInk.ScreenUi" />
+    <InternalsVisibleTo Include="AnyInk.MainUi" />
+  </ItemGroup>
+  <!-- Foundation interface layer (item 3) -->
+  <ItemGroup>
+    <Compile Include="..\..\Models\FoundationScreen.cs" Link="FoundationScreen.cs" />
+  </ItemGroup>
+</Project>

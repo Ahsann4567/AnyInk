@@ -24,6 +24,11 @@ public sealed partial class PageCanvas
         // discarded, never committed (v0.7.9).
         bool penMouseMove = e.StylusDevice?.TabletDevice?.Type
             == TabletDeviceType.Stylus;
+        if (MultiTouchActive
+            && e.LeftButton == MouseButtonState.Pressed
+            && MultiMove("mouse", e.GetPosition(this), 0,
+                         PressureOf(e)))
+        { e.Handled = true; return; }
         if (!penMouseMove
             && e.LeftButton == MouseButtonState.Pressed
             && InkPointerMove("mouse", 0, e.GetPosition(this)))
@@ -74,6 +79,8 @@ public sealed partial class PageCanvas
         }
         if (GeometryMouseMove(pos, e.LeftButton == MouseButtonState.Pressed))
             return;
+        if (PolygonDraftActive && e.LeftButton != MouseButtonState.Pressed)
+        { PolygonHoverTo(pos); return; }
 
         switch (_drag)
         {
@@ -133,6 +140,7 @@ public sealed partial class PageCanvas
             case DragMode.SelectRotate:
             case DragMode.SelectMove:
             case DragMode.SelectScale:
+            case DragMode.SelectFree:
                 // Shared coalesced path (raw/touch/mouse identical).
                 SelectDragTo(pos);
                 return;
@@ -220,7 +228,7 @@ public sealed partial class PageCanvas
     private void SetShapeEnd(InkPoint end)
     {
         if (_liveStroke == null || _liveStroke.Points.Count < 2) return;
-        if (_liveStroke.Kind == ShapeKind.Table && _liveStroke.Points.Count >= 4)
+        if (_liveStroke.Kind is ShapeKind.Table or ShapeKind.Subject && _liveStroke.Points.Count >= 4)
         {
             var o = _liveStroke.Points[0];
             _liveStroke.Points[1] = new InkPoint(end.X, o.Y);
@@ -258,7 +266,7 @@ public sealed partial class PageCanvas
                 tipStart, remaining, predicted: null));
         }
         if (_drag == DragMode.Shape)
-            DiagnosticsLog.ShapeSession(
+            DiagSvc.ShapeSession(
                 stroke.Kind.ToString(), IntelligentShapes,
                 _diagShapeSamples, _diagShapePaints,
                 stroke.Points.Count, NowMs - _diagShapeStartMs);
@@ -276,7 +284,7 @@ public sealed partial class PageCanvas
         DrawLiveLayer(); // preview off: committed stroke replaces it
         bool bigEnough = stroke.Kind == ShapeKind.Freehand
             ? stroke.Points.Count > 0
-            : ShapeGeometry.Bounds(stroke) is var b &&
+            : ShapeSvc.Bounds(stroke) is var b &&
               (stroke.Kind == ShapeKind.Axes
                 ? AxesGridFillModule.AxesBoxBigEnough(b.MaxX-b.MinX,b.MaxY-b.MinY)
                 : b.MaxX - b.MinX > 2 || b.MaxY - b.MinY > 2);
@@ -332,17 +340,21 @@ public sealed partial class PageCanvas
                         : stroke.Width;
                 }
                 int n = stroke.Points.Count;
-                DiagnosticsLog.StrokeSession(
+                DiagSvc.StrokeSession(
                     stroke.IsHighlighterInk ? "Highlighter"
                         : stroke.Pen.ToString(),
                     stroke.Width, effSum / n, pSum / n, pMin, n);
             }
             if (stroke.Kind == ShapeKind.Axes)
-                DiagnosticsLog.Artefact(ToolArtefact.AxesShapeCreated,
-                    $"box={ShapeGeometry.Bounds(stroke)}");
+                DiagSvc.Artefact(ToolArtefact.AxesShapeCreated,
+                    $"box={ShapeSvc.Bounds(stroke)}");
             if (stroke.Kind == ShapeKind.Line)
-                DiagnosticsLog.ArtefactCount(
+                DiagSvc.ArtefactCount(
                     ToolArtefact.LineShapeCommitted);
+            if (stroke.Kind == ShapeKind.Subject)
+                DiagSvc.Artefact(
+                    ToolArtefact.SubjectShapeCreated,
+                    $"id={stroke.SubjectShapeId} box={ShapeSvc.Bounds(stroke)}");
             StrokeCompleted?.Invoke(stroke);
             // Shape stays selected until unselect: colour/thickness/
             // move/resize from the shape tool right away (priority).
@@ -350,10 +362,10 @@ public sealed partial class PageCanvas
                 SetSelection(new[] { stroke });
         }
         if (!bigEnough && stroke.Kind == ShapeKind.Axes)
-            DiagnosticsLog.Artefact(ToolArtefact.AxesShapeDiscarded,
-                $"box={ShapeGeometry.Bounds(stroke)} min={AxesGridFillModule.AxesMinBoxPt}");
+            DiagSvc.Artefact(ToolArtefact.AxesShapeDiscarded,
+                $"box={ShapeSvc.Bounds(stroke)} min={AxesGridFillModule.AxesMinBoxPt}");
         if (!bigEnough && stroke.Kind == ShapeKind.Line)
-            DiagnosticsLog.ArtefactCount(
+            DiagSvc.ArtefactCount(
                 ToolArtefact.LineShapeDiscarded);
         InvalidateVisual();
     }
@@ -373,8 +385,11 @@ public sealed partial class PageCanvas
             _releasingCapture = true;
             ReleaseMouseCapture();
             _releasingCapture = false;
-            DiagnosticsLog.ArtefactCount(ToolArtefact.CaptureReleased);
+            DiagSvc.ArtefactCount(ToolArtefact.CaptureReleased);
         }
+        if (MultiUp("mouse", e.GetPosition(this), 0,
+                PressureOf(e)))
+        { ReleaseCapture(); e.Handled = true; return; }
         if (!penMouseUp && InkPointerUp("mouse", 0))
         { ReleaseCapture(); e.Handled = true; return; }
         if (_pinchCandidate || _pinchActive
@@ -382,7 +397,11 @@ public sealed partial class PageCanvas
         { ReleaseCapture(); e.Handled = true; return; }
         if (_touchWriting) { ReleaseCapture(); e.Handled = true; return; }
         // Duplicate lift must not end a touch-owned edit drag.
-        if (_touchEditing) { ReleaseCapture(); e.Handled = true; return; }
+        // But a stale touch-edit flag with no drag live must
+        // not strand owner/capture either (toolbar hang).
+        if (_touchEditing && _drag != DragMode.None)
+        { ReleaseCapture(); e.Handled = true; return; }
+        if (_touchEditing) _touchEditing = false;
         base.OnMouseLeftButtonUp(e);
         var pos = e.GetPosition(this);
         // Final point at the lift position for every flavour
@@ -437,6 +456,7 @@ public sealed partial class PageCanvas
                 break;
             case DragMode.SelectMove:
             case DragMode.SelectScale:
+            case DragMode.SelectFree:
             case DragMode.SelectRotate:
             case DragMode.TableLine:
                 FinishTransformDrag();
@@ -475,7 +495,7 @@ public sealed partial class PageCanvas
                 var end = new InkPoint(p.X, p.Y);
                 if (_liveStroke.Kind == ShapeKind.Square ||
                     (Keyboard.Modifiers & ModifierKeys.Shift) != 0)
-                    end = ShapeGeometry.Constrain(
+                    end = ShapeSvc.Constrain(
                         _liveStroke.Kind, _liveStroke.Points[0], end);
                 SetShapeEnd(end);
             }
@@ -523,7 +543,7 @@ public sealed partial class PageCanvas
             RaiseSlidingChanged();
             _downPos = e.GetPosition(this);
             _downOffset = ViewOffset;
-            CaptureMouse();
+            CaptureCanvasMouse();
             e.Handled = true;
         }
     }

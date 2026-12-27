@@ -86,7 +86,7 @@ public partial class MainWindow
             bool bubbleUp = _bubble is { IsVisible: true };
             if (IsVisible && !overlayUp && !bubbleUp)
             {
-                Services.ErrorLog.AppendInfo(
+                DiagSvc.AppendInfo(
                     "screen annotate flag stuck; resetting", "Screen");
                 _screenAnnotateMode = false;
             }
@@ -118,9 +118,9 @@ public partial class MainWindow
             // the monitor this window is on (remembered after drag).
             var monitor = FullMonitorRectDip();
             var (x, y) = _bubblePos is { } remembered
-                ? ScreenInkLogic.ClampBubble(remembered.X, remembered.Y, 68,
+                ? ScreenSvc.ClampBubble(remembered.X, remembered.Y, 68,
                     monitor.Left, monitor.Top, monitor.Width, monitor.Height)
-                : ScreenInkLogic.BubbleDefaultPosition(68, monitor.Width, monitor.Height);
+                : ScreenSvc.BubbleDefaultPosition(68, monitor.Width, monitor.Height);
             if (_bubblePos == null)
             {
                 x += monitor.Left;
@@ -142,7 +142,7 @@ public partial class MainWindow
         }
         catch (Exception ex)
         {
-            Services.ErrorLog.Append(ex, "EnterScreenAnnotateMode");
+            DiagSvc.AppendError(ex, "EnterScreenAnnotateMode");
             _screenAnnotateMode = false;
             Show();
             Activate();
@@ -198,6 +198,7 @@ public partial class MainWindow
             _overlay.MinimizeToBubbleRequested += MinimizeOverlayToBubble;
             _overlay.CloseToAppRequested += ExitScreenAnnotateMode;
             _overlay.AddToSlidesRequested += InsertScreenshotPage;
+            _overlay.PasteToSlideRequested += PasteScreenshotOnSlide;
         }
     }
 
@@ -257,7 +258,7 @@ public partial class MainWindow
         if (!_overlayGestureHold)
         {
             _overlayGestureHold = true;
-            Services.WindowsTouchGestures.Acquire("screen-overlay");
+            GestureSvc.Acquire("screen-overlay");
         }
         _overlay.Show();
         _overlay.Activate();
@@ -285,7 +286,7 @@ public partial class MainWindow
             double widthPt = Math.Max(72, current.WidthPt);
             double heightPt = Math.Clamp(widthPt * pxH / pxW, 72, 2000);
             var entry = Models.PageEntry.Image(widthPt, heightPt, "pending.png");
-            entry.ImageFile = Services.AnnotationStore.SavePageImage(
+            entry.ImageFile = AutosaveSvc.SavePageImage(
                 _doc.SourcePath, entry.Id, pngBytes);
             int index = _page + 1;
             _pages.Insert(index, entry);
@@ -299,7 +300,48 @@ public partial class MainWindow
         }
         catch (Exception ex)
         {
-            Services.ErrorLog.Append(ex, "InsertScreenshotPage");
+            DiagSvc.AppendError(ex, "InsertScreenshotPage");
+            return false;
+        }
+    }
+
+    /// <summary>Free-screenshot crop onto the EXISTING slide as a
+    /// free-scale image annotation (centred, aspect kept), then
+    /// return to AnyInk with it selected so the teacher can drag
+    /// corners/edges to scale it by hand at once.</summary>
+    private bool PasteScreenshotOnSlide(ScreenshotInsert shot)
+    {
+        if (_doc == null || CurrentEntry == null || shot.PngBytes.Length == 0)
+            return false;
+        try
+        {
+            string file = AutosaveSvc.SavePageImage(
+                _doc.SourcePath, "img-" + Guid.NewGuid().ToString("N"),
+                shot.PngBytes);
+            Services.ImageAnnotationImage.Register(file, shot.Bitmap);
+            var entry = CurrentEntry;
+            var stroke = new Stroke
+            {
+                Kind = ShapeKind.Image,
+                ImageFile = file,
+                Page = _page,
+                PageId = entry.Id,
+                NoStroke = true,
+                Points = ScreenSvc.FitQuad(
+                    entry.WidthPt, entry.HeightPt,
+                    shot.PixelWidth, shot.PixelHeight),
+            };
+            _strokes.Add(stroke);
+            PushUndo(new UndoEntry(new() { stroke }, new()));
+            RefreshCanvasStrokes();
+            Canvas?.SetSelection(new[] { stroke }, showBar: true);
+            ScheduleAutosave();
+            ExitScreenAnnotateMode(); // back to the slide to scale it
+            return true;
+        }
+        catch (Exception ex)
+        {
+            DiagSvc.AppendError(ex, "PasteScreenshotOnSlide");
             return false;
         }
     }
@@ -359,7 +401,7 @@ public partial class MainWindow
             AnchorToolbar(); // flush bottom-centre, as always
             Show();
             UpdateLayout();
-            Services.DiagnosticsLog.Artefact(
+            DiagSvc.Artefact(
                 Models.ToolArtefact.ScreenTitleBarFixed,
                 $"delta={dx:0.0},{dy:0.0} bounds={Left:0},{Top:0} {Width:0}x{Height:0}");
         }
@@ -375,7 +417,7 @@ public partial class MainWindow
     {
         if (!_overlayGestureHold) return;
         _overlayGestureHold = false;
-        Services.WindowsTouchGestures.Release("screen-overlay-end");
+        GestureSvc.Release("screen-overlay-end");
     }
 
     /// <summary>Called from OnClosing so bubble/overlay never keep the

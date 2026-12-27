@@ -26,7 +26,7 @@ public partial class MainWindow
     private void SetShapeFillTarget(bool fill)
     {
         _shapeFillTarget = fill;
-        DiagnosticsLog.Artefact(ToolArtefact.ShapeFillTargetChanged,
+        DiagSvc.Artefact(ToolArtefact.ShapeFillTargetChanged,
             fill ? "target=Fill" : "target=Stroke");
         SyncShapeFillUi();
     }
@@ -38,7 +38,9 @@ public partial class MainWindow
     private void ShapeStrokeCheck_Click(object sender, RoutedEventArgs e)
     {
         bool on = ShapeStrokeCheck?.IsChecked == true;
-        if (!on && _shapeFill == null)
+        if (!on && _shapeFill == null &&
+            !AxesGridFillModule.SelectedHasFill(
+                Canvas?.SelectedStrokes ?? Array.Empty<Stroke>()))
         {
             SyncShapeFillUi(); // re-tick: shape must stay visible
             return;
@@ -59,7 +61,9 @@ public partial class MainWindow
     private void ShapeFillCheck_Click(object sender, RoutedEventArgs e)
     {
         bool on = ShapeFillCheck?.IsChecked == true;
-        if (!on && !_shapeStrokeOn)
+        if (!on && !_shapeStrokeOn &&
+            !AxesGridFillModule.SelectedHasStroke(
+                Canvas?.SelectedStrokes ?? Array.Empty<Stroke>()))
         {
             SyncShapeFillUi();
             return;
@@ -81,8 +85,37 @@ public partial class MainWindow
         SyncShapeFillUi();
     }
 
+    private bool _benzeneCircle = true;
+    private void BenzeneCircle_Click(object sender, RoutedEventArgs e)
+    {
+        _benzeneCircle = !_benzeneCircle;
+        if (Canvas?.ApplyBenzeneCircle(_benzeneCircle) is { } items)
+        {
+            PushUndo(new UndoEntry(new(), new(), items));
+            ScheduleAutosave();
+        }
+        SyncShapeFillUi();
+    }
+    /// <summary>Checkbox state follows the selected shape itself
+    /// (bucket region included), so unticking Stroke on a
+    /// bucket-filled shape is never blocked by stale defaults.</summary>
+    private void SyncShapeStyleFromSelection()
+    {
+        var sel = Canvas?.SelectedStrokes
+            .Where(s => s.IsShape).ToList();
+        if (sel is not { Count: > 0 }) return;
+        _shapeStrokeOn = sel.Any(s => !s.NoStroke);
+        _shapeFill = sel.Select(s => s.FillColor)
+            .FirstOrDefault(f => f != null);
+        var benz = sel.FirstOrDefault(s => s.Kind == ShapeKind.Benzene);
+        if (benz != null) _benzeneCircle = benz.BenzeneCircle;
+        SyncShapeFillUi();
+    }
     private void SyncShapeFillUi()
     {
+        if (BenzeneCircleBtn != null)
+            BenzeneCircleBtn.Content = _benzeneCircle
+                ? "Benzene: circle" : "Benzene: double bonds";
         if (ShapeStrokeCheck != null)
             ShapeStrokeCheck.IsChecked = _shapeStrokeOn;
         if (ShapeFillCheck != null)
@@ -165,7 +198,7 @@ public partial class MainWindow
             Page: new PageOp(grid, index, true, new())));
         AfterSequenceChanged(index);
         ScheduleAutosave();
-        DiagnosticsLog.Artefact(ToolArtefact.MathGridPageAdded,
+        DiagSvc.Artefact(ToolArtefact.MathGridPageAdded,
             $"axes={_mathGridAxes} size={current.WidthPt:0}x{current.HeightPt:0}");
     }
 }

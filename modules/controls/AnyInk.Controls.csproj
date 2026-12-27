@@ -1,0 +1,64 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- AnyInk.Controls.dll: Note-like separate UI module (2026-12-27).
+       PageCanvas and shared WPF controls; loaded when the main window builds its canvas.
+       Ships beside AnyInk.exe installed, inside portable single-file. -->
+  <PropertyGroup>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <LangVersion>latest</LangVersion>
+    <AssemblyName>AnyInk.Controls</AssemblyName>
+    <RootNamespace>AhsAnnotate</RootNamespace>
+    <Product>AnyInk Controls module</Product>
+    <Authors>AhsAn (Ahsanul Haque)</Authors>
+    <Company>AhsAn</Company>
+    <Copyright>Copyright (c) 2026 AhsAn (Ahsanul Haque)</Copyright>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)' == 'Release'">
+    <DebugType>none</DebugType><DebugSymbols>false</DebugSymbols>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="..\..\Controls\ColorWheel.cs" Link="ColorWheel.cs" />
+    <Compile Include="..\..\Controls\D3DInkSurface.cs" Link="D3DInkSurface.cs" />
+    <Compile Include="..\..\Controls\DusterGlyph.cs" Link="DusterGlyph.cs" />
+    <Compile Include="..\..\Controls\InAppDialog.cs" Link="InAppDialog.cs" />
+    <Compile Include="..\..\Controls\OutlinedText.cs" Link="OutlinedText.cs" />
+    <Compile Include="..\..\Controls\PageCanvas.Dispatch.cs" Link="PageCanvas.Dispatch.cs" />
+    <Compile Include="..\..\Controls\PageCanvas.Eraser.cs" Link="PageCanvas.Eraser.cs" />
+    <Compile Include="..\..\Controls\PageCanvas.Geometry.cs" Link="PageCanvas.Geometry.cs" />
+    <Compile Include="..\..\Controls\PageCanvas.Input.cs" Link="PageCanvas.Input.cs" />
+    <Compile Include="..\..\Controls\PageCanvas.LiveInk.cs" Link="PageCanvas.LiveInk.cs" />
+    <Compile Include="..\..\Controls\PageCanvas.D3DInk.cs" Link="PageCanvas.D3DInk.cs" />
+    <Compile Include="..\..\Controls\PageCanvas.MouseMoveCommit.cs" Link="PageCanvas.MouseMoveCommit.cs" />
+    <Compile Include="..\..\Controls\PageCanvas.MultiTouch.cs" Link="PageCanvas.MultiTouch.cs" />
+    <Compile Include="..\..\Controls\PageCanvas.PageNavTouch.cs" Link="PageCanvas.PageNavTouch.cs" />
+    <Compile Include="..\..\Controls\PageCanvas.PalmLaser.cs" Link="PageCanvas.PalmLaser.cs" />
+    <Compile Include="..\..\Controls\PageCanvas.PolygonFill.cs" Link="PageCanvas.PolygonFill.cs" />
+    <Compile Include="..\..\Controls\PageCanvas.SelectOverlays.cs" Link="PageCanvas.SelectOverlays.cs" />
+    <Compile Include="..\..\Controls\PageCanvas.SelectShapeEdit.cs" Link="PageCanvas.SelectShapeEdit.cs" />
+    <Compile Include="..\..\Controls\PageCanvas.TableCreate.cs" Link="PageCanvas.TableCreate.cs" />
+    <Compile Include="..\..\Controls\PageCanvas.ViewRender.cs" Link="PageCanvas.ViewRender.cs" />
+    <Compile Include="..\..\Controls\PageCanvas.cs" Link="PageCanvas.cs" />
+    <Compile Include="..\..\Controls\ScreenInkCanvas.cs" Link="ScreenInkCanvas.cs" />
+    <Compile Include="..\..\Controls\SupersampledInk.cs" Link="SupersampledInk.cs" />
+    <Compile Include="..\..\Controls\ToolIconFactory.cs" Link="ToolIconFactory.cs" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\core\AnyInk.Core.csproj" />
+    <ProjectReference Include="..\touch\AnyInk.Touch.csproj" />
+    <ProjectReference Include="..\geometry\AnyInk.Geometry.csproj" />
+    <ProjectReference Include="..\screen\AnyInk.Screen.csproj" />
+    <ProjectReference Include="..\dock\AnyInk.Dock.csproj" />
+    <ProjectReference Include="..\canvas\AnyInk.Canvas.csproj" />
+    <ProjectReference Include="..\..\ui\AnyInk.UI.csproj" />
+    <ProjectReference Include="..\platform\AnyInk.Platform.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="AnyInk" />
+    <InternalsVisibleTo Include="AnyInk.WindowsInput" />
+    <InternalsVisibleTo Include="AnyInk.ScreenUi" />
+    <InternalsVisibleTo Include="AnyInk.MainUi" />
+  </ItemGroup>
+</Project>

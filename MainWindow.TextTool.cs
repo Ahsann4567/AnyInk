@@ -19,7 +19,7 @@ public partial class MainWindow
     private void OnTextTapRequested(Point pagePos, Stroke? existing)
     {
         if (_textEditorOpen || _doc == null || Canvas == null) return;
-        Services.DiagnosticsLog.Artefact(ToolArtefact.TextToolUsed,
+        DiagSvc.Artefact(ToolArtefact.TextToolUsed,
             existing != null ? "edit" : "new");
         _textEditorOpen = true;
         try
@@ -48,7 +48,7 @@ public partial class MainWindow
         RefreshCanvasStrokes();
         Canvas?.SetSelection(new[] { stroke });
         ScheduleAutosave();
-        Services.DiagnosticsLog.Artefact(
+        DiagSvc.Artefact(
             ToolArtefact.TextAnnotationCreated,
             $"chars={stroke.Text?.Length ?? 0} size={stroke.TextSize:0}");
     }
@@ -66,11 +66,11 @@ public partial class MainWindow
             PushUndo(new UndoEntry(new(), new() { existing }));
             RefreshCanvasStrokes();
             ScheduleAutosave();
-            Services.DiagnosticsLog.Artefact(
+            DiagSvc.Artefact(
                 ToolArtefact.TextAnnotationDeleted, "editor");
             return;
         }
-        var beforePoints = ShapeGeometry.SnapshotPoints(existing);
+        var beforePoints = ShapeSvc.SnapshotPoints(existing);
         string? beforeText = existing.Text;
         double beforeSize = existing.TextSize;
         if (!TextAnnotationModule.ApplyEdit(existing, text, size))
@@ -87,7 +87,7 @@ public partial class MainWindow
             new List<TransformItem>
             {
                 new(existing, beforePoints, existing.Width,
-                    ShapeGeometry.SnapshotPoints(existing),
+                    ShapeSvc.SnapshotPoints(existing),
                     existing.Width,
                     TextBefore: beforeText, TextAfter: existing.Text,
                     TextSizeBefore: beforeSize,
@@ -96,7 +96,7 @@ public partial class MainWindow
         RefreshCanvasStrokes();
         Canvas?.SetSelection(new[] { existing });
         ScheduleAutosave();
-        Services.DiagnosticsLog.Artefact(
+        DiagSvc.Artefact(
             ToolArtefact.TextAnnotationEdited,
             $"chars={existing.Text?.Length ?? 0} size={existing.TextSize:0}");
     }

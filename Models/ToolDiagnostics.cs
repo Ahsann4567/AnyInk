@@ -109,7 +109,17 @@ public enum ToolArtefact
     ProtractorRotated,
     ProtractorMoved,
     SelectCancelled,
-    AxesShapeDiscarded
+    AxesShapeDiscarded,
+    SubjectShapesLoaded,
+    SubjectShapeCreated,
+    PolygonCreated,
+    PolygonVertexMoved,
+    FillBucketApplied,
+    FillBucketMissed,
+    FreeTransformDrag,
+    FreeScreenshotCopied,
+    FreeScreenshotNewSlide,
+    FreeScreenshotThisSlide
 }
 
 public sealed class ToolArtefactCounters

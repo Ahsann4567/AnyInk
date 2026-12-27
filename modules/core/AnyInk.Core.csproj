@@ -1,0 +1,50 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- AnyInk.Core.dll: Note-like separate module (2026-12-27).
+       Pure logic only, no WPF; CLR loads it on first use of its
+       types, so start screen does not pay for it. Ships beside
+       AnyInk.exe installed, inside portable single-file. -->
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <LangVersion>latest</LangVersion>
+    <AssemblyName>AnyInk.Core</AssemblyName>
+    <RootNamespace>AhsAnnotate</RootNamespace>
+    <Product>AnyInk Core module</Product>
+    <Authors>AhsAn (Ahsanul Haque)</Authors>
+    <Company>AhsAn</Company>
+    <Copyright>Copyright (c) 2026 AhsAn (Ahsanul Haque)</Copyright>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)' == 'Release'">
+    <DebugType>none</DebugType><DebugSymbols>false</DebugSymbols>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="..\..\Models\Stroke.cs" Link="Stroke.cs" />
+    <Compile Include="..\..\Models\ToolModuleContracts.cs" Link="ToolModuleContracts.cs" />
+    <Compile Include="..\..\Models\ColorMath.cs" Link="ColorMath.cs" />
+    <Compile Include="..\..\Models\ViewGeometry.cs" Link="ViewGeometry.cs" />
+    <Compile Include="..\..\Models\InkPalette.cs" Link="InkPalette.cs" />
+      <Compile Include="..\..\Models\InkGeometry.cs" Link="InkGeometry.cs" />
+      <Compile Include="..\..\Models\PageSequence.cs" Link="PageSequence.cs" />
+      <Compile Include="..\..\Models\GeometryToolPolicy.cs" Link="GeometryToolPolicy.cs" />
+      <Compile Include="..\..\Models\HighlighterModule.cs" Link="HighlighterModule.cs" />
+      <Compile Include="..\..\Models\TesterFixModule.cs" Link="TesterFixModule.cs" />
+      <Compile Include="..\..\Models\ChromeLogic.cs" Link="ChromeLogic.cs" />
+      <Compile Include="..\..\Models\PalmAreaModule.cs" Link="PalmAreaModule.cs" />
+  </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="AnyInk" />
+    <InternalsVisibleTo Include="AnyInk.Platform" />
+    <InternalsVisibleTo Include="AnyInk.Controls" />
+    <InternalsVisibleTo Include="AnyInk.WindowsInput" />
+    <InternalsVisibleTo Include="AnyInk.ScreenUi" />
+    <InternalsVisibleTo Include="AnyInk.MainUi" />
+  </ItemGroup>
+  <!-- Foundation interface layer (item 3) -->
+  <ItemGroup>
+    <Compile Include="..\..\Models\FoundationRegistry.cs" Link="FoundationRegistry.cs" />
+    <!-- Plug-in module contract + pure logic (2026-12-27):
+         the one assembly external module DLLs may reference. -->
+    <Compile Include="..\..\Models\PluginContracts.cs" Link="PluginContracts.cs" />
+  </ItemGroup>
+</Project>

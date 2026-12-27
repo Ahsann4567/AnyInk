@@ -44,9 +44,20 @@ public static class SlideSpeedPolicy
     {
         if (distance <= 1) return true;
         if (!landscape) return false;
-        if (!weakPc) return true;
-        return estimatedBitmapBytes <= 12.0 * 1024 * 1024;
+        // Memory safety: measured RAM-weak PCs get a smaller
+        // ±2 bitmap budget (crash safety, not quality —
+        // neighbours still render on demand at full DPI).
+        double cap = weakPc ? 8.0 * 1024 * 1024
+                            : 12.0 * 1024 * 1024;
+        return estimatedBitmapBytes <= cap;
     }
+    /// <summary>Cache DPI tolerance: a 1-DPI wobble used to
+    /// clear page+preview cache; reverse swipe waited
+    /// 260-297 ms. Within 12% keep cached bitmap.</summary>
+    public static bool CacheDpiCloseEnough(int cachedDpi, int dpi) =>
+        cachedDpi > 0 && dpi > 0
+        && Math.Abs(cachedDpi - dpi) <= Math.Max(8, dpi * 0.12);
+
 }
 
 /// <summary>Wheel-delta accumulator for slide changes: one
@@ -83,4 +94,5 @@ public sealed class WheelSlideAccumulator
                   SlideSpeedPolicy.WheelDeltaPerSlide;
         return direction;
     }
+
 }

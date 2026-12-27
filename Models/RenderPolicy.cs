@@ -55,18 +55,18 @@ public static class RenderPolicy
     /// bitmap is memory-bandwidth the weak iGPU does not have.</summary>
     public static PageScaling ScalingFor(int tier, bool interacting,
                                          bool alwaysLinear) =>
-        tier <= 0 || interacting || alwaysLinear
+        interacting || alwaysLinear
             ? PageScaling.Linear
-            : PageScaling.HighQuality;
+            : PageScaling.HighQuality; // one-path: tier never decides
 
     /// <summary>Drop shadows are a per-frame blur raster; on Tier 0
     /// software rendering the toolbar shadow is dropped entirely.</summary>
-    public static bool ToolbarShadowEnabled(int tier) => tier >= 1;
+    public static bool ToolbarShadowEnabled(int tier) => false;
 
     /// <summary>Shadow rule with the hardware profile: weak PCs
     /// drop every panel/toolbar shadow blur, whatever the tier.</summary>
     public static bool ToolbarShadowEnabled(int tier, bool weakPc) =>
-        tier >= 1 && !weakPc;
+        false; // one-path: shadow blur off on every PC
 
     /// <summary>
     /// BitmapCache RenderAtScale for the toolbar under the responsive
@@ -94,7 +94,7 @@ public static class RenderPolicy
     /// changed button/label region.
     /// </summary>
     public static bool ToolbarBitmapCacheEnabled(bool weakPc) =>
-        !weakPc;
+        false; // one-path: no whole-toolbar cache re-raster
 
     public static double CacheRenderAtScale(double uiScale, double cap)
     {

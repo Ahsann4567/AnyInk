@@ -66,9 +66,11 @@ public readonly record struct SinglePalmThresholds(
 ///    a stylus actively writing suppresses qualification (resting
 ///    hand beside a real pen is safe).
 ///
-/// Thresholds are deliberately conservative (fingertip ~30-45 DIP,
-/// flat finger roughly 50-65 DIP on boards that report size):
-/// Medium needs an 80 DIP average, well past a flat finger.
+/// Thresholds are physical (PalmAreaModule): up to 20 mm is a
+/// writer, 30 mm+ averaged is palm candidate, 20-30 mm is
+/// ambiguous and only a finger-sized landing that ramped up
+/// and rubbed can prove palm. DIP thresholds derive from the
+/// panel's actual DIP-per-mm captured at Begin.
 /// </summary>
 public sealed class SinglePalmClassifier
 {
@@ -90,16 +92,34 @@ public sealed class SinglePalmClassifier
     public const int AverageWindow = 3;
 
     public static SinglePalmThresholds ThresholdsFor(
-        PalmSensitivity sensitivity) => sensitivity switch
+        PalmSensitivity sensitivity,
+        double dipPerMm = PalmAreaModule.FallbackDipPerMm)
     {
-        // Low: only an unmistakable palm heel, longer rub proof.
-        PalmSensitivity.Low => new(96, 78, 3, 26, 16),
-        // High: smaller palms / boards that under-report size.
-        PalmSensitivity.High => new(66, 52, 2, 14, 10),
-        // Medium (default): 80 DIP average, 3 frames, 18 DIP rub
-        // (same travel as the proven 2-finger rub gate).
-        _ => new(80, 62, 3, 18, 12),
-    };
+        double d = PalmAreaModule.SanitizeDipPerMm(dipPerMm);
+        return sensitivity switch
+        {
+            // Low: only an unmistakable palm heel (36 mm),
+            // longer rub proof.
+            PalmSensitivity.Low => new(
+                36 * d, PalmAreaModule.WriterMaxMm * d, 3,
+                Math.Max(18, 8 * d), Math.Max(12, 5 * d)),
+            // High: 30 mm safe-zone edge, fewer samples,
+            // ~2 mm rub proof (Note-like instant).
+            PalmSensitivity.High => new(
+                PalmAreaModule.PalmMinMm * d,
+                PalmAreaModule.WriterMaxMm * d, 2,
+                Math.Max(6, 2 * d), Math.Max(4, 1.2 * d)),
+            // Medium (default): 30 mm average, 2 frames,
+            // ~3 mm rub. The old 18 DIP / 6 mm gate was
+            // ~27 mm of travel on a 4K@300% board — the
+            // duster felt dead. Resting palm still fails:
+            // size alone and displacement are both required.
+            _ => new(
+                PalmAreaModule.PalmMinMm * d,
+                PalmAreaModule.WriterMaxMm * d, 2,
+                Math.Max(8, 3 * d), Math.Max(5, 1.8 * d)),
+        };
+    }
 
     /// <summary>Parse a persisted sensitivity name; unknown values
     /// fall back to Medium so a corrupt setting can never make the
@@ -143,6 +163,9 @@ public sealed class SinglePalmClassifier
     public int SizeSamples { get; private set; }
 
     public double LastSizeDip { get; private set; }
+    public double FirstSizeDip { get; private set; }
+    public double DipPerMm { get; private set; }
+        = PalmAreaModule.FallbackDipPerMm;
 
     /// <summary>Mean of the last up-to-3 reported sizes (0 when the
     /// board reports no size).</summary>
@@ -167,15 +190,18 @@ public sealed class SinglePalmClassifier
     /// writer locks immediately and can never become a palm.</summary>
     public SinglePalmIntent Begin(
         int id, double sizeDip, double x, double y, double nowMs,
-        bool writerAlreadyEstablished = false, bool inkTool = true)
+        bool writerAlreadyEstablished = false, bool inkTool = true,
+        double dipPerMm = PalmAreaModule.FallbackDipPerMm)
     {
         ContactId = id;
         ActiveSensitivity = _sensitivity;
-        Thresholds = ThresholdsFor(_sensitivity);
+        DipPerMm = PalmAreaModule.SanitizeDipPerMm(dipPerMm);
+        Thresholds = ThresholdsFor(_sensitivity, DipPerMm);
         Intent = SinglePalmIntent.Undecided;
         Frames = 0;
         SizeSamples = 0;
         LastSizeDip = 0;
+        FirstSizeDip = 0;
         AverageSizeDip = 0;
         MaxSizeDip = 0;
         EverCandidate = false;
@@ -223,6 +249,7 @@ public sealed class SinglePalmClassifier
         Frames = 0;
         SizeSamples = 0;
         LastSizeDip = 0;
+        FirstSizeDip = 0;
         AverageSizeDip = 0;
         MaxSizeDip = 0;
         EverCandidate = false;
@@ -253,6 +280,7 @@ public sealed class SinglePalmClassifier
         if (sizeDip > 0 && double.IsFinite(sizeDip))
         {
             SizeSamples++;
+            if (FirstSizeDip <= 0) FirstSizeDip = sizeDip;
             LastSizeDip = sizeDip;
             MaxSizeDip = Math.Max(MaxSizeDip, sizeDip);
             _sizes.Enqueue(sizeDip);
@@ -315,6 +343,21 @@ public sealed class SinglePalmClassifier
             // (hysteresis) but makes no qualification progress.
         }
 
+        // Ambiguous 20-30 mm: writer unless a finger-sized
+        // landing ramped up and rubbed (palm settling). Steady
+        // flat-finger writing at 24 mm never qualifies.
+        if (Intent != SinglePalmIntent.Candidate
+            && PalmAreaModule.AmbiguousRampRubProof(
+                PalmAreaModule.DipToMm(FirstSizeDip, DipPerMm),
+                PalmAreaModule.DipToMm(AverageSizeDip, DipPerMm),
+                SizeSamples, CumulativeTravelDip, ageMs, DipPerMm)
+            && MaxDisplacementDip >= Thresholds.MinDisplacementDip)
+        {
+            Intent = SinglePalmIntent.Palm;
+            EverCandidate = true;
+            return Intent;
+        }
+
         // Palm proof: sustained large average over enough frames
         // AND an actual rub. Resting/flat contacts fail the rub;
         // spikes fail the average/streak.
@@ -335,6 +378,11 @@ public sealed class SinglePalmClassifier
         CultureInfo.InvariantCulture,
         $"id={ContactId} intent={Intent} sensitivity={ActiveSensitivity} " +
         $"size={LastSizeDip:0} avgSize={AverageSizeDip:0.0} " +
+        $"sizeMm={PalmAreaModule.DipToMm(LastSizeDip, DipPerMm):0.0} " +
+        $"avgMm={PalmAreaModule.DipToMm(AverageSizeDip, DipPerMm):0.0} " +
+        $"firstMm={PalmAreaModule.DipToMm(FirstSizeDip, DipPerMm):0.0} " +
+        $"zone={PalmAreaModule.ZoneForDip(AverageSizeDip, DipPerMm)} " +
+        $"dipPerMm={DipPerMm:0.00} " +
         $"maxSize={MaxSizeDip:0} enter={Thresholds.EnterDip:0} " +
         $"exit={Thresholds.ExitDip:0} frames={Frames} " +
         $"sizeSamples={SizeSamples} travel={CumulativeTravelDip:0} " +

@@ -34,10 +34,11 @@ public static class DiagnosticsLog
     private const int RecentCap = 200;
 
     public static string LogPath =>
-        Path.Combine(AnnotationStore.AppDataDir, "diagnostics.log");
+        DiagnosticsFilesModule.PathFor(
+            AnnotationStore.AppDataDir, "diagnostics")!;
     public static string SummaryPath =>
-        Path.Combine(AnnotationStore.AppDataDir,
-                     "diagnostics-summary.txt");
+        DiagnosticsFilesModule.PathFor(
+            AnnotationStore.AppDataDir, "summary")!;
 
     private static readonly DiagnosticsStats Stats = new();
     private static readonly ConcurrentQueue<string> Queue = new();
@@ -46,6 +47,20 @@ public static class DiagnosticsLog
     private static readonly object RecentGate = new();
     private static Timer? _timer;
     private static int _started;
+    private static int _activated;
+    private static int _flushDirty;
+    private static readonly object FlushGate = new();
+    public static readonly PhaseTimings StartupPhases = new();
+    public static readonly PhaseTimings ClosePhases = new();
+
+    /// <summary>Record one opening/closing phase (ms) into the
+    /// summary + event log, so slow open/close reports name the
+    /// exact phase instead of one unexplained total.</summary>
+    public static void Phase(bool startup, string name, double ms)
+    {
+        (startup ? StartupPhases : ClosePhases).Mark(name, ms);
+        Event(startup ? "startup" : "close", $"{name}={ms:0}ms");
+    }
     private static string _header = "";
     private static DateTimeOffset _sessionStart;
 
@@ -67,9 +82,20 @@ public static class DiagnosticsLog
             $"{Environment.ProcessorCount} logical cores\n" +
             $"os: {Environment.OSVersion}";
         Event("session", _header.Replace('\n', ';'));
+        // Deferred: no timer and no file I/O until Activate()
+        // after first paint. Events queue in memory meanwhile.
+    }
+
+    /// <summary>Start the background writer after first paint
+    /// (deferred diagnostics): first flush + 5s timer begin here,
+    /// never on the opening path. Safe to call repeatedly.</summary>
+    public static void Activate()
+    {
+        if (Interlocked.Exchange(ref _activated, 1) != 0) return;
         _timer = new Timer(_ => Flush(), null,
                            TimeSpan.FromSeconds(5),
                            TimeSpan.FromSeconds(5));
+        _ = Task.Run(() => Flush());
     }
 
     // ----- hot paths: counters only, no strings, no I/O -----
@@ -87,6 +113,23 @@ public static class DiagnosticsLog
     public static void EraserProcessed(double ms, int queueDepth) =>
         Stats.EraserProcessed(ms, queueDepth);
 
+    /// <summary>Memory/CPU sample (item 5, every ~45 s off the
+    /// writing path): counters for the summary; the caller logs
+    /// the formatted line through Log("memory", ...).</summary>
+    public static void RecordResource(
+        MemoryPressureLogic.ResourceSample sample,
+        MemoryPressureLogic.PressureLevel level) =>
+        Stats.RecordResource(sample, level);
+
+    public static void RecordPressureEvent(
+        bool episodeStarted, bool shed, bool warning,
+        bool recovered, int shedEntries, long shedBytes) =>
+        Stats.RecordPressureEvent(episodeStarted, shed, warning,
+                                  recovered, shedEntries, shedBytes);
+
+    /// <summary>Frame p95 (ink frames preferred), -1 if none.</summary>
+    public static double FrameP95Ms => Stats.FrameP95Ms;
+
     public static void SliderDragStart() => Stats.SliderDragStart();
     public static void SliderMove() => Stats.SliderMove();
     public static void SliderCommit() => Stats.SliderCommit();
@@ -96,13 +139,16 @@ public static class DiagnosticsLog
     /// behaviour is inferable from the log alone.</summary>
     public static void Artefact(ToolArtefact kind, string detail)
     {
-        Stats.Artefacts.Bump(kind);
+        Stats.ArtefactBump(kind);
         Event("artefact", $"{kind} {detail}");
     }
 
     /// <summary>Counter only, for per-move artefacts.</summary>
-    public static void ArtefactCount(ToolArtefact kind) =>
-        Stats.Artefacts.Bump(kind);
+    public static void ArtefactCount(ToolArtefact kind)
+    {
+        Stats.ArtefactBump(kind);
+        Interlocked.Exchange(ref _flushDirty, 1);
+    }
 
     // ----- low-frequency events: bounded queue, async write -----
 
@@ -121,6 +167,7 @@ public static class DiagnosticsLog
             Stats.Dropped();
             return;
         }
+        Interlocked.Exchange(ref _flushDirty, 1);
         Queue.Enqueue(line);
         lock (RecentGate)
         {
@@ -202,6 +249,16 @@ public static class DiagnosticsLog
     /// never touches the UI.</summary>
     public static void Flush(bool final = false)
     {
+        lock (FlushGate) FlushLocked(final);
+    }
+    private static void FlushLocked(bool final)
+    {
+        // Clean shutdown flush is a no-op: rewriting the summary
+        // + trimming the log on every exit was pure close delay
+        // when nothing new was logged since the last flush.
+        if (final && Volatile.Read(ref _flushDirty) == 0 &&
+            Volatile.Read(ref _activated) != 0)
+            return;
         try
         {
             var sb = new StringBuilder();
@@ -228,6 +285,8 @@ public static class DiagnosticsLog
                 recent = string.Join("\n", Recent);
             string summary =
                 Stats.SummaryText(_header) +
+                StartupPhases.Format("Startup timings") +
+                ClosePhases.Format("Close timings") +
                 $"\nupdated {DateTimeOffset.Now:yyyy-MM-dd HH:mm:ss zzz}" +
                 (final ? " (session end)" : "") +
                 "\n\n[Recent events]\n" + recent + "\n\n" +
@@ -236,6 +295,7 @@ public static class DiagnosticsLog
             string tmp = SummaryPath + ".tmp";
             File.WriteAllText(tmp, summary);
             File.Move(tmp, SummaryPath, overwrite: true);
+            Interlocked.Exchange(ref _flushDirty, 0);
         }
         catch { /* diagnostics must never crash the app */ }
     }

@@ -38,7 +38,7 @@ public partial class MainWindow
                 SettingsSearchBox.Text = ""; // fires filter
             else
                 ApplySettingsFilter();
-            Services.DiagnosticsLog.Log("settings",
+            DiagSvc.Log("settings",
                 $"category={tag}");
         }
     }
@@ -104,34 +104,76 @@ public partial class MainWindow
         About_Click(sender, e);
     }
 
-    private void SettingsDiagnosticsOpen_Click(object sender,
+    // ----- Diagnostics files + AppData folder (About/Settings) --
+    // Board ask 2026-12-26: all three report files visible and
+    // openable directly, and one button straight into the
+    // AppData\AnyInk folder — no hunting for the path.
+
+    private void DiagnosticsFile_Click(object sender,
         RoutedEventArgs e)
     {
+        // Tag carries search keywords too; the file key is first.
+        string? tag = (sender as FrameworkElement)?.Tag as string;
+        OpenDiagnosticsFile(tag?.Split(' ')[0]);
+    }
+
+    private void DiagnosticsFolder_Click(object sender,
+        RoutedEventArgs e) => OpenDiagnosticsFolder();
+
+    private void OpenDiagnosticsFile(string? key)
+    {
+        string dir = CacheSvc.AppDataDir;
+        string? path = DiagnosticsFilesModule.PathFor(dir, key);
+        if (path == null) return;
         try
         {
-            string path = Services.DiagnosticsLog.SummaryPath;
-            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            Directory.CreateDirectory(dir);
+            // Latest data first: flush the buffered writer so the
+            // file the teacher sends includes this session.
+            DiagSvc.Flush();
             if (!File.Exists(path))
                 File.WriteAllText(path,
-                    "AnyInk diagnostics summary\n" +
-                    "(no session data yet — use AnyInk, then " +
-                    "open this again)\n");
+                    DiagnosticsFilesModule.PlaceholderText(key));
             Process.Start(new ProcessStartInfo(path)
             { UseShellExecute = true });
-            Services.DiagnosticsLog.Log("settings",
-                "diagnosticsSummaryOpened");
+            DiagSvc.Log("settings",
+                $"diagnosticsFileOpened key={key}");
         }
         catch (Exception ex)
         {
             ErrorLogAppendSettings(ex);
             MessageBox.Show(this,
-                "Diagnostics file খোলা যায়নি।\n" +
-                Services.DiagnosticsLog.SummaryPath,
+                "Diagnostics file খোলা যায়নি।\n" + path,
+                "AnyInk", MessageBoxButton.OK,
+                MessageBoxImage.Warning);
+        }
+    }
+
+    private void OpenDiagnosticsFolder()
+    {
+        string dir = CacheSvc.AppDataDir;
+        try
+        {
+            Directory.CreateDirectory(dir);
+            DiagSvc.Flush();
+            // Explorer opens the folder itself: every report file
+            // inside is right there to pick and send.
+            Process.Start(new ProcessStartInfo("explorer.exe",
+                DiagnosticsFilesModule.ExplorerFolderArgs(dir))
+            { UseShellExecute = true });
+            DiagSvc.Log("settings",
+                "diagnosticsFolderOpened");
+        }
+        catch (Exception ex)
+        {
+            ErrorLogAppendSettings(ex);
+            MessageBox.Show(this,
+                "AnyInk folder খোলা যায়নি।\n" + dir,
                 "AnyInk", MessageBoxButton.OK,
                 MessageBoxImage.Warning);
         }
     }
 
     private static void ErrorLogAppendSettings(Exception ex) =>
-        Services.ErrorLog.Append(ex, "SettingsDiagnosticsOpen");
+        DiagSvc.AppendError(ex, "SettingsDiagnosticsOpen");
 }

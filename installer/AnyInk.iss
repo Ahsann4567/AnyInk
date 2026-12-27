@@ -13,7 +13,7 @@
   #define SourceExe "..\publish\AnyInk.exe"
 #endif
 #ifndef AppVersion
-  #define AppVersion "1.0.14"
+  #define AppVersion "1.0.15"
 #endif
 ; Arch=x86 builds the 32-bit installer (AnyInk-Setup-x86.exe);
 ; default keeps the existing 64-bit installer exactly as before.
@@ -34,7 +34,10 @@
 #endif
 ; MultiFile=1: installed layout like Note — one combined
 ; installer, inside everything separate (small AnyInk.exe
-; launcher, AnyInk.dll, runtime/module/native DLLs,
+; launcher, AnyInk.dll, runtime/module/native DLLs incl.
+; the lazy AnyInk.Resource.Uhd.dll UHD pack, which the
+; recursesubdirs publish-folder copy below carries with no
+; extra entry; portable single-file bundles it inside),
 ; Resources folder). Requires SourceDirX64 + SourceDirX86
 ; (multi-file publish folders). Portable single-file stays a
 ; separate optional asset; in-app update still swaps in that

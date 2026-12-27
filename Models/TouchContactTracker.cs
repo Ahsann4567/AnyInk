@@ -251,34 +251,8 @@ public sealed class TouchContactTracker
     /// formed, finger-like separation, same general direction.
     /// One writing finger plus a stationary ghost/resting palm
     /// can never qualify. Stale anchors re-anchor (see PalmLogic).</summary>
-    public bool TwoContactRubQualified()
-    {
-        if (_contacts.Count != 2 || _pairStarts.Count != 2)
-            return false;
-        var pair = _contacts.Values.ToList();
-        var a = pair[0]; var b = pair[1];
-        if (!_pairStarts.TryGetValue(a.Id, out var sa)
-            || !_pairStarts.TryGetValue(b.Id, out var sb))
-            return false;
-        double sep = Distance(a.X, a.Y, b.X, b.Y);
-        if (sep < PalmLogic.RubMinSeparationDip
-            || sep > PalmLogic.RubMaxSeparationDip) return false;
-        double ax = a.X - sa.X, ay = a.Y - sa.Y;
-        double bx = b.X - sb.X, by = b.Y - sb.Y;
-        double la = Math.Sqrt(ax * ax + ay * ay);
-        double lb = Math.Sqrt(bx * bx + by * by);
-        bool qualified = la >= PalmLogic.RubEachMoveDip
-            && lb >= PalmLogic.RubEachMoveDip
-            && (ax * bx + ay * by) / (la * lb)
-               >= PalmLogic.RubSameDirectionCos;
-        if (!qualified
-            && Math.Max(la, lb) > PalmLogic.RubReanchorDip)
-        {
-            _pairStarts[a.Id] = (a.X, a.Y);
-            _pairStarts[b.Id] = (b.X, b.Y);
-        }
-        return qualified;
-    }
+    public bool TwoContactRubQualified() => false;
+    // Two-finger erase removed 2026-12-27.
 
     private static double Distance(double x1, double y1,
                                    double x2, double y2)

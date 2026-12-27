@@ -6,6 +6,7 @@ using AhsAnnotate.Models;
 using PdfSharpCore.Drawing;
 using PdfSharpCore.Pdf;
 using PdfSharpCore.Pdf.IO;
+using AhsAnnotate.Foundation;
 
 namespace AhsAnnotate.Services;
 
@@ -153,7 +154,9 @@ public static class ExportService
                 page.Width = XUnit.FromPoint(entry.WidthPt);
                 page.Height = XUnit.FromPoint(entry.HeightPt);
                 using var gfx = XGraphics.FromPdfPage(page);
-                string? imagePath = AnnotationStore.PageImagePath(doc.SourcePath, entry);
+                string? imagePath = AnyInkServices
+            .Resolve<IAutosaveService>()
+            .PageImagePath(doc.SourcePath, entry);
                 if (imagePath != null && File.Exists(imagePath))
                 {
                     byte[] png = File.ReadAllBytes(imagePath);
@@ -356,6 +359,110 @@ public static class ExportService
             DrawTextPdf(gfx, shape, color);
             return;
         }
+        if (shape.Kind == ShapeKind.Image)
+        {
+            var pngBytes = ImageAnnotationImage.Bytes(shape.ImageFile);
+            if (pngBytes is { Length: > 0 } && shape.Points.Count >= 4)
+            {
+                try
+                {
+                    var ximg = XImage.FromStream(
+                        () => new MemoryStream(pngBytes));
+                    var tl = shape.Points[0]; var tr = shape.Points[1];
+                    var bl = shape.Points[3];
+                    double w = Math.Sqrt(Math.Pow(tr.X - tl.X, 2) +
+                                         Math.Pow(tr.Y - tl.Y, 2));
+                    double h = Math.Sqrt(Math.Pow(bl.X - tl.X, 2) +
+                                         Math.Pow(bl.Y - tl.Y, 2));
+                    double cx = shape.Points.Average(q => q.X);
+                    double cy = shape.Points.Average(q => q.Y);
+                    double angle = Math.Atan2(tr.Y - tl.Y, tr.X - tl.X)
+                                   * 180 / Math.PI;
+                    double det = (tr.X - tl.X) * (bl.Y - tl.Y)
+                               - (tr.Y - tl.Y) * (bl.X - tl.X);
+                    var state = gfx.Save();
+                    gfx.TranslateTransform(cx, cy);
+                    gfx.RotateTransform(angle);
+                    if (det < 0) gfx.ScaleTransform(1, -1);
+                    gfx.DrawImage(ximg, -w / 2, -h / 2, w, h);
+                    gfx.Restore(state);
+                    return;
+                }
+                catch { /* outline fallback below */ }
+            }
+            var missPen = MakePen(color, shape.Width);
+            foreach (var seg in ShapeGeometry.Segments(shape))
+                gfx.DrawLine(missPen, seg.X1, seg.Y1, seg.X2, seg.Y2);
+            return;
+        }
+        if (shape.Kind == ShapeKind.Subject)
+        {
+            var iconBytes = AnyInkServices.Resolve<ISubjectShapesService>()
+                .IconBytes(
+                shape.SubjectShapeId);
+            if (iconBytes is { Length: > 0 } && shape.Points.Count >= 4)
+            {
+                try
+                {
+                    var ximg = XImage.FromStream(
+                        () => new MemoryStream(iconBytes));
+                    var tl = shape.Points[0]; var tr = shape.Points[1];
+                    var bl = shape.Points[3];
+                    double w = Math.Sqrt(Math.Pow(tr.X - tl.X, 2) +
+                                         Math.Pow(tr.Y - tl.Y, 2));
+                    double h = Math.Sqrt(Math.Pow(bl.X - tl.X, 2) +
+                                         Math.Pow(bl.Y - tl.Y, 2));
+                    double cx = shape.Points.Average(q => q.X);
+                    double cy = shape.Points.Average(q => q.Y);
+                    double angle = Math.Atan2(tr.Y - tl.Y, tr.X - tl.X)
+                                   * 180 / Math.PI;
+                    double det = (tr.X - tl.X) * (bl.Y - tl.Y)
+                               - (tr.Y - tl.Y) * (bl.X - tl.X);
+                    var state = gfx.Save();
+                    gfx.TranslateTransform(cx, cy);
+                    gfx.RotateTransform(angle);
+                    if (det < 0) gfx.ScaleTransform(1, -1);
+                    gfx.DrawImage(ximg, -w / 2, -h / 2, w, h);
+                    gfx.Restore(state);
+                    return;
+                }
+                catch { /* vector fallback below */ }
+            }
+            var prims = AnyInkServices.Resolve<ISubjectShapesService>()
+                .Primitives(
+                shape.SubjectShapeId);
+            var (sa, sr0, sg0, sb0) = ParseColor(
+                shape.FillColor ?? shape.Color);
+            var outline = MakePen(color, shape.Width);
+            foreach (var (prim, pts) in
+                     SubjectShapeGeometry.MapToPage(shape, prims))
+            {
+                if (pts.Count < 2) continue;
+                var (sr, sg, sb) = SubjectShapePolicy.ShadeRgb(
+                    sr0, sg0, sb0, prim.Shade);
+                var face = XColor.FromArgb(sa, sr, sg, sb);
+                var xpts = pts.Select(
+                    q => new XPoint(q.X, q.Y)).ToArray();
+                if (prim.Closed && xpts.Length >= 3)
+                {
+                    gfx.DrawPolygon(new XSolidBrush(face), xpts,
+                        XFillMode.Winding);
+                    if (!shape.NoStroke)
+                        gfx.DrawPolygon(outline, xpts);
+                }
+                else
+                {
+                    var lp = MakePen(face, shape.Width);
+                    for (int i = 1; i < xpts.Length; i++)
+                        gfx.DrawLine(lp, xpts[i - 1], xpts[i]);
+                }
+            }
+            if (prims.Count == 0 && !shape.NoStroke)
+                foreach (var seg in ShapeGeometry.Segments(shape))
+                    gfx.DrawLine(outline, seg.X1, seg.Y1,
+                                 seg.X2, seg.Y2);
+            return;
+        }
         if (shape.Kind == ShapeKind.Stamp)
         {
             var brush = new XSolidBrush(color);
@@ -398,6 +505,8 @@ public static class ExportService
         if (fillBrush != null)
         {
             var poly = AxesGridFillModule.FillPolygon(shape);
+            if (shape.Kind == ShapeKind.FillRegion && shape.NoStroke)
+                poly = AxesGridFillModule.ExpandPolygon(poly, Math.Max(2.0, shape.Width));
             if (poly.Count >= 3)
                 gfx.DrawPolygon(fillBrush,
                     poly.Select(q => new XPoint(q.X, q.Y)).ToArray(),
@@ -431,7 +540,8 @@ public static class ExportService
     public static void ExportPagePng(OpenDocument doc, PageEntry entry,
         IReadOnlyCollection<Stroke> strokes, string outputPath, int dpi = 200)
     {
-        var bitmap = DocumentService.RenderEntry(doc, entry, dpi);
+        var bitmap = AnyInkServices.Resolve<IDocumentService>()
+            .RenderEntry(doc, entry, dpi);
         double pxPerPt = dpi / 72.0;
         int widthPx = Math.Max(1, (int)Math.Round(entry.WidthPt * pxPerPt));
         int heightPx = Math.Max(1, (int)Math.Round(entry.HeightPt * pxPerPt));
@@ -477,6 +587,86 @@ public static class ExportService
 
         Point Map(InkPoint p) => new(p.X * scale, p.Y * scale);
 
+        if (stroke.Kind == ShapeKind.Image)
+        {
+            if (ImageAnnotationImage.DrawQuad(dc, stroke,
+                    (x, y) => new Point(x * scale, y * scale)))
+                return;
+            // Missing file: box outline, never a silent blank.
+            var missPen = new Pen(brush, Math.Max(0.25, stroke.Width * scale));
+            missPen.Freeze();
+            foreach (var seg in ShapeGeometry.Segments(stroke))
+                dc.DrawLine(missPen, new Point(seg.X1 * scale, seg.Y1 * scale),
+                            new Point(seg.X2 * scale, seg.Y2 * scale));
+            return;
+        }
+        if (stroke.Kind == ShapeKind.Subject)
+        {
+            if (SubjectIconImage.DrawQuad(dc, stroke,
+                    (x, y) => new Point(x * scale, y * scale)))
+                return;
+            var prims = AnyInkServices.Resolve<ISubjectShapesService>()
+                .Primitives(
+                stroke.SubjectShapeId);
+            var (sa, sr0, sg0, sb0) = ParseColor(
+                stroke.FillColor ?? stroke.Color);
+            var subjOutline = new Pen(brush,
+                Math.Max(0.25, stroke.Width * scale))
+            {
+                StartLineCap = PenLineCap.Round,
+                EndLineCap = PenLineCap.Round,
+                LineJoin = PenLineJoin.Round
+            };
+            subjOutline.Freeze();
+            foreach (var (prim, pts) in
+                     SubjectShapeGeometry.MapToPage(stroke, prims))
+            {
+                if (pts.Count < 2) continue;
+                var (sr, sg, sb) = SubjectShapePolicy.ShadeRgb(
+                    sr0, sg0, sb0, prim.Shade);
+                var faceBrush = new SolidColorBrush(
+                    Color.FromArgb(sa, sr, sg, sb));
+                faceBrush.Freeze();
+                if (prim.Closed && pts.Count >= 3)
+                {
+                    var geo = new StreamGeometry();
+                    using (var ctx = geo.Open())
+                    {
+                        ctx.BeginFigure(new Point(
+                            pts[0].X * scale, pts[0].Y * scale),
+                            true, true);
+                        ctx.PolyLineTo(pts.Skip(1).Select(q =>
+                            new Point(q.X * scale, q.Y * scale))
+                            .ToList(), true, false);
+                    }
+                    geo.Freeze();
+                    dc.DrawGeometry(faceBrush,
+                        stroke.NoStroke ? null : subjOutline, geo);
+                }
+                else
+                {
+                    var lp = new Pen(faceBrush, subjOutline.Thickness)
+                    {
+                        StartLineCap = PenLineCap.Round,
+                        EndLineCap = PenLineCap.Round,
+                        LineJoin = PenLineJoin.Round
+                    };
+                    lp.Freeze();
+                    for (int i = 1; i < pts.Count; i++)
+                        dc.DrawLine(lp,
+                            new Point(pts[i - 1].X * scale,
+                                      pts[i - 1].Y * scale),
+                            new Point(pts[i].X * scale,
+                                      pts[i].Y * scale));
+                }
+            }
+            if (prims.Count == 0 && !stroke.NoStroke)
+                foreach (var seg in ShapeGeometry.Segments(stroke))
+                    dc.DrawLine(subjOutline,
+                        new Point(seg.X1 * scale, seg.Y1 * scale),
+                        new Point(seg.X2 * scale, seg.Y2 * scale));
+            return;
+        }
         if (stroke.Kind == ShapeKind.Stamp)
         {
             double box = ShapeGeometry.Bounds(stroke) is var bb
@@ -544,6 +734,8 @@ public static class ExportService
                 if (fillBrush != null)
                 {
                     var poly = AxesGridFillModule.FillPolygon(stroke);
+                    if (stroke.Kind == ShapeKind.FillRegion && stroke.NoStroke)
+                        poly = AxesGridFillModule.ExpandPolygon(poly, Math.Max(2.0, stroke.Width));
                     if (poly.Count >= 3)
                     {
                         var geo = new StreamGeometry();

@@ -47,11 +47,41 @@ public sealed record HardwareProfile
     public const int WeakLogicalCoresMax = 2;
 
     public required bool IsWeak { get; init; }
+    /// <summary>Real measured weakness (audit fix
+    /// 2026-12-27): IsWeak is always false on the one-path
+    /// quality path, which silently disabled crash-safety
+    /// rules that keyed on it (PPTX image downscale, GC heap
+    /// cap, prefetch preview budget). MeasuredWeak carries
+    /// the honest hardware measurement for those safety
+    /// rules ONLY — it never selects quality, budgets or
+    /// timing. RAM-based: known RAM at/below the weak
+    /// thresholds (see IsWeakHardware's RAM clauses).</summary>
+    public bool MeasuredWeak { get; init; }
+
+    /// <summary>RAM weakness alone (no tier/core clauses):
+    /// the crash-safety signal.</summary>
+    public static bool IsRamWeak(int tier, long ramBytes) =>
+        ramBytes > 0
+        && (ramBytes <= WeakRamMaxBytes
+            || (tier <= 1
+                && ramBytes <= WeakRamPartialGpuMaxBytes));
     /// <summary>Mid profile: 8 GB Tier-2 or any x86 process.
     /// Not weak (shadows/animation stay), but raster/memory
     /// budgets are capped so it cannot behave like 16 GB x64.</summary>
     public bool IsMid { get; init; }
     public bool IsX86 { get; init; }
+    public long GpuMemoryBytes { get; init; }
+    /// <summary>Where the GPU figure came from (registry
+    /// value name / adapter), for the diagnostics log.</summary>
+    public string GpuSource { get; init; } = "";
+    public long DisplayPixels { get; init; }
+    /// <summary>Primary panel size in physical pixels. Used
+    /// ONLY to select the UHD resource pack (item 4: panel
+    /// resolution, never a quality tier) and for diagnostics;
+    /// it never changes budgets, timing or rendering.</summary>
+    public int DisplayWidthPx { get; init; }
+    public int DisplayHeightPx { get; init; }
+    public double DisplayDpiScale { get; init; } = 1;
     public required int Tier { get; init; }
     public required long RamBytes { get; init; }
     public required int LogicalCores { get; init; }
@@ -167,127 +197,85 @@ public sealed record HardwareProfile
         !IsWeakHardware(tier, ramBytes, logicalCores)
         && (isX86 || (ramBytes > 0 && ramBytes <= 10 * GiB));
 
+    /// <summary>One optimized path for every PC (2026-12-27,
+    /// AhsAn: no low-end/high-end mode). Measured RAM/GPU/panel
+    /// are kept for diagnostics only and never select quality,
+    /// budgets or timing. Values are chosen so a weak board
+    /// (4 GB, 128 MB iGPU, 4K panel) runs smoothly; a high-end
+    /// PC benefits from its hardware naturally on the same
+    /// path. Machine-dependent figures are crash-safety only
+    /// (MeasuredWeak): PPTX image downscale, GC heap cap
+    /// (30% of RAM when RAM-weak, at most 1 GiB x86) and the
+    /// prefetch preview budget — never a quality mode.</summary>
     public static HardwareProfile For(int tier, long ramBytes,
                                       int logicalCores,
-                                      bool isX86 = false)
-    {
-        bool weak = IsWeakHardware(tier, ramBytes, logicalCores);
-        bool mid = IsMidHardware(tier, ramBytes, logicalCores, isX86);
-        if (mid) return Mid(tier, ramBytes, logicalCores, isX86);
-        return weak
-            ? new HardwareProfile
-            {
-                IsWeak = true,
-                Tier = tier,
-                RamBytes = ramBytes,
-                LogicalCores = logicalCores,
-                InkSupersampleFactorCap = 1.0,
-                InkBitmapBudgetPixels = 0,
-                PageScalingAlwaysLinear = true,
-                ShadowsEnabled = false,
-                AnimationsEnabled = false,
-                ToolbarCacheMaxScale = 1.0,
-                PageRenderOvershoot = 1.0,
-                // Frame p95 ~33-50ms on the weak board: a
-                // 7-8 Mpx page bitmap re-scaled every pan/ink
-                // frame is the raster cost. 6 Mpx / 250 DPI
-                // still covers fit-width A4 (~1920px wide)
-                // near 1:1; deep zoom upscales slightly.
-                PageRenderMaxWidthPx = 3400,
-                PageRenderMaxPixels = 6_000_000,
-                PageRenderMaxDpi = 250,
-                PrefetchNeighbors = true,
-                PrefetchNextPreviewOnly = true,
-                ThumbnailByteBudget = 32L * 1024 * 1024,
-                ThumbnailTargetWidthPx = 160,
-                ThumbnailMaxPerLoad = 150,
-                ThumbnailBatchYieldEvery = 6,
-                ThumbnailBatchYieldMs = 50,
-                SupersampleUpgradeDelayMs = 1200,
-                SupersampleUpgradeBatch = 1,
-                SupersampleUpgradeBatchDelayMs = 400,
-                AutosaveDelayMs = 600,
-                AutosaveMaxDelayMs = 3000,
-                RenderDelayMs = 350,
-                GlassSampleThrottleMs = 900,
-                ClockSampleThrottleMs = 500,
-                ShapePreviewImmediate = true,
-                EraseBudgetScale = 0.75,
-                GcHeapHardLimitBytes = ramBytes > 0
-                    ? ramBytes * 30 / 100
-                    : 0,
-            }
-            : new HardwareProfile
-            {
-                // Every value below is the pre-profile constant,
-                // verbatim: a strong PC must not change at all.
-                IsWeak = false,
-                Tier = tier,
-                RamBytes = ramBytes,
-                LogicalCores = logicalCores,
-                InkSupersampleFactorCap = 3.0,
-                InkBitmapBudgetPixels = InkSupersample.MaxCanvasPixels,
-                PageScalingAlwaysLinear = false,
-                ShadowsEnabled = true,
-                AnimationsEnabled = true,
-                ToolbarCacheMaxScale = 2.0,
-                PageRenderOvershoot = 1.15,
-                PageRenderMaxWidthPx = 6500,
-                PageRenderMaxPixels = 16_000_000,
-                PageRenderMaxDpi = 420,
-                PrefetchNeighbors = true,
-                ThumbnailTargetWidthPx = 260,
-                ThumbnailMaxPerLoad = int.MaxValue,
-                ThumbnailBatchYieldEvery = 0,
-                ThumbnailBatchYieldMs = 0,
-                SupersampleUpgradeDelayMs =
-                    PerfPolicy.SupersampleUpgradeDelayMs,
-                SupersampleUpgradeBatch =
-                    PerfPolicy.SupersampleUpgradeBatch,
-                SupersampleUpgradeBatchDelayMs =
-                    PerfPolicy.SupersampleUpgradeBatchDelayMs,
-                AutosaveDelayMs = 150,
-                AutosaveMaxDelayMs = 1000,
-                RenderDelayMs = 220,
-                GlassSampleThrottleMs = 150,
-                ClockSampleThrottleMs = 120,
-                ShapePreviewImmediate = true,
-                EraseBudgetScale = 1.0,
-                GcHeapHardLimitBytes = 0,
-            };
-    }
-
-    private static HardwareProfile Mid(int tier, long ramBytes,
-                                       int logicalCores, bool isX86) =>
+                                      bool isX86 = false,
+                                      long gpuMemoryBytes = 0,
+                                      long displayPixels = 0,
+                                      double dpiScale = 1,
+                                      string gpuSource = "",
+                                      int displayWidthPx = 0,
+                                      int displayHeightPx = 0) =>
         new()
         {
-            IsWeak = false, IsMid = true, IsX86 = isX86,
-            Tier = tier, RamBytes = ramBytes, LogicalCores = logicalCores,
+            IsWeak = false, IsMid = false, IsX86 = isX86,
+            MeasuredWeak = IsRamWeak(tier, ramBytes),
+            Tier = tier, RamBytes = ramBytes,
+            LogicalCores = logicalCores,
+            GpuMemoryBytes = gpuMemoryBytes,
+            GpuSource = gpuSource,
+            DisplayPixels = displayPixels,
+            DisplayWidthPx = displayWidthPx,
+            DisplayHeightPx = displayHeightPx,
+            DisplayDpiScale = double.IsFinite(dpiScale) && dpiScale > 0
+                ? dpiScale : 1,
+            // Ink: same smooth grayscale-AA vector geometry and
+            // 2x supersample polish everywhere (3x Fant downscale
+            // cost more frame time than the AA it bought).
             InkSupersampleFactorCap = 2.0,
-            InkBitmapBudgetPixels = InkSupersample.MaxCanvasPixels / 2,
+            InkBitmapBudgetPixels = 6_000_000,
+            // Linear while interacting, HighQuality once settled,
+            // on every PC (RenderPolicy).
             PageScalingAlwaysLinear = false,
-            ShadowsEnabled = true, AnimationsEnabled = true,
-            ToolbarCacheMaxScale = 1.5,
-            PageRenderOvershoot = 1.08,
-            PageRenderMaxWidthPx = 5600,
-            PageRenderMaxPixels = 12_000_000,
-            PageRenderMaxDpi = 360,
+            // Shadow blur / dock animation re-raster cost with no
+            // teaching value: off everywhere, same look for all.
+            ShadowsEnabled = false,
+            AnimationsEnabled = false,
+            ToolbarCacheMaxScale = 1.0,
+            // Page bitmap hard cap 8 Mpx (~32 MB) identical rule
+            // for all: crash/memory safety, covers fit-width A4.
+            PageRenderOvershoot = 1.0,
+            PageRenderMaxWidthPx = 4200,
+            PageRenderMaxPixels = 8_000_000,
+            PageRenderMaxDpi = 300,
             PrefetchNeighbors = true,
+            PrefetchNextPreviewOnly =
+                IsRamWeak(tier, ramBytes),
+            ThumbnailByteBudget = 48L * 1024 * 1024,
             ThumbnailTargetWidthPx = 200,
             ThumbnailMaxPerLoad = 300,
             ThumbnailBatchYieldEvery = 12,
             ThumbnailBatchYieldMs = 25,
-            ThumbnailByteBudget = 48L * 1024 * 1024,
-            SupersampleUpgradeDelayMs = PerfPolicy.SupersampleUpgradeDelayMs,
+            SupersampleUpgradeDelayMs = 800,
             SupersampleUpgradeBatch = 2,
-            SupersampleUpgradeBatchDelayMs = PerfPolicy.SupersampleUpgradeBatchDelayMs,
-            AutosaveDelayMs = 250, AutosaveMaxDelayMs = 1500,
-            RenderDelayMs = 260,
-            GlassSampleThrottleMs = 250, ClockSampleThrottleMs = 200,
-            ShapePreviewImmediate = true, EraseBudgetScale = 0.9,
-            // x86 address space is the scarce resource even on a
-            // big-RAM machine: cap managed heap at ~1 GiB there.
-            GcHeapHardLimitBytes = isX86 ? GiB : 0,
+            SupersampleUpgradeBatchDelayMs = 200,
+            // Changed-only autosave, one timing for all.
+            AutosaveDelayMs = 1000,
+            AutosaveMaxDelayMs = 6000,
+            RenderDelayMs = 300,
+            GlassSampleThrottleMs = 600,
+            ClockSampleThrottleMs = 400,
+            ShapePreviewImmediate = true,
+            EraseBudgetScale = 0.85,
+            // Crash-safety only (audit fix): cap the heap
+            // where RAM is really measured weak (30% of it)
+            // or the process is x86 (1 GiB address-space
+            // guard). A strong PC's GC is left alone — an
+            // artificial cap there can only manufacture OOM.
+            GcHeapHardLimitBytes = IsRamWeak(tier, ramBytes)
+                ? Math.Min(ramBytes * 30 / 100,
+                           isX86 ? GiB : long.MaxValue)
+                : isX86 ? GiB : 0,
         };
 
     /// <summary>Effective supersample factor: the tier's factor
@@ -323,9 +311,10 @@ public sealed record HardwareProfile
                 PageRenderMaxPixels / (targetPx * heightPx));
         int dpi = (int)Math.Round(targetPx / pageWidthPt * 72);
         dpi = Math.Clamp(dpi, 72, PageRenderMaxDpi);
-        // Bucket to 25-DPI steps so small zoom changes reuse the
-        // cache instead of invalidating prev/current/next.
-        return (int)Math.Ceiling(dpi / 25.0) * 25;
+        // Bucket to nearest 25 DPI (ceil added ~15% pixels
+        // on 4K boards for no visible gain).
+        return Math.Max(75,
+            (int)Math.Round(dpi / 25.0) * 25);
     }
 
     /// <summary>Thumbnail render DPI (strong = old formula:
@@ -336,11 +325,9 @@ public sealed record HardwareProfile
     public int ThumbnailDpi(double pageWidthPt)
     {
         if (!double.IsFinite(pageWidthPt) || pageWidthPt <= 0)
-            return IsWeak ? 12 : 24;
+            return 24;
         double dpi = ThumbnailTargetWidthPx / pageWidthPt * 72;
-        return IsWeak
-            ? (int)Math.Clamp(dpi, 12, 90)
-            : (int)Math.Clamp(dpi, 24, 150);
+        return (int)Math.Clamp(dpi, 24, 150);
     }
 
     /// <summary>One-line diagnostic for the startup log / About,
@@ -353,8 +340,22 @@ public sealed record HardwareProfile
         string cores = LogicalCores > 0
             ? $"{LogicalCores} logical cores"
             : "cores unknown";
-        return $"Tier {Tier}, {ram}, {cores} -> " +
-               (IsWeak ? "Weak-PC mode" : IsMid ? "Mid profile" : "Strong profile")
-               + (IsX86 ? ", x86" : "");
+        return $"Tier {Tier}, {ram}, {cores} -> one-path"
+               + (IsX86 ? ", x86" : "")
+               + (GpuMemoryBytes > 0
+                    ? $", gpu={GpuMemoryBytes / (1024 * 1024)}MiB"
+                    : ", gpu=unknown")
+               + (GpuSource.Length > 0
+                    ? $", gpuSource={GpuSource}" : "")
+               + (DisplayWidthPx > 0 && DisplayHeightPx > 0
+                    ? $", panel={DisplayWidthPx}x{DisplayHeightPx}" +
+                      $"@{DisplayDpiScale:0.00}x" +
+                      (UhdResourceLogic.IsUhdPanel(
+                           DisplayWidthPx, DisplayHeightPx)
+                           ? " (UHD)" : "")
+                    : DisplayPixels > 0
+                        ? $", panel={DisplayPixels / 1_000_000.0:0.0}Mpx" +
+                          $"@{DisplayDpiScale:0.00}x"
+                        : "");
     }
 }

@@ -61,7 +61,7 @@ public static class SelectionFlipModule
                     default: p.Y = 2 * b.MaxY - p.Y; break;
                 }
             }
-            if (copy.Kind is ShapeKind.Table or ShapeKind.Stamp &&
+            if (copy.Kind is ShapeKind.Table or ShapeKind.Stamp or ShapeKind.Subject &&
                 copy.Points.Count >= 4)
             {
                 if (direction is FlipDirection.Left or FlipDirection.Right)

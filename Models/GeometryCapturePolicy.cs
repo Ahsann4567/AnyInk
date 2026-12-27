@@ -54,12 +54,12 @@ public static class GeometryCapturePolicy
     /// every sample, so radius/sweep stay exact and the preview
     /// follows at frame rate). Strong PCs repaint per sample.</summary>
     public static bool CoalesceGeometryRepaint(int tier, bool weakPc) =>
-        tier <= 0 || weakPc;
+        true; // one-path: coalesce on every PC
 
     /// <summary>Popup/panel drop shadows (ShapesPop and the other
     /// geometry-bearing popovers) are a per-frame blur raster in
     /// software rendering: off on Tier 0 and on weak PCs of any
     /// tier, on otherwise. Same rule as the toolbar shadow.</summary>
     public static bool PopupShadowEnabled(int tier, bool weakPc) =>
-        tier >= 1 && !weakPc;
+        false; // one-path: popup shadow off everywhere
 }

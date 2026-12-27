@@ -16,7 +16,9 @@ public static class AxesGridFillModule
         ShapeKind.Rectangle or ShapeKind.Square or ShapeKind.Ellipse
         or ShapeKind.Circle or ShapeKind.Triangle
         or ShapeKind.RightTriangle or ShapeKind.Trapezoid
-        or ShapeKind.Table;
+        or ShapeKind.Table or ShapeKind.Subject
+        or ShapeKind.Polygon or ShapeKind.FillRegion
+        or ShapeKind.Benzene;
 
     /// <summary>Fill for a newly drawn shape: only closed kinds
     /// take it; axes/line/arrow/open paths stay unfilled.</summary>
@@ -30,6 +32,10 @@ public static class AxesGridFillModule
     {
         if (!IsFillable(s.Kind) || s.Points.Count < 2)
             return new();
+        if (s.Kind is ShapeKind.Polygon or ShapeKind.FillRegion)
+            return s.Points.Select(p => (p.X, p.Y)).ToList();
+        if (s.Kind == ShapeKind.Benzene)
+            return BenzeneVertices(s);
         if (s.Kind is ShapeKind.Ellipse or ShapeKind.Circle)
             return new();
         var segs = ShapeGeometry.Segments(s);
@@ -42,6 +48,48 @@ public static class AxesGridFillModule
         return pts;
     }
 
+    /// <summary>Regular hexagon vertices (flat top/bottom)
+    /// inside the drag box, centred, radius = half min side.</summary>
+    public static List<(double X,double Y)> BenzeneVertices(Stroke s)
+    {
+        var b=ShapeGeometry.Bounds(s);
+        double cx=(b.MinX+b.MaxX)/2, cy=(b.MinY+b.MaxY)/2;
+        double r=Math.Min(b.MaxX-b.MinX,b.MaxY-b.MinY)/2;
+        var pts=new List<(double,double)>();
+        for(int i=0;i<6;i++){double t=i*Math.PI/3;
+            pts.Add((cx+r*Math.Cos(t),cy+r*Math.Sin(t)*0.8660254037844386));}
+        return pts;
+    }
+    /// <summary>Selected-shape checkbox guards: turning one part
+    /// off is allowed when the selected shape itself still has
+    /// the other part (bucket FillRegion included), not only
+    /// when the next-shape default has it.</summary>
+    public static bool SelectedHasFill(IEnumerable<Stroke> sel)=>
+        sel.Any(s=>s.IsShape && s.FillColor!=null);
+    public static bool SelectedHasStroke(IEnumerable<Stroke> sel)=>
+        sel.Any(s=>s.IsShape && !s.NoStroke);
+    /// <summary>Outward polygon offset (miter, clamped) so a
+    /// stroke-off bucket region covers the original border
+    /// underneath only along its own portion.</summary>
+    public static List<(double X,double Y)> ExpandPolygon(
+        IReadOnlyList<(double X,double Y)> pts,double d)
+    {
+        if(pts.Count<3||d<=0) return pts.ToList();
+        double area=0; for(int i=0;i<pts.Count;i++){var a=pts[i];var b=pts[(i+1)%pts.Count];area+=a.X*b.Y-b.X*a.Y;}
+        double sign=area>=0?1:-1; var outp=new List<(double,double)>();
+        for(int i=0;i<pts.Count;i++){
+            var prev=pts[(i+pts.Count-1)%pts.Count];var cur=pts[i];var next=pts[(i+1)%pts.Count];
+            (double X,double Y) N((double X,double Y)a,(double X,double Y)b){
+                double dx=b.X-a.X,dy=b.Y-a.Y,l=Math.Sqrt(dx*dx+dy*dy);
+                return l<1e-9?(0,0):(sign*dy/l,-sign*dx/l);}
+            var n1=N(prev,cur);var n2=N(cur,next);
+            double mx=n1.X+n2.X,my=n1.Y+n2.Y,ml=Math.Sqrt(mx*mx+my*my);
+            if(ml<1e-9){outp.Add((cur.X+n1.X*d,cur.Y+n1.Y*d));continue;}
+            mx/=ml;my/=ml;double dot=Math.Max(0.35,mx*n1.X+my*n1.Y);
+            double k=Math.Min(d/dot,d*2.5);
+            outp.Add((cur.X+mx*k,cur.Y+my*k));}
+        return outp;
+    }
     public enum GridLineKind { Minor, Major, Axis }
     public readonly record struct GridLine(
         double X1, double Y1, double X2, double Y2, GridLineKind Kind);

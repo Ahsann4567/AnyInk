@@ -1,9 +1,9 @@
 <Window x:Class="AhsAnnotate.MainWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        xmlns:controls="clr-namespace:AhsAnnotate.Controls"
+        xmlns:controls="clr-namespace:AhsAnnotate.Controls;assembly=AnyInk.Controls"
         Title="AnyInk"
-        Icon="Assets/AnyInk.ico"
+        Icon="pack://application:,,,/AnyInk.Resource;component/Assets/AnyInk.ico"
         Width="1280" Height="800" MinWidth="900" MinHeight="560"
         Background="{DynamicResource BgBrush}"
         AllowDrop="True"
@@ -560,7 +560,7 @@
                                         Visibility="{Binding CheckCircleVisibility}"/>
                                 <!-- Drag handle: reorder grip, distinct
                                      from quick-drag list scrolling -->
-                                <Border Tag="ThumbDragHandle" Width="34" Height="34"
+                                <Border Tag="ThumbDragHandle" Width="32" Height="32"
                                         CornerRadius="8" HorizontalAlignment="Right"
                                         VerticalAlignment="Bottom" Margin="0,0,5,5"
                                         Background="#99000000" Cursor="SizeAll"
@@ -822,7 +822,7 @@
                     <Grid>
                         <TextBlock Text="Intelligent identification" Foreground="{DynamicResource TextBrush}"
                                    FontSize="14" FontWeight="Bold" VerticalAlignment="Center"/>
-                        <Button Style="{StaticResource ToolButton}" Width="34" Height="34"
+                        <Button Style="{StaticResource ToolButton}" Width="32" Height="32"
                                 HorizontalAlignment="Right" Content="✕" FontSize="14"
                                 ToolTip="Close" Click="ClosePopovers_Click"/>
                     </Grid>
@@ -910,6 +910,22 @@
                                     </StackPanel>
                                 </Button>
                             </Grid>
+                            <Button x:Name="BenzeneCircleBtn" Style="{StaticResource LabelButton}"
+                                    MinHeight="44" Margin="0,8,0,0" FontSize="13"
+                                    Content="Benzene: circle"
+                                    ToolTip="Benzene inner style — alternating double bonds or circle; applies to selected benzene / next benzene"
+                                    Click="BenzeneCircle_Click"/>
+                            <!-- Class type: General = existing shapes;
+                                 subject = that subject's pack only -->
+                            <TextBlock Text="CLASS TYPE" Foreground="{DynamicResource MutedBrush}"
+                                       FontSize="10.5" FontWeight="Bold" Margin="2,8,0,0"/>
+                            <UniformGrid x:Name="ClassTypePanel" Columns="3" Margin="0,4,0,0"/>
+                            <Border x:Name="SubjectShapeBorder" Visibility="Collapsed"
+                                    Background="{DynamicResource SurfaceMutedBrush}" BorderBrush="{DynamicResource BorderBrush2}"
+                                    BorderThickness="1" CornerRadius="12" Padding="6"
+                                    Margin="0,8,0,0">
+                                <UniformGrid x:Name="SubjectShapePanel" Columns="4"/>
+                            </Border>
                             <!-- Shape icon grid (bottom-left) -->
                             <Border Background="{DynamicResource SurfaceMutedBrush}" BorderBrush="{DynamicResource BorderBrush2}"
                                     BorderThickness="1" CornerRadius="12" Padding="6"
@@ -979,7 +995,7 @@
                     <Grid>
                         <TextBlock Text="Geometry tools" Foreground="{DynamicResource TextBrush}"
                                    FontSize="14" FontWeight="Bold" VerticalAlignment="Center"/>
-                        <Button Style="{StaticResource ToolButton}" Width="34" Height="34"
+                        <Button Style="{StaticResource ToolButton}" Width="32" Height="32"
                                 HorizontalAlignment="Right" Content="✕" FontSize="14"
                                 ToolTip="Close" Click="ClosePopovers_Click"/>
                     </Grid>
@@ -1122,7 +1138,7 @@
                     <Grid>
                         <TextBlock Text="PEN" Foreground="{DynamicResource MutedBrush}"
                                    FontSize="11" FontWeight="Bold" VerticalAlignment="Center"/>
-                        <Button Style="{StaticResource ToolButton}" Width="34" Height="34"
+                        <Button Style="{StaticResource ToolButton}" Width="32" Height="32"
                                 HorizontalAlignment="Right" Content="✕" FontSize="14"
                                 ToolTip="Close" Click="ClosePopovers_Click"/>
                     </Grid>
@@ -1249,7 +1265,7 @@
                     <Grid>
                         <TextBlock Text="HIGHLIGHTER" Foreground="{DynamicResource MutedBrush}"
                                    FontSize="11" FontWeight="Bold" VerticalAlignment="Center"/>
-                        <Button Style="{StaticResource ToolButton}" Width="34" Height="34"
+                        <Button Style="{StaticResource ToolButton}" Width="32" Height="32"
                                 HorizontalAlignment="Right" Content="✕" FontSize="14"
                                 ToolTip="Close" Click="ClosePopovers_Click"/>
                     </Grid>
@@ -1492,13 +1508,21 @@
                             <StackPanel x:Name="SecPen" Tag="Pen">
                                 <TextBlock Text="Pen &amp; Tools" Foreground="{DynamicResource TextBrush}" FontSize="16" FontWeight="Bold" Margin="0,20,0,2"/>
                                 <Button Style="{StaticResource LabelButton}" MinHeight="50" Margin="0,5,0,0" HorizontalContentAlignment="Left" Padding="16,8" Tag="thumb eraser finger rub" ToolTip="One large thumb/finger rub erases. Off by default." Click="SettingThumb_Click"><TextBlock x:Name="SetThumbText" Text="Thumb eraser: Off" FontWeight="Bold" FontSize="14"/></Button>
-                                <Button Style="{StaticResource LabelButton}" MinHeight="50" Margin="0,5,0,0" HorizontalContentAlignment="Left" Padding="16,8" Tag="palm erase two fingers duster" ToolTip="Two-finger rub / palm duster while pen is selected." Click="SettingPalm_Click"><TextBlock x:Name="SetPalmText" Text="Palm erase (two fingers): On" FontWeight="Bold" FontSize="14"/></Button>
+                                <Button Style="{StaticResource LabelButton}" MinHeight="50" Margin="0,5,0,0" HorizontalContentAlignment="Left" Padding="16,8" Tag="palm erase cluster duster" ToolTip="Rub with palm / 3+ fingers while pen is selected. Two fingers never erase." Click="SettingPalm_Click"><TextBlock x:Name="SetPalmText" Text="Palm erase (palm cluster): On" FontWeight="Bold" FontSize="14"/></Button>
+                                <Button Style="{StaticResource LabelButton}" MinHeight="50" Margin="0,5,0,0" HorizontalContentAlignment="Left" Padding="16,8" Tag="multitouch multi pen two teachers palm area eraser" ToolTip="On: multiple pens/fingers write together, large palm/fist erases. Off: normal palm-cluster erase." Click="SettingMultiTouch_Click"><TextBlock x:Name="SetMultiTouchText" Text="Multitouch (multi-pen): Off" FontWeight="Bold" FontSize="14"/></Button>
+                                <Button Style="{StaticResource LabelButton}" MinHeight="50" Margin="0,5,0,0" HorizontalContentAlignment="Left" Padding="16,8" Tag="board type ir capacitive palm raw hid width" ToolTip="Board type for palm erase from raw touch width. Auto: AnyInk decides per board. Tap to change Auto / IR / Capacitive." Click="SettingBoardType_Click"><TextBlock x:Name="SetBoardTypeText" Text="Board type (palm): Auto" FontWeight="Bold" FontSize="14"/></Button>
+                                <Button Style="{StaticResource LabelButton}" MinHeight="50" Margin="0,5,0,0" HorizontalContentAlignment="Left" Padding="16,8" Tag="windows gesture block desktop three four finger" ToolTip="Permanently disable Windows 3/4-finger touch gestures on this PC so palm rub never goes to desktop. Sign out once after turning on." Click="SettingWinGestures_Click"><TextBlock x:Name="SetWinGesturesText" Text="Block Windows 3/4-finger gestures: Off" FontWeight="Bold" FontSize="14"/></Button>
+                                <Button Style="{StaticResource LabelButton}" MinHeight="50" Margin="0,5,0,0" HorizontalContentAlignment="Left" Padding="16,8" Tag="windows touch settings gesture" ToolTip="Open Windows Touch settings (turn three- and four-finger gestures off there for instant effect)." Click="SettingWinTouchSettings_Click"><TextBlock Text="Open Windows Touch settings" FontWeight="Bold" FontSize="14"/></Button>
                                 <Button Style="{StaticResource LabelButton}" MinHeight="50" Margin="0,5,0,0" HorizontalContentAlignment="Left" Padding="16,8" Tag="intelligent shapes snap freehand" ToolTip="Rough freehand shapes snap to perfect shapes." Click="SettingIntelligent_Click"><TextBlock x:Name="SetIntelligentText" Text="Intelligent shapes: On" FontWeight="Bold" FontSize="14"/></Button>
                             </StackPanel>
                             <StackPanel x:Name="SecPerformance" Tag="Performance">
                                 <TextBlock Text="Performance" Foreground="{DynamicResource TextBrush}" FontSize="16" FontWeight="Bold" Margin="0,20,0,2"/>
-                                <Button Style="{StaticResource LabelButton}" MinHeight="50" Margin="0,5,0,0" HorizontalContentAlignment="Left" Padding="16,8" Tag="prefetch next page weak ram cpu speed" ToolTip="Prepare neighbouring pages ahead. Off saves RAM/CPU on weak PCs." Click="SettingPrefetch_Click"><TextBlock x:Name="SetPrefetchText" Text="Next-page prefetch: On" FontWeight="Bold" FontSize="14"/></Button>
+                                <Button Style="{StaticResource LabelButton}" MinHeight="50" Margin="0,5,0,0" HorizontalContentAlignment="Left" Padding="16,8" Tag="prefetch next page weak ram cpu speed" ToolTip="Prepare neighbouring pages ahead. Off saves RAM/CPU." Click="SettingPrefetch_Click"><TextBlock x:Name="SetPrefetchText" Text="Next-page prefetch: On" FontWeight="Bold" FontSize="14"/></Button>
                                 <Button Style="{StaticResource LabelButton}" MinHeight="50" Margin="0,5,0,0" HorizontalContentAlignment="Left" Padding="16,8" Tag="ink polish idle sharpen smooth" ToolTip="Sharpen committed ink while idle. Off keeps plain vector ink." Click="SettingPolish_Click"><TextBlock x:Name="SetPolishText" Text="Ink polish (idle): On" FontWeight="Bold" FontSize="14"/></Button>
+                                <Button Style="{StaticResource LabelButton}" MinHeight="50" Margin="0,5,0,0" HorizontalContentAlignment="Left" Padding="16,8" Tag="d3d ink surface gpu direct3d writing layer" ToolTip="Own D3D ink surface: wet ink renders on a separate GPU layer. Off uses the proven WPF path. Any failure falls back automatically." Click="SettingD3D_Click"><TextBlock x:Name="SetD3DText" Text="D3D ink surface: Off" FontWeight="Bold" FontSize="14"/></Button>
+                                <TextBlock Text="Feature modules" Foreground="{DynamicResource TextBrush}" FontSize="16" FontWeight="Bold" Margin="0,20,0,2"/>
+                                <TextBlock Text="Modules load without touching the core. Tap a module to enable or disable it. A broken module never stops AnyInk." Foreground="{DynamicResource MutedBrush}" FontSize="12.5" TextWrapping="Wrap" Margin="0,4,0,4"/>
+                                <StackPanel x:Name="PluginModulesPanel"/>
                             </StackPanel>
                             <StackPanel x:Name="SecDisplay" Tag="Display">
                                 <TextBlock Text="Display" Foreground="{DynamicResource TextBrush}" FontSize="16" FontWeight="Bold" Margin="0,20,0,2"/>
@@ -1529,9 +1553,18 @@
                                 <TextBlock Text="Diagnostics" Foreground="{DynamicResource TextBrush}" FontSize="16" FontWeight="Bold" Margin="0,20,0,2"/>
                                 <Button Style="{StaticResource LabelButton}" MinHeight="50" Margin="0,5,0,0" HorizontalContentAlignment="Left" Padding="16,8" Tag="diagnostics log problem support" ToolTip="Save problem data to send for support." Click="SettingDiagnostics_Click"><TextBlock x:Name="SetDiagnosticsText" Text="Diagnostics log: On" FontWeight="Bold" FontSize="14"/></Button>
                                 <Button Style="{StaticResource LabelButton}" MinHeight="50" Margin="0,5,0,0" HorizontalContentAlignment="Left" Padding="16,8"
-                                        Tag="diagnostics summary open file folder send"
-                                        ToolTip="Open the diagnostics summary file to send for support" Click="SettingsDiagnosticsOpen_Click">
+                                        Tag="summary diagnostics summary open file send" ToolTip="Open diagnostics-summary.txt to send for support" Click="DiagnosticsFile_Click">
                                     <TextBlock Text="Open diagnostics summary" FontWeight="Bold" FontSize="14"/></Button>
+                                <Button Style="{StaticResource LabelButton}" MinHeight="50" Margin="0,5,0,0" HorizontalContentAlignment="Left" Padding="16,8"
+                                        Tag="diagnostics diagnostics log open file send" ToolTip="Open diagnostics.log to send for support" Click="DiagnosticsFile_Click">
+                                    <TextBlock Text="Open diagnostics log" FontWeight="Bold" FontSize="14"/></Button>
+                                <Button Style="{StaticResource LabelButton}" MinHeight="50" Margin="0,5,0,0" HorizontalContentAlignment="Left" Padding="16,8"
+                                        Tag="error error log diagnostics open file send" ToolTip="Open error.log to send for support" Click="DiagnosticsFile_Click">
+                                    <TextBlock Text="Open error log" FontWeight="Bold" FontSize="14"/></Button>
+                                <Button Style="{StaticResource AccentButton}" MinHeight="54" Margin="0,8,0,0" HorizontalContentAlignment="Left" Padding="16,8"
+                                        Tag="diagnostics folder appdata open files send"
+                                        ToolTip="Open the AnyInk folder in AppData — all report files are inside" Click="DiagnosticsFolder_Click">
+                                    <TextBlock Text="📁 Open AnyInk folder (AppData)" FontWeight="Bold" FontSize="14"/></Button>
                                 <TextBlock x:Name="SetDiagnosticsPath" Text="" Foreground="{DynamicResource MutedBrush}" FontSize="11.5" TextWrapping="Wrap" Margin="0,8,0,0"/>
                             </StackPanel>
                             <TextBlock x:Name="SettingsNoMatch" Text="No setting matches your search." Visibility="Collapsed"
@@ -1546,8 +1579,10 @@
                     VerticalAlignment="Center" Width="430"
                     Background="{DynamicResource PanelBrush}" BorderBrush="{DynamicResource BorderBrush2}"
                     BorderThickness="1" CornerRadius="18" Padding="34,28">
+                <ScrollViewer VerticalScrollBarVisibility="Auto"
+                              HorizontalScrollBarVisibility="Disabled">
                 <StackPanel HorizontalAlignment="Center">
-                    <Image x:Name="LogoAbout" Source="Assets/logo.png" Width="260"
+                    <Image x:Name="LogoAbout" Source="pack://application:,,,/AnyInk.Resource;component/Assets/logo.png" Width="260"
                            HorizontalAlignment="Center"
                            RenderOptions.BitmapScalingMode="HighQuality"/>
                     <TextBlock Text="Your page. Your zoom. Your ink."
@@ -1563,7 +1598,7 @@
                              Stroke="{DynamicResource AccentBrush}" StrokeThickness="2.5"
                              RenderOptions.BitmapScalingMode="HighQuality">
                         <Ellipse.Fill>
-                            <ImageBrush ImageSource="Assets/creator.jpg" Stretch="UniformToFill"/>
+                            <ImageBrush ImageSource="pack://application:,,,/AnyInk.Resource;component/Assets/creator.jpg" Stretch="UniformToFill"/>
                         </Ellipse.Fill>
                     </Ellipse>
                     <TextBlock Text="Created by AhsAn (Ahsanul Haque)"
@@ -1591,7 +1626,7 @@
                     <TextBlock Text="Free and open source · MIT License"
                                Foreground="{DynamicResource MutedBrush}" FontSize="12"
                                HorizontalAlignment="Center" Margin="0,14,0,0"/>
-                    <TextBlock Text="Built with PDFtoImage (PDFium/SkiaSharp) and PdfSharpCore. Thank you to their authors."
+                    <TextBlock Text="Built with PDFtoImage (PDFium/SkiaSharp) and PdfSharpCore. Subject 3D icons: Microsoft Fluent Emoji, Copyright (c) Microsoft Corporation, MIT License. Thank you to their authors."
                                Foreground="{DynamicResource MutedBrush}" FontSize="11"
                                TextWrapping="Wrap" TextAlignment="Center" Margin="0,6,0,0"/>
                     <Button x:Name="AboutCheckUpdatesBtn" Style="{StaticResource LabelButton}"
@@ -1607,6 +1642,34 @@
                             Padding="20,9" Margin="0,12,0,0"
                             Click="SetPdfDefault_Click"
                             ToolTip="Make PDF files show the AnyInk PDF icon (opens Windows Default apps)"/>
+                    <Border Background="#1A2878F0" BorderBrush="{DynamicResource BorderBrush2}"
+                            BorderThickness="1" CornerRadius="12" Padding="14,11"
+                            Margin="0,16,0,0">
+                        <StackPanel>
+                            <TextBlock Text="Diagnostics — problem report files"
+                                       Foreground="{DynamicResource TextBrush}" FontSize="13"
+                                       FontWeight="SemiBold" TextAlignment="Center"/>
+                            <WrapPanel HorizontalAlignment="Center" Margin="0,9,0,0">
+                                <Button Style="{StaticResource LabelButton}" Content="Summary"
+                                        Tag="summary" Padding="14,8" Margin="3" Click="DiagnosticsFile_Click"
+                                        ToolTip="Open diagnostics-summary.txt"/>
+                                <Button Style="{StaticResource LabelButton}" Content="Diagnostics log"
+                                        Tag="diagnostics" Padding="14,8" Margin="3" Click="DiagnosticsFile_Click"
+                                        ToolTip="Open diagnostics.log"/>
+                                <Button Style="{StaticResource LabelButton}" Content="Error log"
+                                        Tag="error" Padding="14,8" Margin="3" Click="DiagnosticsFile_Click"
+                                        ToolTip="Open error.log"/>
+                            </WrapPanel>
+                            <Button Style="{StaticResource AccentButton}"
+                                    Content="📁 Open AnyInk folder (AppData)"
+                                    Padding="16,10" Margin="0,8,0,0"
+                                    Click="DiagnosticsFolder_Click"
+                                    ToolTip="Open the AnyInk folder in AppData — all report files are inside"/>
+                            <TextBlock Text="%AppData%\AnyInk"
+                                       Foreground="{DynamicResource MutedBrush}" FontSize="11"
+                                       TextAlignment="Center" Margin="0,7,0,0"/>
+                        </StackPanel>
+                    </Border>
                     <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Margin="0,12,0,0">
                         <Button Style="{StaticResource AccentButton}" Content="GitHub"
                                 Padding="20,9" Click="AboutGitHub_Click"
@@ -1615,6 +1678,7 @@
                                 Padding="20,9" Margin="10,0,0,0" Click="AboutClose_Click"/>
                     </StackPanel>
                 </StackPanel>
+                </ScrollViewer>
             </Border>
 
             <!-- Page colour popover (sticky new-page colour) -->
@@ -1674,27 +1738,13 @@
                     HorizontalAlignment="Left" VerticalAlignment="Top"
                     Background="Transparent" BorderThickness="0" Padding="0">
                 <StackPanel Orientation="Vertical">
-                    <Button x:Name="CopySelectionBtn" Style="{StaticResource IconOnlyButton}" Width="34" Height="34"
-                            ToolTip="Copy to clipboard (Ctrl+C)"
-                            Click="CopySelection_Click">
-                        <Path Data="{StaticResource IconCopy}" Width="21" Height="21" Stretch="Uniform"
-                              Stroke="{DynamicResource AccentBrush}" StrokeThickness="2.2" StrokeLineJoin="Round"
-                              StrokeStartLineCap="Round" StrokeEndLineCap="Round" Fill="Transparent">
-                        </Path>
-                    </Button>
-                    <Button x:Name="SelFlipLeftBtn" Style="{StaticResource IconOnlyButton}" Width="34" Height="34"
-                            ToolTip="Flip Left: mirrored shape on the left, touching"
-                            Click="FlipLeft_Click"/>
-                    <Button x:Name="SelFlipRightBtn" Style="{StaticResource IconOnlyButton}" Width="34" Height="34"
-                            ToolTip="Flip Right: mirrored shape on the right, touching"
-                            Click="FlipRight_Click"/>
-                    <Button x:Name="SelFlipUpBtn" Style="{StaticResource IconOnlyButton}" Width="34" Height="34"
-                            ToolTip="Flip Up: mirrored shape above, touching"
-                            Click="FlipUp_Click"/>
-                    <Button x:Name="SelFlipDownBtn" Style="{StaticResource IconOnlyButton}" Width="34" Height="34"
-                            ToolTip="Flip Down: mirrored shape below, touching"
-                            Click="FlipDown_Click"/>
-                    <Button x:Name="DeleteSelectionBtn" Style="{StaticResource IconOnlyButton}" Width="34" Height="34"
+                    <Button x:Name="CopySelectionBtn" Style="{StaticResource IconOnlyButton}" Width="32" Height="32"
+                            ToolTip="Copy annotation (Ctrl+C)"
+                            Click="CopySelection_Click"/>
+                    <Button x:Name="DuplicateSelectionBtn" Style="{StaticResource IconOnlyButton}" Width="32" Height="32"
+                            ToolTip="Duplicate selected annotation (Ctrl+D)"
+                            Click="DuplicateSelection_Click"/>
+                    <Button x:Name="DeleteSelectionBtn" Style="{StaticResource IconOnlyButton}" Width="32" Height="32"
                             ToolTip="Delete selected ink (Delete key)" Click="DeleteSelection_Click">
                         <Path Data="{StaticResource IconTrash}" Width="21" Height="21" Stretch="Uniform"
                               Stroke="#C81E1E" StrokeThickness="2.2" StrokeLineJoin="Round"
@@ -1756,9 +1806,9 @@
                     CornerRadius="24,24,0,0" Padding="10,8,10,7">
                 <Border.Background>
                     <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
-                        <GradientStop Color="#8C465A7D" Offset="0"/>
-                        <GradientStop Color="#66364A68" Offset="0.45"/>
-                        <GradientStop Color="#99202E47" Offset="1"/>
+                        <GradientStop Color="#E6465A7D" Offset="0"/>
+                        <GradientStop Color="#E0364A68" Offset="0.45"/>
+                        <GradientStop Color="#F0202E47" Offset="1"/>
                     </LinearGradientBrush>
                 </Border.Background>
                 <Border.Effect>

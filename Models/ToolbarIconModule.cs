@@ -93,6 +93,9 @@ public static class ToolbarIconModule
             ShapeKind.DottedLine => "IconShapeDotted",
             ShapeKind.Curve => "IconShapeCurve",
             ShapeKind.Table => "IconShapeTable",
+            ShapeKind.Polygon => "IconShapePolygon",
+            ShapeKind.FillRegion => "IconFillBucket",
+            ShapeKind.Benzene => "IconShapeBenzene",
             _ => "IconShapes",
         };
     }

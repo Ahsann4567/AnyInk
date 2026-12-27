@@ -88,7 +88,28 @@ public enum ShapeKind
     /// <summary>Text annotation; Points are its four box corners
     /// (TL, TR, BR, BL), Text/TextSize on the stroke. Appended
     /// (Gemini trial): old autosaves/.ink load unchanged.</summary>
-    Text
+    Text,
+    /// <summary>Subject shape pack shape; Points are its four box
+    /// corners (TL, TR, BR, BL), SubjectShapeId names the shape
+    /// in the lazy AnyInk.SubjectShapes.dll catalog. Appended:
+    /// old autosaves/.ink load unchanged.</summary>
+    Subject,
+    /// <summary>Tap-point polygon; Points are the vertices in
+    /// order, closed back to the first. Appended 2026-12-26.</summary>
+    Polygon,
+    /// <summary>Fill-bucket region; Points are the region
+    /// outline vertices, FillColor is the bucket colour,
+    /// NoStroke. Appended 2026-12-26.</summary>
+    FillRegion,
+    /// <summary>Fixed benzene ring; Points are drag-box corners,
+    /// BenzeneCircle selects circle vs alternating double bonds.
+    /// Appended 2026-12-26.</summary>
+    Benzene,
+    /// <summary>Pasted screenshot/image; Points are its four box
+    /// corners (TL, TR, BR, BL), ImageFile names the PNG in the
+    /// page-images store. Free-scale/rotate/move like a shape.
+    /// Appended 2026-12-26.</summary>
+    Image
 }
 
 /// <summary>Note-style pen types. FIXED decision (v0.7.4): every
@@ -206,6 +227,14 @@ public sealed class Stroke
     /// (only when Kind == Text).</summary>
     public double TextSize { get; set; } = 28;
 
+    /// <summary>Subject pack shape id (only when Kind == Subject).</summary>
+    public string? SubjectShapeId { get; set; }
+    /// <summary>Benzene inner circle (default) instead of
+    /// alternating double bonds.</summary>
+    public bool BenzeneCircle { get; set; } = true;
+    /// <summary>PNG file name (only when Kind == Image).</summary>
+    public string? ImageFile { get; set; }
+
     [JsonIgnore]
     public InkProfile Profile =>
         Pen == PenType.Brush ? InkProfile.Brush : InkProfile.Standard;
@@ -260,6 +289,9 @@ public sealed class Stroke
             TableColPositions = new List<double>(TableColPositions),
             Text = Text,
             TextSize = TextSize,
+            SubjectShapeId = SubjectShapeId,
+            BenzeneCircle = BenzeneCircle,
+            ImageFile = ImageFile,
             Points = points
         };
     }
@@ -288,6 +320,10 @@ public sealed class Stroke
         TableColPositions = new List<double>(TableColPositions),
         Text = Text,
         TextSize = TextSize,
+        SubjectShapeId = SubjectShapeId,
+        BenzeneCircle = BenzeneCircle,
+        ImageFile = ImageFile,
+        NoStroke = NoStroke,
         Points = new List<InkPoint>()
     };
 }

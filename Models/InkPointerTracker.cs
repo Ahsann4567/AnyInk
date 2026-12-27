@@ -133,26 +133,8 @@ public sealed class InkPointerTracker
     /// separation. One moving finger + stationary ghost fails.
     /// Re-anchors when one finger travels far without
     /// qualifying, so a later deliberate rub is judged fresh.</summary>
-    public bool TwoFingerRubQualified()
-    {
-        if (_entries.Count != 2) return false;
-        var a = _entries[0];
-        var b = _entries[1];
-        bool qualified = PalmLogic.TwoFingerRubQualified(
-            a.X, a.Y, a.AnchorX, a.AnchorY,
-            b.X, b.Y, b.AnchorX, b.AnchorY);
-        if (!qualified)
-        {
-            double aDisp = Dist(a.X, a.Y, a.AnchorX, a.AnchorY);
-            double bDisp = Dist(b.X, b.Y, b.AnchorX, b.AnchorY);
-            if (Math.Max(aDisp, bDisp) > PalmLogic.RubReanchorDip)
-            {
-                a.AnchorX = a.X; a.AnchorY = a.Y;
-                b.AnchorX = b.X; b.AnchorY = b.Y;
-            }
-        }
-        return qualified;
-    }
+    public bool TwoFingerRubQualified() => false;
+    // Two-finger erase removed 2026-12-27: pair stays inert.
 
     private void AnchorPairIfNeeded()
     {

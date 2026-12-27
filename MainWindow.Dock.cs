@@ -35,10 +35,10 @@ public partial class MainWindow
         public double Base = 1.0;
         public double HoverX = double.NaN; // NaN = not hovering
         public bool Pressed;
-        // Neighbour overlap cap (DockLogic.OverlapCap), refreshed
+        // Neighbour overlap cap (DockSvc.OverlapCap), refreshed
         // from the actual dock geometry: magnification and the
         // selected base can never make neighbours touch.
-        public double Cap = DockLogic.MaxTotalScale;
+        public double Cap = DockSvc.MaxTotalScale;
     }
 
     // Weak keys: screen-annotate / popover buttons come and go.
@@ -78,9 +78,9 @@ public partial class MainWindow
     // Tier0/weak: no shadow/blur/animation in chrome (Gemini).
     private static bool DockAnimated =>
         GeminiUiModule.ChromeAnimationEnabled(
-            Services.GraphicsInfo.Tier,
-            Services.GraphicsInfo.Profile.IsWeak,
-            Services.GraphicsInfo.Profile.AnimationsEnabled)
+            GraphicsSvc.Tier,
+            GraphicsSvc.Profile.IsWeak,
+            GraphicsSvc.Profile.AnimationsEnabled)
         && SystemParameters.ClientAreaAnimation;
 
     private static void ApplyDockTransform(Button button, DockTransform t,
@@ -219,7 +219,7 @@ public partial class MainWindow
         {
             var item = _dockItems[i];
             if (item.Element is not Button button) continue;
-            double cap = DockLogic.MaxTotalScale;
+            double cap = DockSvc.MaxTotalScale;
             for (int j = i - 1; j <= i + 1; j += 2)
             {
                 if (j < 0 || j >= _dockItems.Count) continue;
@@ -230,12 +230,12 @@ public partial class MainWindow
                 {
                     var nt = TransformFor(nb);
                     neighbourScale = mouseX is { } mx && DockAnimated
-                        ? DockLogic.TotalScale(
+                        ? DockSvc.TotalScale(
                             nt.Base, mx - neighbour.CenterX, nt.Pressed,
                             enabled: nb.IsEnabled)
-                        : Math.Min(nt.Base, DockLogic.MaxTotalScale);
+                        : Math.Min(nt.Base, DockSvc.MaxTotalScale);
                 }
-                cap = Math.Min(cap, DockLogic.OverlapCap(
+                cap = Math.Min(cap, DockSvc.OverlapCap(
                     item.Width, neighbour.Width,
                     Math.Abs(neighbour.CenterX - item.CenterX),
                     neighbourScale));
@@ -269,7 +269,7 @@ public partial class MainWindow
             double center = x + fe.Margin.Left + w / 2;
             if (fe is Button || fe.Name == "Grip")
             {
-                string label = DockLogic.LabelFor(
+                string label = DockSvc.LabelFor(
                     fe.Name, (fe as Button)?.Tag as string,
                     fe.ToolTip as string);
                 _dockItems.Add(new DockItem(fe, center, w, label));
@@ -300,7 +300,7 @@ public partial class MainWindow
                     InkPalette.ShapeThicknessPresets[index],
                 _ => InkPalette.PenThicknessPresets[index],
             };
-            return DockLogic.ThicknessLabel(pt);
+            return DockSvc.ThicknessLabel(pt);
         }
         // Pen / Shapes labels name the armed subtype (the badge on
         // the button), resolved live like the thickness value.
@@ -552,7 +552,7 @@ public partial class MainWindow
             ? DockOverlay.ActualWidth
             : ToolbarContent?.ActualWidth ?? 0;
         System.Windows.Controls.Canvas.SetLeft(DockLabel,
-            DockLogic.LabelLeft(LiveCenterX(_dockLabelAnchor), w, dockW));
+            DockSvc.LabelLeft(LiveCenterX(_dockLabelAnchor), w, dockW));
         System.Windows.Controls.Canvas.SetTop(DockLabel, -42);
     }
 
@@ -596,7 +596,7 @@ public partial class MainWindow
             ShowDockLabel(
                 tool is ToolKind.Pen or ToolKind.Stamp or ToolKind.Shapes
                     ? DockLabelFor(item)
-                    : DockLogic.ToolLabel(tool),
+                    : DockSvc.ToolLabel(tool),
                 item.Element, transient: true);
         }
     }

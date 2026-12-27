@@ -6,6 +6,7 @@ using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using AhsAnnotate.Models;
 using AhsAnnotate.Services;
+using AhsAnnotate.Foundation;
 
 namespace AhsAnnotate.Controls;
 
@@ -38,7 +39,13 @@ public sealed record TransformItem(Stroke Stroke, List<InkPoint> Before, double 
                                    string? TextBefore = null,
                                    string? TextAfter = null,
                                    double? TextSizeBefore = null,
-                                   double? TextSizeAfter = null);
+                                   double? TextSizeAfter = null,
+                                   // Free transform may convert a
+                                   // closed shape to Polygon.
+                                   ShapeKind? KindBefore = null,
+                                   ShapeKind? KindAfter = null,
+                                   bool? BenzeneCircleBefore = null,
+                                   bool? BenzeneCircleAfter = null);
 
 /// <summary>
 /// Displays one page plus its ink and owns the view transform (scale + pan).
@@ -59,6 +66,41 @@ public sealed record TransformItem(Stroke Stroke, List<InkPoint> Before, double 
 /// </summary>
 public sealed partial class PageCanvas : FrameworkElement
 {
+    // Foundation services (item 3), resolved once and cached
+    // statically: the writing/erasing path pays one virtual
+    // dispatch into the same logic, never a registry lookup
+    // per sample. Lazy accessors, so type initialisation can
+    // never run before the shell composition root.
+    private static ITouchPalmService? _palmSvc;
+    private static ITouchPalmService PalmSvc =>
+        _palmSvc ??= AnyInkServices.Resolve<ITouchPalmService>();
+    private static IInkEngineService? _inkSvc;
+    private static IInkEngineService InkSvc =>
+        _inkSvc ??= AnyInkServices.Resolve<IInkEngineService>();
+    private static IShapeGeometryService? _shapeSvc;
+    private static IShapeGeometryService ShapeSvc =>
+        _shapeSvc ??=
+            AnyInkServices.Resolve<IShapeGeometryService>();
+    private static IGeometryService? _geometrySvc;
+    private static IGeometryService GeometrySvc =>
+        _geometrySvc ??=
+            AnyInkServices.Resolve<IGeometryService>();
+    private static ISubjectShapesService? _subjectSvc;
+    private static ISubjectShapesService SubjectSvc =>
+        _subjectSvc ??=
+            AnyInkServices.Resolve<ISubjectShapesService>();
+    private static IExportService? _exportSvc;
+    private static IExportService ExportSvc =>
+        _exportSvc ??= AnyInkServices.Resolve<IExportService>();
+    private static IGraphicsService? _graphicsSvc;
+    private static IGraphicsService GraphicsSvc =>
+        _graphicsSvc ??=
+            AnyInkServices.Resolve<IGraphicsService>();
+    private static IDiagnosticsService? _diagSvc;
+    private static IDiagnosticsService DiagSvc =>
+        _diagSvc ??=
+            AnyInkServices.Resolve<IDiagnosticsService>();
+
     private const double MinScale = 0.15;   // DIP per PDF point
     private const double MaxScale = 9.0;
     private const double ActualSizeScale = 96.0 / 72.0; // 100% = true PDF size
@@ -100,6 +142,7 @@ public sealed partial class PageCanvas : FrameworkElement
     public string? ShapeFillColor { get; set; }
     /// <summary>Stroke checkbox: false = new shapes fill-only.</summary>
     public bool ShapeStrokeEnabled { get; set; } = true;
+    public bool BenzeneCircleDefault { get; set; } = true;
     /// <summary>Highlighter ink colour (colour wheel can change it).</summary>
     public string HighlighterColor { get; set; } = "#FFFACC15";
     public double CurrentThickness { get; set; } = InkPalette.PenThicknessDefault;
@@ -120,6 +163,10 @@ public sealed partial class PageCanvas : FrameworkElement
     public bool ThumbEraserEnabled { get; set; }
     /// <summary>Settings: two-finger/palm rub erase on/off.</summary>
     public bool PalmEraseEnabled { get; set; } = true;
+    /// <summary>Settings: multitouch multi-pen mode. Off =
+    /// normal two-finger/palm erase; on = per-contact ink +
+    /// palm-area eraser. Persisted.</summary>
+    public bool MultiTouchEnabled { get; set; }
     /// <summary>Settings: idle supersample ink polish on/off.</summary>
     public bool InkPolishEnabled { get; set; } = true;
     /// <summary>Stamp icon placed on tap.</summary>
@@ -128,6 +175,8 @@ public sealed partial class PageCanvas : FrameworkElement
     /// range: tiny rating stars to big markers).</summary>
     public double StampHalfSize { get; set; } = InkPalette.StampSizeDefault;
     public ShapeKind CurrentShape { get; set; } = ShapeKind.Line;
+    /// <summary>Armed subject-pack shape id (CurrentShape == Subject).</summary>
+    public string? CurrentSubjectShapeId { get; set; }
     /// <summary>Table size chosen in the shapes picker.</summary>
     public int TableRows { get; set; } = 3;
     public int TableCols { get; set; } = 3;
@@ -225,7 +274,7 @@ public sealed partial class PageCanvas : FrameworkElement
     private enum DragMode
     {
         None, PointerPan, MiddlePan, Draw, Erase, Shape,
-        SelectRect, SelectLasso, SelectMove, SelectScale, SelectRotate, TableLine, RulerMove, RulerRotate, ProtractorMove, ProtractorRotate, Laser
+        SelectRect, SelectLasso, SelectMove, SelectScale, SelectRotate, SelectFree, TableLine, RulerMove, RulerRotate, ProtractorMove, ProtractorRotate, Laser
     }
 
     private DragMode _drag = DragMode.None;
@@ -248,6 +297,12 @@ public sealed partial class PageCanvas : FrameworkElement
     private List<TransformItem>? _transformBefore;
     private Point _scaleAnchor;           // page coords (opposite corner)
     private double _scaleStartDist;
+    // Free transform (corner/edge distort) drag state.
+    private (double MinX, double MinY, double MaxX, double MaxY) _freeBox;
+    private int _freeCorner = -1, _freeEdge = -1;
+    private Point _freeStartPage;
+    private List<(Stroke Stroke, List<InkPoint> Points)>? _freeSnapshot;
+    private (double X, double Y)[]? _freeQuad;
     private Point _rotateCentre;          // page coords
     private double _rotatePrevAngle;
     // One selected table line (Pointer click on the line
@@ -298,8 +353,10 @@ public sealed partial class PageCanvas : FrameworkElement
     public bool HasSelection => _selected.Count > 0;
     private readonly SelectionDoubleTapModule _doubleTap = new();
     private bool _selectionBarArmed;
-    /// <summary>True only after double-tap on existing shape
-    /// (or adjacent flip chaining). Creation/single select false.</summary>
+    /// <summary>True after double-tapping an existing
+    /// annotation/shape, selecting with Select/Lasso, or
+    /// flip/paste chaining. Single tap elsewhere and
+    /// creation alone stay false (bar normally hidden).</summary>
     public bool SelectionBarArmed => _selectionBarArmed;
     private int _selectionBarArmCount;
     /// <summary>Increments on each fresh double-tap arm, so the
@@ -312,13 +369,14 @@ public sealed partial class PageCanvas : FrameworkElement
         bool eligible = SelectionBarModule.IsEligible(
             new[] { hit }, Tool);
         bool dbl = _doubleTap.Register(hit, NowMs, pos.X, pos.Y);
-        _selectionBarArmed = eligible && dbl;
+        _selectionBarArmed = SelectionBarModule.ShouldArm(
+            Tool, eligible, dbl);
         if (_selectionBarArmed) _selectionBarArmCount++;
         if (_selectionBarArmed)
-            DiagnosticsLog.Artefact(ToolArtefact.SelectionBarShown,
-                $"reason=double-tap kind={hit.Kind} tool={Tool}");
-        else if (dbl || !eligible)
-            DiagnosticsLog.Artefact(ToolArtefact.SelectionBarSuppressed,
+            DiagSvc.Artefact(ToolArtefact.SelectionBarShown,
+                $"reason={(dbl ? "double-tap" : "selection-tool")} kind={hit.Kind} tool={Tool}");
+        else if (!eligible)
+            DiagSvc.Artefact(ToolArtefact.SelectionBarSuppressed,
                 $"reason={SelectionBarModule.SuppressionReason(new[]{hit}, Tool)} kind={hit.Kind} tool={Tool}");
         return _selectionBarArmed;
     }
@@ -326,7 +384,7 @@ public sealed partial class PageCanvas : FrameworkElement
     internal void DisarmSelectionBar(string reason)
     {
         if (_selectionBarArmed)
-            DiagnosticsLog.Artefact(ToolArtefact.SelectionBarSuppressed,
+            DiagSvc.Artefact(ToolArtefact.SelectionBarSuppressed,
                 $"reason={reason} tool={Tool}");
         _selectionBarArmed = false;
     }
@@ -400,7 +458,7 @@ public sealed partial class PageCanvas : FrameworkElement
             {
                 _protractorCenter = new Point(ActualWidth / 2, ActualHeight * 0.62);
                 _protractorAngleDeg = 0;
-                DiagnosticsLog.Artefact(ToolArtefact.ProtractorShown,
+                DiagSvc.Artefact(ToolArtefact.ProtractorShown,
                     $"centre={_protractorCenter.X:0},{_protractorCenter.Y:0} singleOverlay=1");
             }
             if (!value && _drag is DragMode.ProtractorMove or DragMode.ProtractorRotate)
@@ -456,9 +514,11 @@ public sealed partial class PageCanvas : FrameworkElement
         bool inkTool = PalmLogic.IsInkTool(Tool)
                        && GeometryAllowsInkAt(pos)
                        && !_touchEditing;
+        var metrics = PhysicalDisplayMetrics.For(this);
         var intent = isDown
             ? _singlePalm.Begin(id, contactSize, pos.X, pos.Y, NowMs,
-                                writerAlreadyEstablished, inkTool)
+                                writerAlreadyEstablished, inkTool,
+                                metrics.DipPerMm)
             : _singlePalm.Observe(id, contactSize, pos.X, pos.Y,
                                   NowMs, _contacts.Count,
                                   StylusWriting, inkTool,
@@ -469,7 +529,12 @@ public sealed partial class PageCanvas : FrameworkElement
             || (isDown
                 && contactSize >= _singlePalm.Thresholds.ExitDip))
             LogInput($"singlePalm {(isDown ? "down" : "move")} " +
-                     _singlePalm.Diagnostic(), force: true);
+                     _singlePalm.Diagnostic() +
+                     $" scaleSource={metrics.Source}" +
+                     $" dpiScale={metrics.DpiScale:0.00}" +
+                     $" panelPx={metrics.PixelWidth}" +
+                     $" panelMm={metrics.PhysicalWidthMm}",
+                     force: true);
         return intent;
     }
 
@@ -521,10 +586,166 @@ public sealed partial class PageCanvas : FrameworkElement
     /// <summary>Live contacts/pointers (all flavours): the
     /// fullscreen guard must see multi-finger gestures even when
     /// the board reports fingers as stylus/mouse, not touch.</summary>
-    public int TouchContactCount =>
-        Math.Max(_contacts.Count, _inkPointers.Count);
+    private Rect _toolbarExclusion = Rect.Empty;
+    /// <summary>Toolbar glass rect in canvas coords: ink and
+    /// page are clipped out from under the toolbar, so no
+    /// stroke ever shows over/through the glass. Empty =
+    /// toolbar hidden/collapsed to bubble.</summary>
+    public void SetToolbarExclusion(Rect rect)
+    {
+        if (rect == _toolbarExclusion) return;
+        _toolbarExclusion = rect;
+        ApplyToolbarClip();
+    }
+    private void ApplyToolbarClip()
+    {
+        if (_toolbarExclusion.IsEmpty
+            || ActualWidth <= 0 || ActualHeight <= 0)
+        { Clip = null; return; }
+        var full = new RectangleGeometry(
+            new Rect(0, 0, ActualWidth, ActualHeight));
+        var hole = new RectangleGeometry(_toolbarExclusion);
+        Clip = new CombinedGeometry(
+            GeometryCombineMode.Exclude, full, hole);
+    }
+
+    /// <summary>Input side of the toolbar clip (tester:
+    /// annotation behind the toolbar, toolbar not sensing
+    /// press): a press/move inside the toolbar glass rect
+    /// must never annotate/erase/select on the canvas. The
+    /// visual clip alone hid the ink; the stroke still
+    /// committed behind the glass and stranded capture
+    /// routed later toolbar taps here.</summary>
+    internal bool IsUnderToolbar(Point pos) =>
+        !_toolbarExclusion.IsEmpty
+        && TesterFixModule.PointInRect(pos.X, pos.Y,
+            _toolbarExclusion.X, _toolbarExclusion.Y,
+            _toolbarExclusion.Width, _toolbarExclusion.Height);
+
+    // ----- Capture watchdog (toolbar hang) -----
+    // A lost lift left mouse capture on the canvas: every
+    // later toolbar tap routed to the canvas (annotation
+    // behind the toolbar, toolbar dead) until some other
+    // path released it. Watchdog: captured + button up, or
+    // captured + no drag/owner, is stranded and released
+    // within one tick. A live drag is never cut.
+    private readonly DispatcherTimer _captureWatchdog =
+        new() { Interval = TimeSpan.FromMilliseconds(250) };
+    private DateTime _lastCanvasInputUtc = DateTime.MinValue;
+
+    internal void NoteCanvasInput() =>
+        _lastCanvasInputUtc = DateTime.UtcNow;
+
+    internal void CaptureCanvasMouse()
+    {
+        CaptureMouse();
+        if (!_captureWatchdog.IsEnabled)
+            _captureWatchdog.Start();
+    }
+
+    private void CaptureWatchdogTick()
+    {
+        bool dragActive = _drag != DragMode.None
+            || _geoDrag != GeoDrag.None || MultiTouchActive
+            || _touchWriting || _touchEditing || _palmActive;
+        bool buttonDown =
+            Mouse.LeftButton == MouseButtonState.Pressed
+            || Mouse.MiddleButton == MouseButtonState.Pressed;
+        if (TesterFixModule.CaptureIsStranded(
+                IsMouseCaptured, buttonDown, dragActive))
+        {
+            LogInput("capture watchdog: stranded capture released",
+                     force: true);
+            ReleaseCanvasCapture(clearOwner: true);
+        }
+        // Multitouch eraser/writer with no activity at all for
+        // 5 s is a missed lift (stuck eraser overlay): end it
+        // cleanly; the next finger writes at once.
+        if (_multi.Count > 0
+            && (DateTime.UtcNow - _lastMultiActivityUtc)
+                .TotalSeconds > 5)
+        {
+            LogInput("multitouch watchdog: stale contacts ended",
+                     force: true);
+            EndAllMultiTouch();
+        }
+        if (!IsMouseCaptured && _multi.Count == 0)
+            _captureWatchdog.Stop();
+    }
+
+    internal void ReleaseCanvasCapture(bool clearOwner)
+    {
+        if (IsMouseCaptured)
+        {
+            _releasingCapture = true;
+            ReleaseMouseCapture();
+            _releasingCapture = false;
+        }
+        if (clearOwner)
+        {
+            _pointerOwner.Release();
+            _stylusDown = false;
+            if (_drag == DragMode.None) _touchEditing = false;
+        }
+    }
+
+    /// <summary>Toolbar press wins: called by the window on
+    /// any chrome press. Clears a stale canvas owner/capture
+    /// so the press reaches its real target; a genuine live
+    /// canvas drag (button down, recent input) is untouched
+    /// unless the press is inside the toolbar rect, which a
+    /// canvas drag can never legitimately produce.</summary>
+    public void ReleaseStaleCaptureForToolbarPress(
+        bool pressInToolbarRect)
+    {
+        bool ownerActive = _pointerOwner.IsOwned
+            || _touchEditing || _geoDrag != GeoDrag.None;
+        if (TesterFixModule.ToolbarPressWins(
+                pressInToolbarRect, IsMouseCaptured, ownerActive))
+        {
+            LogInput("toolbar press wins: stale owner cleared",
+                     force: true);
+            if (_drag is DragMode.SelectMove or DragMode.SelectScale
+                or DragMode.SelectFree or DragMode.SelectRotate
+                or DragMode.TableLine)
+                CancelTransformDrag();
+            else if (_drag is DragMode.Draw or DragMode.Shape)
+                FinishLiveStroke();
+            else if (_drag == DragMode.Erase)
+                CommitEraseSession();
+            _drag = DragMode.None;
+            _touchEditing = false;
+            ReleaseCanvasCapture(clearOwner: true);
+            return;
+        }
+        // Ordinary chrome press: only stranded capture goes.
+        bool dragActive = _drag != DragMode.None
+            || MultiTouchActive || _touchWriting;
+        bool buttonDown =
+            Mouse.LeftButton == MouseButtonState.Pressed;
+        if (TesterFixModule.CaptureIsStranded(
+                IsMouseCaptured, buttonDown, dragActive))
+            ReleaseCanvasCapture(clearOwner: true);
+    }
+
+    /// <summary>Erase session committed but still draining:
+    /// MainWindow flushes it before a newer undo push/pop so
+    /// undo order is action order.</summary>
+    public bool EraseCommitPending => _eraseCommitPending;
+
+    // Palm rub proof (cluster/hand): session starts at once
+    // (writers inert/discarded), erase steps only after the
+    // minimal rub proof; resting palm never erases.
+    private readonly PalmRubTracker _palmRub = new();
+    private bool _palmRubLogged;
+    private DateTime _lastMultiActivityUtc = DateTime.MinValue;
+    public int TouchContactCount => Math.Max(
+        Math.Max(_contacts.Count, _inkPointers.Count),
+        _multi.Count);
     /// <summary>True while the palm/hand duster is erasing.</summary>
-    public bool PalmErasing => _palmActive;
+    public bool PalmErasing => _palmActive
+        || _multi.Values.Any(c =>
+            c.Role == MultiTouchRole.PalmEraser);
     private Point _touchStartOffset;
     private Point _palmPos;
     private double _palmRadius = 70;
@@ -647,9 +868,20 @@ public sealed partial class PageCanvas : FrameworkElement
     private int _diagShapeSamples;
     private int _diagShapePaints;
     private double _diagShapeStartMs;
+    // Wet-ink group (item 2): retained segment visuals plus
+    // ONE persistent tip visual as the last child, all under
+    // a single group opacity. Pen group opacity is 1;
+    // highlighter segments/tip are opaque geometry and the
+    // group carries the translucency once, so joints never
+    // double-darken or dash. Only a new segment's bounds /
+    // the bounded tip window dirty per frame — never the
+    // whole stroke, never the whole canvas.
     private readonly DrawingVisual _liveInkVisual = new();
-    private readonly DrawingVisual _predictedVisual = new();
+    private readonly DrawingVisual _liveTipVisual = new();
+    private readonly WetInkSegmentStats _wetStats = new();
+    private string _wetTool = "Pen";
     private readonly DrawingVisual _liveVisual = new();
+    private readonly DrawingVisual _multiVisual = new();
     private readonly DrawingVisual _overlayVisual = new();
     private bool _baseDirty = true;
     private bool _pageDirty;
@@ -689,8 +921,8 @@ public sealed partial class PageCanvas : FrameworkElement
     private void ApplyScaling(bool interacting)
     {
         var mode = ToWpfScaling(RenderPolicy.ScalingFor(
-            GraphicsInfo.Tier, interacting,
-            GraphicsInfo.Profile.PageScalingAlwaysLinear));
+            GraphicsSvc.Tier, interacting,
+            GraphicsSvc.Profile.PageScalingAlwaysLinear));
         // Base page bitmap ONLY (v0.7.15): setting this on the
         // whole canvas let Linear scaling touch cached ink
         // visuals while writing — a blurred/fringed stroke edge
@@ -719,15 +951,16 @@ public sealed partial class PageCanvas : FrameworkElement
     // transform, so it cannot provide the hit surface itself).
     protected override HitTestResult HitTestCore(PointHitTestParameters p) =>
         new PointHitTestResult(this, p.HitPoint);
-    protected override int VisualChildrenCount => 7;
+    protected override int VisualChildrenCount => 8;
     protected override Visual GetVisualChild(int index) => index switch
     {
         0 => _baseVisual,
         1 => _inkVisual,
-        2 => _liveInkVisual,
-        3 => _predictedVisual,
-        4 => _liveVisual,
-        5 => _overlayVisual,
+        2 => _d3dContainer,
+        3 => _liveInkVisual,
+        4 => _multiVisual,
+        5 => _liveVisual,
+        6 => _overlayVisual,
         _ => _shapePreviewVisual
     };
 
@@ -889,7 +1122,7 @@ public sealed partial class PageCanvas : FrameworkElement
         // the fresh-down stale reset (<=80 ms silence). Timer
         // only backstops a below-2/suppressed remainder.
         if ((_inkPalmActive || _palmActive)
-            && _inkPointers.Count < 2
+            && _inkPointers.Count < InkPointerTracker.PalmPointerCount
             && _lastPalmActivityUtc != DateTime.MinValue
             && (now - _lastPalmActivityUtc).TotalMilliseconds
                 >= InkPointerTracker.PalmStaleResetMs)
@@ -907,13 +1140,16 @@ public sealed partial class PageCanvas : FrameworkElement
     {
         AddVisualChild(_baseVisual);
         AddVisualChild(_inkVisual);
+        InitD3DVisuals(); // D3D ink layer under live visuals
         AddVisualChild(_liveInkVisual);
-        AddVisualChild(_predictedVisual);
+        _liveInkVisual.Children.Add(_liveTipVisual);
+        AddVisualChild(_multiVisual);
         AddVisualChild(_liveVisual);
         AddVisualChild(_overlayVisual);
         AddVisualChild(_shapePreviewVisual); // topmost: live shape
         _baseVisual.Transform = _baseTransform;
         _inkVisual.Transform = _baseTransform;
+        _multiVisual.Transform = _baseTransform;
         // Persistent preview child (see field note): added once,
         // content re-recorded in place per frame while dragging.
         _liveShapeVisual.Transform = _liveShapeTransform;
@@ -924,6 +1160,15 @@ public sealed partial class PageCanvas : FrameworkElement
         // press-and-hold, tap feedback) on the writing surface: the
         // "Back" icon while writing was the OS gesture UI.
         IsManipulationEnabled = false;
+        // PalmFormula: manipulation eaten at the canvas so
+        // pinch/zoom/pan can never rise to the window/shell
+        // from the writing surface (both multitouch modes;
+        // pinch zoom is handled manually from touch events).
+        ManipulationStarting += (_, e) =>
+        { e.Cancel(); e.Handled = true; };
+        ManipulationDelta += (_, e) =>
+        { e.Cancel(); e.Handled = true; };
+        ManipulationCompleted += (_, e) => e.Handled = true;
         Stylus.SetIsPressAndHoldEnabled(this, false);
         Stylus.SetIsFlicksEnabled(this, false);
         Stylus.SetIsTapFeedbackEnabled(this, false);
@@ -935,8 +1180,8 @@ public sealed partial class PageCanvas : FrameworkElement
         // Ink is vector geometry, unaffected — AA stays on below.
         RenderOptions.SetBitmapScalingMode(_baseVisual, ToWpfScaling(
             RenderPolicy.ScalingFor(
-                GraphicsInfo.Tier, interacting: false,
-                GraphicsInfo.Profile.PageScalingAlwaysLinear)));
+                GraphicsSvc.Tier, interacting: false,
+                GraphicsSvc.Profile.PageScalingAlwaysLinear)));
         _scalingSettleTimer = new DispatcherTimer
         {
             Interval = TimeSpan.FromMilliseconds(RenderPolicy.SettleDelayMs),
@@ -950,8 +1195,8 @@ public sealed partial class PageCanvas : FrameworkElement
             // so edges stay sharp, never upscaled-soft (v0.7.16).
             // Never mid-drag or mid-erase: those own the visuals.
             if (_drag == DragMode.None && _eraseSnapshot == null
-                && GraphicsInfo.Profile.InkSupersampleFactor(
-                       GraphicsInfo.Tier) > 1
+                && GraphicsSvc.Profile.InkSupersampleFactor(
+                       GraphicsSvc.Tier) > 1
                 && InkSupersample.NeedsReRender(
                     _inkBitmapScale, InkDisplayScale))
                 RebuildInkVisuals();
@@ -959,11 +1204,15 @@ public sealed partial class PageCanvas : FrameworkElement
         // Vector ink must anti-alias (never EdgeMode.Aliased): smooth
         // edges at any zoom/DPI, ink is geometry, not a bitmap.
         RenderOptions.SetEdgeMode(this, EdgeMode.Unspecified);
+        // Grayscale AA, never ClearType subpixel: RGB colour
+        // fringe on text/ink edges on the board (2026-12-26).
+        TextOptions.SetTextRenderingMode(this, TextRenderingMode.Grayscale);
+        TextOptions.SetTextHintingMode(this, TextHintingMode.Animated);
         // Supersampled ink bitmaps downscale with Fant only
         // (v0.7.16), on the ink layers themselves — the base page
         // bitmap keeps its own Linear/HighQuality policy above.
         foreach (var inkLayer in new[]
-                 { _inkVisual, _liveInkVisual, _predictedVisual, _liveVisual })
+                 { _inkVisual, _liveInkVisual, _multiVisual, _liveVisual })
             RenderOptions.SetBitmapScalingMode(
                 inkLayer, BitmapScalingMode.HighQuality);
 
@@ -977,6 +1226,7 @@ public sealed partial class PageCanvas : FrameworkElement
 
         _inertiaTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(16) };
         _palmResetTimer.Tick += (_, _) => PalmResetTimerTick();
+        _captureWatchdog.Tick += (_, _) => CaptureWatchdogTick();
         _inertiaTimer.Tick += (_, _) =>
         {
             _inertiaVelocity *= 0.92;
@@ -1020,7 +1270,7 @@ public sealed partial class PageCanvas : FrameworkElement
         double tol = 14.0 / Math.Max(0.2, ViewScale);
         for (int i = Strokes.Count - 1; i >= 0; i--)
             if (Strokes[i].Kind == ShapeKind.Text &&
-                ShapeGeometry.HitTest(Strokes[i], page.X, page.Y, tol))
+                ShapeSvc.HitTest(Strokes[i], page.X, page.Y, tol))
             { existing = Strokes[i]; break; }
         if (existing != null) SetSelection(new[] { existing });
         TextTapRequested?.Invoke(page, existing);
@@ -1035,10 +1285,10 @@ public sealed partial class PageCanvas : FrameworkElement
         // own state (touch + promoted-mouse twins swallowed).
         if (!StampModule.TryPlace(NowMs, screenPos.X, screenPos.Y))
         {
-            DiagnosticsLog.ArtefactCount(ToolArtefact.StampTwinSwallowed);
+            DiagSvc.ArtefactCount(ToolArtefact.StampTwinSwallowed);
             return;
         }
-        DiagnosticsLog.ArtefactCount(ToolArtefact.StampPlaced);
+        DiagSvc.ArtefactCount(ToolArtefact.StampPlaced);
         var p = ScreenToPage(screenPos);
         double half = InkPalette.ClampStampSize(StampHalfSize);
         var stroke = new Stroke
@@ -1057,7 +1307,7 @@ public sealed partial class PageCanvas : FrameworkElement
         _selectionBarArmed = false;
         _selected.Clear();
         InvalidateSelectionBounds();
-        DiagnosticsLog.Artefact(ToolArtefact.SelectionBarSuppressed,
+        DiagSvc.Artefact(ToolArtefact.SelectionBarSuppressed,
             "reason=stamp tool=Stamp");
         SelectionChanged?.Invoke();
         MarkInkDirty();

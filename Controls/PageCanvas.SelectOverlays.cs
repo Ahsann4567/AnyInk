@@ -35,7 +35,7 @@ public sealed partial class PageCanvas
         double minX = double.MaxValue, minY = double.MaxValue, maxX = double.MinValue, maxY = double.MinValue;
         foreach (var s in _selected)
         {
-            var b = ShapeGeometry.Bounds(s);
+            var b = ShapeSvc.Bounds(s);
             minX = Math.Min(minX, b.MinX); minY = Math.Min(minY, b.MinY);
             maxX = Math.Max(maxX, b.MaxX); maxY = Math.Max(maxY, b.MaxY);
         }
@@ -77,11 +77,22 @@ public sealed partial class PageCanvas
                              new Rect(p0, p1));
         }
 
+        // Polygon/fill-region vertex dots (drag to edit).
+        if (_selected.Count == 1 &&
+            _selected[0].Kind is ShapeKind.Polygon or ShapeKind.FillRegion)
+        {
+            foreach (var pt in _selected[0].Points)
+            {
+                var at = PageToScreen(pt.X, pt.Y);
+                dc.DrawEllipse(Brushes.White,
+                    new Pen(accent, 2), at, 6, 6);
+            }
+        }
         if (_tableLine is { } line && Strokes.Contains(line.Stroke))
         {
             // Only the clicked line is selected: accent overlay on
             // that line alone, grip dots at ends + middle.
-            var seg = ShapeGeometry.TableLineSegment(
+            var seg = ShapeSvc.TableLineSegment(
                 line.Stroke, line.IsRow, line.Index);
             var a = PageToScreen(seg.X1, seg.Y1);
             var bpt = PageToScreen(seg.X2, seg.Y2);
@@ -100,12 +111,45 @@ public sealed partial class PageCanvas
             var rect = new Rect(p0.X - 6, p0.Y - 6, Math.Max(4, p1.X - p0.X + 12), Math.Max(4, p1.Y - p0.Y + 12));
             var pen = new Pen(accent, 1.6) { DashStyle = DashStyles.Dash };
             dc.DrawRectangle(null, pen, rect);
-            // Corner resize handles (all four) + rotate handle above
-            // the top centre, Note-style shape editing.
-            foreach (var corner in new[] { rect.TopLeft, rect.TopRight,
-                                           rect.BottomLeft, rect.BottomRight })
-                dc.DrawRectangle(Brushes.White, new Pen(accent, 1.6),
-                    new Rect(corner.X - 8, corner.Y - 8, 16, 16));
+            // Corner handles + rotate handle above top centre.
+            // Shape/image: white-box free-transform corners as
+            // before. Ink/annotation: round uniform-resize
+            // handles only — no distortion white box (tester).
+            var quadPts = new[] { rect.TopLeft, rect.TopRight,
+                                  rect.BottomRight, rect.BottomLeft };
+            bool freeHandles = FreeTransformModule.CanFree(_selected);
+            foreach (var corner in quadPts)
+                if (freeHandles)
+                    dc.DrawRectangle(Brushes.White,
+                        new Pen(accent, 1.6),
+                        new Rect(corner.X - 8, corner.Y - 8, 16, 16));
+                else
+                    dc.DrawEllipse(Brushes.White,
+                        new Pen(accent, 1.8), corner, 8, 8);
+            // Edge-midpoint free-transform handles (drag edge).
+            if (FreeTransformModule.CanFree(_selected))
+                for (int i = 0; i < 4; i++)
+                {
+                    var mid = new Point(
+                        (quadPts[i].X + quadPts[(i + 1) % 4].X) / 2,
+                        (quadPts[i].Y + quadPts[(i + 1) % 4].Y) / 2);
+                    dc.DrawEllipse(Brushes.White, new Pen(accent, 1.6),
+                        mid, 7, 7);
+                }
+            // Live distorted quad outline while free-dragging.
+            if (_drag == DragMode.SelectFree && _freeQuad != null)
+            {
+                var qpen = new Pen(accent, 1.8);
+                for (int i = 0; i < 4; i++)
+                {
+                    var qa = PageToScreen(_freeQuad[i].X, _freeQuad[i].Y);
+                    var qb = PageToScreen(
+                        _freeQuad[(i + 1) % 4].X, _freeQuad[(i + 1) % 4].Y);
+                    dc.DrawLine(qpen, qa, qb);
+                    dc.DrawRectangle(accent, null,
+                        new Rect(qa.X - 6, qa.Y - 6, 12, 12));
+                }
+            }
             var rot = new Point((rect.Left + rect.Right) / 2, rect.Top - 30);
             dc.DrawLine(new Pen(accent, 1.4), new Point(rot.X, rect.Top), rot);
             dc.DrawEllipse(Brushes.White, new Pen(accent, 1.6), rot, 10, 10);
@@ -366,7 +410,7 @@ public sealed partial class PageCanvas
         double best = 16;
         foreach (var seg in SnapSegments())
         {
-            var (_, dist) = GeometryMath.ProjectOnSegment(
+            var (_, dist) = GeometrySvc.ProjectOnSegment(
                 screen.X, screen.Y, seg.A.X, seg.A.Y, seg.B.X, seg.B.Y);
             if (dist < best)
             {
@@ -380,7 +424,7 @@ public sealed partial class PageCanvas
     private Point SnapToEdge(Point screen)
     {
         if (_snapSegment is not { } seg) return screen;
-        var (point, _) = GeometryMath.ProjectOnSegment(
+        var (point, _) = GeometrySvc.ProjectOnSegment(
             screen.X, screen.Y, seg.A.X, seg.A.Y, seg.B.X, seg.B.Y);
         return new Point(point.X, point.Y);
     }

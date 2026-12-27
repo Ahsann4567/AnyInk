@@ -36,7 +36,7 @@ public static class InkSmoothing
         //    is quantised/jittery and width scallops on both edges
         //    read as stair-steps. Two neighbour blends keep width
         //    change gradual like a real fountain pen.
-        for (int pass = 0; pass < 2; pass++)
+        for (int pass = 0; pass < 3; pass++)
         {
             var pressures = new double[pts.Count];
             for (int i = 0; i < pts.Count; i++)
