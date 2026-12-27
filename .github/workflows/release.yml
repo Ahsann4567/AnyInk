@@ -35,6 +35,8 @@ jobs:
 
       - name: XAML resource check
         run: python tools/check_xaml_resources.py
+      - name: Lazy DLL guard
+        run: python tools/check_lazy_dlls.py
 
       - name: Logic tests
         run: dotnet run --project tools/LogicTests -c Release
@@ -69,11 +71,11 @@ jobs:
           dotnet publish AnyInk.csproj -c Release -r win-x86 --self-contained true -p:PublishSingleFile=false -o publish-installed-x86
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           foreach ($dir in @('publish-installed-x64','publish-installed-x86')) {
-            foreach ($required in @('AnyInk.exe','AnyInk.dll','AnyInk.Pptx.dll','AnyInk.UI.dll','pdfium.dll','libSkiaSharp.dll')) {
+            foreach ($required in @('AnyInk.exe','AnyInk.dll','AnyInk.Pptx.dll','AnyInk.UI.dll','AnyInk.SubjectShapes.dll','AnyInk.Core.dll','AnyInk.Touch.dll','AnyInk.Geometry.dll','AnyInk.Screen.dll','AnyInk.Dock.dll','AnyInk.Canvas.dll','AnyInk.Platform.dll','AnyInk.Controls.dll','AnyInk.WindowsInput.dll','AnyInk.ScreenUi.dll','AnyInk.MainUi.dll','AnyInk.Resource.dll','AnyInk.Resource.Uhd.dll','pdfium.dll','libSkiaSharp.dll')) {
               if (-not (Test-Path "$dir/$required")) { throw "Missing $required in $dir" }
             }
             New-Item -ItemType Directory -Force "$dir/Resources" | Out-Null
-            Copy-Item Assets/logo.png,Assets/icon.png,Assets/creator.jpg,Assets/AnyInk.ico,Assets/pdf-v3.ico,Assets/project-v2.ico "$dir/Resources/"
+            Copy-Item Assets/default/logo.png,Assets/default/icon.png,Assets/creator.jpg,Assets/AnyInk.ico,Assets/default/pdf-v3.ico,Assets/default/project-v2.ico "$dir/Resources/"
             Copy-Item LICENSE "$dir/LICENSE.txt"
             Copy-Item THIRD-PARTY-NOTICES.md "$dir/"
           }

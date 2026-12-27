@@ -30,6 +30,8 @@ jobs:
 
       - name: XAML resource check
         run: python tools/check_xaml_resources.py
+      - name: Lazy DLL guard
+        run: python tools/check_lazy_dlls.py
 
       - name: Logic tests
         run: dotnet run --project tools/LogicTests -c Release
