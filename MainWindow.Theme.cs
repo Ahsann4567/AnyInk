@@ -60,6 +60,7 @@ public partial class MainWindow
         RefreshTabBar();
         RefreshRecentGrid();
         SyncSettingsTexts();
+        UpdateThemeModeUi();
         ApplySettingsFilter();
         InvalidateVisual();
         DiagSvc.Log("theme",
@@ -92,4 +93,38 @@ public partial class MainWindow
         SetThemeMode(ThemeMode.Dark);
     private void ThemeSystem_Click(object sender, RoutedEventArgs e) =>
         SetThemeMode(ThemeMode.System);
+
+    /// <summary>Top-bar theme toggle (ThemeModeBtn, next to the
+    /// Settings gear): switches light &lt;-&gt; dark directly, using
+    /// the existing SetThemeMode / ApplyTheme path — no new theme
+    /// system. From Use System it switches to the explicit opposite
+    /// of the effective mode. The Settings gear still opens
+    /// Settings; this button never opens Settings.</summary>
+    private void ThemeModeToggle_Click(object sender, RoutedEventArgs e)
+    {
+        bool dark = ThemeSvc.IsDark(_themeMode, SystemUsesDarkTheme());
+        SetThemeMode(dark ? ThemeMode.Light : ThemeMode.Dark);
+    }
+
+    /// <summary>Theme toggle icon + colour follow the effective
+    /// mode (same pattern as the Clock button: colour, not text).
+    /// Icon shows the mode you can switch TO: sun in dark mode
+    /// (tap to go light), moon in light mode (tap to go dark).
+    /// Colour: Accent in dark mode, Muted in light mode.</summary>
+    private void UpdateThemeModeUi()
+    {
+        if (ThemeModeBtn == null) return;
+        bool dark = ThemeSvc.IsDark(_themeMode, SystemUsesDarkTheme());
+        if (ThemeModeSunIcon != null)
+            ThemeModeSunIcon.Visibility = dark
+                ? Visibility.Visible : Visibility.Collapsed;
+        if (ThemeModeMoonIcon != null)
+            ThemeModeMoonIcon.Visibility = dark
+                ? Visibility.Collapsed : Visibility.Visible;
+        ThemeModeBtn.Foreground = (System.Windows.Media.Brush)
+            Application.Current.Resources[dark ? "AccentBrush" : "MutedBrush"];
+        ThemeModeBtn.ToolTip = dark
+            ? "Switch to light mode — currently dark"
+            : "Switch to dark mode — currently light";
+    }
 }

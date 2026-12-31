@@ -108,6 +108,7 @@
                     <ColumnDefinition Width="Auto"/>
                     <ColumnDefinition Width="Auto"/>
                     <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="Auto"/>
                 </Grid.ColumnDefinitions>
 
                 <!-- Corner File menu (touch-friendly items, shortcuts
@@ -280,6 +281,35 @@
                           Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
                           StrokeThickness="2.2" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
                           StrokeLineJoin="Round" Fill="Transparent"/>
+                </Button>
+                <!-- Theme / mode toggle: top bar, next to Settings.
+                     There was NO top-bar mode button before this —
+                     the only theme switch lived inside Settings
+                     (Light / Dark / Use System). This button toggles
+                     light <-> dark directly, using the existing
+                     SetThemeMode / ApplyTheme logic; the Settings
+                     gear still opens Settings. Icon shows the mode
+                     you can switch TO (sun in dark, moon in light)
+                     and its colour changes with the mode
+                     (UpdateThemeModeUi: accent in dark, muted in
+                     light), like the Clock button. From Use System
+                     it switches to the explicit opposite of the
+                     effective mode. -->
+                <Button x:Name="ThemeModeBtn" Grid.Column="9" Style="{StaticResource TopBarButton}"
+                        Margin="8,0,0,0"
+                        AutomationProperties.Name="Switch theme"
+                        ToolTip="Switch to dark mode — currently light"
+                        Click="ThemeModeToggle_Click">
+                    <Grid>
+                        <Path x:Name="ThemeModeSunIcon" Data="{StaticResource IconSun}" Width="19" Height="19" Stretch="Uniform"
+                              Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
+                              StrokeThickness="2.2" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
+                              Fill="Transparent" Visibility="Collapsed"/>
+                        <Path x:Name="ThemeModeMoonIcon" Data="{StaticResource IconMoon}" Width="19" Height="19" Stretch="Uniform"
+                              Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
+                              StrokeThickness="2.2" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
+                              StrokeLineJoin="Round" Fill="Transparent"/>
+                    </Grid>
                 </Button>
             </Grid>
         </Border>
@@ -1709,9 +1739,27 @@
                             </StackPanel>
                             <TextBlock x:Name="SettingsNoMatch" Text="No setting matches your search." Visibility="Collapsed"
                                        Foreground="{DynamicResource MutedBrush}" FontSize="13" Margin="0,16,0,0"/>
-                            <Button Style="{StaticResource AccentButton}" Content="Close" MinHeight="50" Margin="0,20,0,0" Click="SettingsClose_Click"/>
                         </StackPanel>
                     </ScrollViewer>
+                    <!-- Settings close: TOP RIGHT ONLY. The old
+                         bottom "Close" button (end of the settings
+                         list) is removed — the user does not want a
+                         close button at the bottom. This ✕ sits at
+                         the top-right corner of the Settings window
+                         (Grid.Column 1, above the ScrollViewer) and
+                         calls the same SettingsClose_Click handler.
+                         Esc still closes Settings too (ClosePopovers
+                         in the Esc branch). -->
+                    <Button x:Name="SettingsCloseTopBtn" Grid.Column="1"
+                            Style="{StaticResource IconOnlyButton}"
+                            Width="34" Height="34" Margin="0,10,12,0"
+                            HorizontalAlignment="Right" VerticalAlignment="Top"
+                            AutomationProperties.Name="Close settings"
+                            ToolTip="Close settings"
+                            Click="SettingsClose_Click">
+                        <TextBlock Text="✕" FontSize="16" VerticalAlignment="Center"
+                                   Foreground="{DynamicResource TextBrush}"/>
+                    </Button>
                 </Grid>
             </Border>
 
