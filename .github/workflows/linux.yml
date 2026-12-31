@@ -9,6 +9,7 @@ on:
   push:
     tags:
       - "v*"
+    branches: [main]
 
 # Needed only so a tag run can attach assets to the GitHub Release.
 permissions:
@@ -26,12 +27,34 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      # Main push: build/release only if this version has no
+      # release yet (mirrors release.yml gate). Tag pushes always.
+      - name: Release gate
+        id: gate
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            echo "proceed=true" >> "${GITHUB_OUTPUT}"
+          else
+            version="$(grep -oPm1 '(?<=<Version>)[^<]+' Directory.Build.props || true)"
+            if gh release view "v${version}" >/dev/null 2>&1; then
+              echo "proceed=false" >> "${GITHUB_OUTPUT}"
+            else
+              echo "proceed=true" >> "${GITHUB_OUTPUT}"
+            fi
+          fi
+
       - name: Setup .NET 8
+        if: steps.gate.outputs.proceed == 'true'
         uses: actions/setup-dotnet@v4
         with:
           dotnet-version: 8.0.x
 
       - name: Resolve version
+        if: steps.gate.outputs.proceed == 'true'
         id: version
         shell: bash
         run: |
@@ -48,6 +71,7 @@ jobs:
           echo "Packaging AnyInk ${version} for Linux"
 
       - name: Locate Linux project
+        if: steps.gate.outputs.proceed == 'true'
         id: project
         shell: bash
         run: |
@@ -61,6 +85,7 @@ jobs:
           echo "Linux project: ${project}"
 
       - name: Publish self-contained linux-x64
+        if: steps.gate.outputs.proceed == 'true'
         shell: bash
         run: |
           set -euo pipefail
@@ -77,6 +102,7 @@ jobs:
             -o publish/linux
 
       - name: Package tar.gz + AppImage
+        if: steps.gate.outputs.proceed == 'true'
         shell: bash
         env:
           VERSION: ${{ steps.version.outputs.version }}
@@ -86,6 +112,7 @@ jobs:
           ls -lh dist
 
       - name: Upload artifact
+        if: steps.gate.outputs.proceed == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: AnyInk-linux-x64
@@ -94,10 +121,11 @@ jobs:
             dist/*.AppImage
           if-no-files-found: error
 
-      - name: Attach to GitHub Release (tags only)
-        if: startsWith(github.ref, 'refs/tags/v')
+      - name: Attach to GitHub Release
+        if: steps.gate.outputs.proceed == 'true'
         shell: bash
         env:
+          VERSION: ${{ steps.version.outputs.version }}
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
@@ -106,19 +134,19 @@ jobs:
           # release if it exists, create it if it does not, and retry a few
           # times in case both workflows try to create it at once.
           for attempt in 1 2 3 4 5; do
-            if gh release view "${GITHUB_REF_NAME}" >/dev/null 2>&1; then
-              if gh release upload "${GITHUB_REF_NAME}" dist/*.tar.gz dist/*.AppImage --clobber; then
+            if gh release view "v${VERSION}" >/dev/null 2>&1; then
+              if gh release upload "v${VERSION}" dist/*.tar.gz dist/*.AppImage --clobber; then
                 exit 0
               fi
             else
-              if gh release create "${GITHUB_REF_NAME}" dist/*.tar.gz dist/*.AppImage \
-                   --title "AnyInk ${GITHUB_REF_NAME}" --generate-notes; then
+              if gh release create "v${VERSION}" dist/*.tar.gz dist/*.AppImage \
+                   --target "${GITHUB_SHA}" --title "AnyInk v${VERSION}" --generate-notes; then
                 exit 0
               fi
             fi
             echo "Release attach attempt ${attempt} failed; retrying in 15s..."
             sleep 15
           done
-          echo "::error::Could not attach Linux assets to release ${GITHUB_REF_NAME}"
+          echo "::error::Could not attach Linux assets to release v${VERSION}"
           exit 1
 
