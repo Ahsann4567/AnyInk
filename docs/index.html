@@ -1,0 +1,201 @@
+<!doctype html><html lang="bn"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>AnyInk Dashboard</title>
+<style>
+body{font-family:system-ui,sans-serif;margin:0;background:#0f172a;color:#e2e8f0}main{max-width:1200px;margin:auto;padding:20px}
+.card{background:#1e293b;border-radius:14px;padding:16px;margin:14px 0}input,select,button{padding:9px;border-radius:8px;border:1px solid #475569;background:#0f172a;color:#fff;margin:4px}
+button{background:#2563eb;cursor:pointer;border:0}button.ghost{background:#334155}canvas{background:#fff;border-radius:10px;width:100%;height:360px}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px}.num{font-size:24px;font-weight:700}
+table{width:100%;border-collapse:collapse}td,th{border-bottom:1px solid #334155;padding:7px;text-align:left;font-size:13px}
+small{color:#94a3b8}.easy{color:#4ade80}.medium{color:#facc15}.hard{color:#f87171}.scroll{overflow-x:auto}
+</style></head><body><main>
+<h1>AnyInk Dashboard</h1>
+<p><small>Blank, manually maintained. Native AnyInk (Windows/WPF) cannot run inside a browser, so tests run as Canvas simulation of AnyInk-style vector draw/erase work on this device. Same device + same cases = comparable numbers. Anyone can add cases and run tests; data stays in this browser (export/import JSON to share). CPU/GPU and input-latency figures are browser proxies/estimates, labelled as such; JS heap shows only where the browser exposes it (Chrome/Edge).</small></p>
+
+<div class="card"><h2>Version / Run</h2>
+<label>Version <input id="version" value="1.0.16" size="10"></label>
+<label>Note <input id="note" placeholder="what changed" size="28"></label>
+<button onclick="runAll()">▶ Run all tests</button>
+<button class="ghost" onclick="runLevel('easy')">Easy</button><button class="ghost" onclick="runLevel('medium')">Medium</button><button class="ghost" onclick="runLevel('hard')">Hard</button>
+<button class="ghost" onclick="exportJSON()">Export history</button>
+<label class="ghost" style="padding:9px;border-radius:8px">Import <input type="file" accept=".json" onchange="importJSON(event)" style="width:130px"></label>
+</div>
+
+<div class="card"><h2>Summary — market-standard scores</h2><div class="grid" id="summary"></div><p id="delta"></p>
+<h3>Per-category time</h3><div class="scroll"><table><thead><tr><th>Category</th><th>Cases</th><th>Total ms</th><th>Avg ms</th><th>Share %</th></tr></thead><tbody id="cats"><tr><td colspan="5">No run yet.</td></tr></tbody></table></div></div>
+
+<div class="card"><canvas id="cv" width="1600" height="720"></canvas><p id="status">Ready. No test cases yet — add your own below, or load starter cases.</p>
+<button class="ghost" onclick="loadStarters()">Load starter cases (all categories)</button></div>
+
+<div class="card"><h2>Add test case (manual)</h2>
+<input id="cName" placeholder="Name e.g. Pen 500 strokes">
+<select id="cLevel"><option>easy</option><option>medium</option><option>hard</option></select>
+<select id="cType">
+<option value="pen">Pen draw (stroke throughput)</option><option value="highlighter">Highlighter</option>
+<option value="eraser">Palm eraser</option><option value="shape">Shapes+fill</option>
+<option value="stamp">Stamp/texture</option><option value="redraw">Full redraw</option>
+<option value="zoompan">Zoom/pan redraw</option><option value="color">Colour change</option>
+<option value="addremove">Add/remove strokes</option><option value="undo">Undo/redo</option>
+<option value="saveload">Save/load (serialize)</option><option value="longsession">Long session (leak/degradation)</option>
+</select>
+<label>Strokes <input id="cStrokes" type="number" value="100" min="1" style="width:80px"></label>
+<label>Points/stroke <input id="cPoints" type="number" value="60" min="2" style="width:80px"></label>
+<label>Width <input id="cWidth" type="number" value="4" min="1" style="width:60px"></label>
+<button onclick="addCase()">Add case</button>
+<div class="scroll"><table><thead><tr><th>Name</th><th>Level</th><th>Type</th><th>Strokes×Points</th><th>Width</th><th>Last ms</th><th></th></tr></thead><tbody id="cases"></tbody></table></div></div>
+
+<div class="card"><h2>History (version-wise)</h2><div class="scroll">
+<table><thead><tr><th>Date</th><th>Version</th><th>Note</th><th>Cases</th><th>Total ms</th><th>FPS</th><th>p50</th><th>p95</th><th>p99</th><th>Max frame</th><th>Latency est.</th><th>Heap Δ MB</th><th>Score</th><th>vs previous</th><th></th></tr></thead><tbody id="history"></tbody></table></div>
+<button class="ghost" onclick="if(confirm('Clear history?')){localStorage.removeItem('anyink_hist');render()}">Clear history</button></div>
+</main>
+<script>
+const $=id=>document.getElementById(id), cv=$('cv'), ctx=cv.getContext('2d');
+let cases=JSON.parse(localStorage.getItem('anyink_cases')||'[]');
+let hist=JSON.parse(localStorage.getItem('anyink_hist')||'[]');
+const save=()=>{localStorage.setItem('anyink_cases',JSON.stringify(cases));localStorage.setItem('anyink_hist',JSON.stringify(hist))};
+const METRICS=[
+ ['total','Total time','ms',v=>Math.round(v)],['avg','Avg / case','ms',v=>v.toFixed(1)],
+ ['fps','FPS (rAF)','frames/sec',v=>v.toFixed(1)],['p50','Frame p50','ms',v=>v.toFixed(1)],
+ ['p95','Frame p95','ms',v=>v.toFixed(1)],['p99','Frame p99','ms',v=>v.toFixed(1)],
+ ['maxFrame','Max frame','ms',v=>v.toFixed(1)],['jank','Jank frames >16.7ms','count',v=>v],
+ ['longTasks','Long tasks >50ms','count',v=>v],['latency','Input latency (est.)','ms input→paint',v=>v.toFixed(1)],
+ ['budget','Frame budget used (CPU/GPU proxy)','% of 16.7ms',v=>v.toFixed(0)+'%'],
+ ['heap','JS heap used','MB (Chrome/Edge only)',v=>v==null?'n/a':v.toFixed(1)],
+ ['heapDelta','Heap Δ this run (leak signal)','MB',v=>v==null?'n/a':(v>=0?'+':'')+v.toFixed(2)],
+ ['strokesPerSec','Stroke throughput','strokes/sec',v=>Math.round(v).toLocaleString()],
+ ['pointsPerSec','Point throughput','points/sec',v=>Math.round(v).toLocaleString()],
+ ['ops','Throughput','ops/sec',v=>Math.round(v).toLocaleString()],
+ ['degradation','Long-session degradation','% slower last vs first',v=>v==null?'–':(v>=0?'+':'')+v.toFixed(1)+'%'],
+ ['score','Score','higher better',v=>v]];
+function renderSummary(m){$('summary').innerHTML=METRICS.map(([k,label,unit,f])=>
+ `<div>${label}<div class="num">${m&&m[k]!=null?f(m[k]):'–'}</div><small>${unit}</small></div>`).join('')}
+function loadStarters(){cases.push(
+{name:'Pen light',level:'easy',type:'pen',strokes:50,points:40,width:3},
+{name:'Highlighter',level:'easy',type:'highlighter',strokes:30,points:60,width:24},
+{name:'Colour change',level:'easy',type:'color',strokes:200,points:40,width:4},
+{name:'Pen medium',level:'medium',type:'pen',strokes:300,points:80,width:4},
+{name:'Palm eraser',level:'medium',type:'eraser',strokes:120,points:60,width:60},
+{name:'Shapes+fill',level:'medium',type:'shape',strokes:150,points:8,width:3},
+{name:'Zoom/pan redraw',level:'medium',type:'zoompan',strokes:400,points:60,width:4},
+{name:'Add/remove strokes',level:'medium',type:'addremove',strokes:400,points:40,width:4},
+{name:'Undo/redo x200',level:'medium',type:'undo',strokes:200,points:40,width:4},
+{name:'Save/load document',level:'medium',type:'saveload',strokes:500,points:80,width:4},
+{name:'Pen heavy 4K',level:'hard',type:'pen',strokes:1500,points:120,width:5},
+{name:'Stamp/texture heavy',level:'hard',type:'stamp',strokes:800,points:40,width:10},
+{name:'Full redraw heavy',level:'hard',type:'redraw',strokes:1000,points:80,width:4},
+{name:'Zoom/pan heavy',level:'hard',type:'zoompan',strokes:1500,points:80,width:4},
+{name:'Long session soak',level:'hard',type:'longsession',strokes:600,points:60,width:4});save();render()}
+function addCase(){const n=$('cName').value.trim();if(!n)return alert('Name দাও');
+cases.push({name:n,level:$('cLevel').value,type:$('cType').value,strokes:+$('cStrokes').value,points:+$('cPoints').value,width:+$('cWidth').value});save();render()}
+function rnd(s){return()=>{s=(s*1103515245+12345)%2147483648;return s/2147483648}}
+const heapMB=()=>performance.memory?performance.memory.usedJSHeapSize/1048576:null;
+const nextFrame=()=>new Promise(requestAnimationFrame);
+function genStrokes(c){const r=rnd(42),out=[];
+ for(let i=0;i<c.strokes;i++){let x=r()*cv.width,y=r()*cv.height;const pts=[[x,y]];
+  for(let p=0;p<c.points;p++){x+=(r()-.5)*60;y+=(r()-.5)*40;pts.push([x,y])}
+  out.push({pts,hue:r()*360})}return out}
+function drawStroke(s,c,alpha){ctx.beginPath();ctx.moveTo(s.pts[0][0],s.pts[0][1]);
+ for(const p of s.pts)ctx.lineTo(p[0],p[1]);
+ ctx.strokeStyle=c.type==='eraser'?'#fff':`hsl(${s.hue} 80% 45%)`;
+ ctx.globalAlpha=alpha!=null?alpha:(c.type==='highlighter'?0.35:1);
+ ctx.lineWidth=c.width;ctx.lineCap='round';ctx.lineJoin='round';
+ if(c.type==='shape'){ctx.closePath();ctx.globalAlpha=.5;ctx.fillStyle=ctx.strokeStyle;ctx.fill()}
+ ctx.stroke();ctx.globalAlpha=1}
+function clearCv(){ctx.setTransform(1,0,0,1,0,0);ctx.clearRect(0,0,cv.width,cv.height);ctx.fillStyle='#fff';ctx.fillRect(0,0,cv.width,cv.height)}
+async function runCase(c,probe){
+ const strokes=genStrokes(c);let ops=0,points=0,degradation=null;
+ clearCv();const t0=performance.now();
+ const batch=async(list,fn)=>{for(let i=0;i<list.length;i++){fn(list[i],i);ops++;points+=list[i].pts?list[i].pts.length:0;
+   if(i%20===19){probe.work(performance.now());await nextFrame();probe.frame()}}};
+ if(['pen','highlighter','eraser','shape'].includes(c.type)){
+   await batch(strokes,s=>drawStroke(s,c));
+ }else if(c.type==='stamp'){const r=rnd(7);
+   await batch(strokes,s=>{drawStroke(s,c);for(let p=0;p<c.points;p+=4){ctx.beginPath();ctx.arc(r()*cv.width,r()*cv.height,c.width,0,7);ctx.fillStyle='#f59e0b';ctx.fill();ops++}});
+ }else if(c.type==='redraw'){await batch(strokes,s=>drawStroke(s,c));
+   const img=ctx.getImageData(0,0,cv.width,cv.height);
+   for(let k=0;k<5;k++){const f=performance.now();ctx.putImageData(img,0,0);ops+=cv.width;probe.work(performance.now());await nextFrame();probe.frame()}
+ }else if(c.type==='zoompan'){await batch(strokes,s=>drawStroke(s,c));
+   for(let k=0;k<30;k++){const z=1+Math.sin(k/5)*0.8;clearCv();
+     ctx.setTransform(z,0,0,z,-cv.width*(z-1)/2+Math.cos(k/4)*80,-cv.height*(z-1)/2+Math.sin(k/4)*50);
+     for(const s of strokes)drawStroke(s,c);ops+=strokes.length;points+=strokes.length*c.points;
+     probe.work(performance.now());await nextFrame();probe.frame()}
+   ctx.setTransform(1,0,0,1,0,0);
+ }else if(c.type==='color'){await batch(strokes,s=>drawStroke(s,c));
+   for(let k=0;k<10;k++){clearCv();for(const s of strokes){s.hue=(s.hue+36)%360;drawStroke(s,c)}ops+=strokes.length;
+     probe.work(performance.now());await nextFrame();probe.frame()}
+ }else if(c.type==='addremove'){const doc=[];
+   for(let k=0;k<10;k++){for(const s of strokes)doc.push(s);clearCv();for(const s of doc)drawStroke(s,c);
+     doc.splice(0,doc.length/2);clearCv();for(const s of doc)drawStroke(s,c);
+     ops+=strokes.length*2;points+=strokes.length*c.points;probe.work(performance.now());await nextFrame();probe.frame()}
+ }else if(c.type==='undo'){const doc=[],redo=[];
+   await batch(strokes,s=>{doc.push(s);drawStroke(s,c)});
+   for(let k=0;k<Math.min(200,strokes.length);k++){redo.push(doc.pop());clearCv();for(const s of doc)drawStroke(s,c);ops+=doc.length;
+     if(k%10===9){probe.work(performance.now());await nextFrame();probe.frame()}}
+   for(let k=0;k<redo.length;k++){doc.push(redo.pop());clearCv();for(const s of doc)drawStroke(s,c);ops+=doc.length;
+     if(k%10===9){probe.work(performance.now());await nextFrame();probe.frame()}}
+ }else if(c.type==='saveload'){await batch(strokes,s=>drawStroke(s,c));
+   for(let k=0;k<5;k++){const json=JSON.stringify(strokes);const back=JSON.parse(json);
+     localStorage.setItem('anyink_saveload_probe',json);const raw=localStorage.getItem('anyink_saveload_probe');
+     JSON.parse(raw);ops+=back.length;points+=back.length*c.points;
+     probe.work(performance.now());await nextFrame();probe.frame()}
+   localStorage.removeItem('anyink_saveload_probe');
+ }else if(c.type==='longsession'){const cycleMs=[];
+   for(let k=0;k<12;k++){const ct=performance.now();clearCv();
+     for(const s of strokes)drawStroke(s,c);
+     for(let i=0;i<strokes.length;i+=3)drawStroke(strokes[i],{...c,type:'eraser'});
+     cycleMs.push(performance.now()-ct);ops+=strokes.length;points+=strokes.length*c.points;
+     probe.work(performance.now());await nextFrame();probe.frame()}
+   const q=Math.max(1,Math.floor(cycleMs.length/4));
+   const first=cycleMs.slice(0,q).reduce((a,b)=>a+b,0)/q,last=cycleMs.slice(-q).reduce((a,b)=>a+b,0)/q;
+   degradation=first?(last-first)/first*100:0;
+ }
+ const ms=performance.now()-t0;c.last=Math.round(ms*10)/10;
+ return {ms,ops,points,strokes:c.strokes,degradation}}
+async function measureLatency(){const samples=[];
+ for(let i=0;i<10;i++){const t=performance.now();
+  ctx.beginPath();ctx.moveTo(10+i*5,10);ctx.lineTo(60+i*5,60);ctx.strokeStyle='#111';ctx.lineWidth=3;ctx.stroke();
+  await nextFrame();samples.push(performance.now()-t)}
+ samples.sort((a,b)=>a-b);return samples[Math.floor(samples.length/2)]}
+async function runList(list,label){
+ if(!list.length)return alert('কোনো case নেই — আগে case add করো');
+ $('status').textContent='Running '+label+'…';
+ const heapBefore=heapMB(),frameTimes=[],workTimes=[];let lastFrame=performance.now(),lastWork=performance.now();
+ const probe={frame(){const n=performance.now();frameTimes.push(n-lastFrame);lastFrame=n},
+              work(n){workTimes.push(n-lastWork);lastWork=n}};
+ let total=0,ops=0,points=0,strokeCount=0,degradation=null;const byCat={};
+ const wall0=performance.now();
+ for(const c of list){$('status').textContent='Running: '+c.name;lastFrame=performance.now();lastWork=performance.now();
+   const r=await runCase(c,probe);total+=r.ms;ops+=r.ops;points+=r.points;strokeCount+=r.strokes;
+   if(r.degradation!=null)degradation=r.degradation;
+   byCat[c.type]=byCat[c.type]||{cases:0,ms:0};byCat[c.type].cases++;byCat[c.type].ms+=r.ms;render()}
+ const wall=(performance.now()-wall0)/1000;
+ const latency=await measureLatency();
+ const heapAfter=heapMB();
+ const sorted=[...frameTimes].sort((a,b)=>a-b);
+ const pct=p=>sorted.length?sorted[Math.min(sorted.length-1,Math.floor(sorted.length*p))]:0;
+ const avg=total/list.length,opss=ops/(total/1000);
+ const m={total,avg,fps:wall?frameTimes.length/wall:0,p50:pct(.5),p95:pct(.95),p99:pct(.99),
+  maxFrame:sorted.length?sorted[sorted.length-1]:0,
+  jank:frameTimes.filter(f=>f>16.7).length,longTasks:frameTimes.filter(f=>f>50).length,
+  latency,budget:workTimes.length?(workTimes.reduce((a,b)=>a+b,0)/workTimes.length)/16.7*100:0,
+  heap:heapAfter,heapDelta:(heapBefore!=null&&heapAfter!=null)?heapAfter-heapBefore:null,
+  strokesPerSec:strokeCount/(total/1000),pointsPerSec:points/(total/1000),ops:opss,degradation,
+  score:Math.round(10000/Math.max(avg,1)*10)/10};
+ renderSummary(m);
+ $('cats').innerHTML=Object.entries(byCat).sort((a,b)=>b[1].ms-a[1].ms).map(([k,v])=>
+  `<tr><td>${k}</td><td>${v.cases}</td><td>${Math.round(v.ms)}</td><td>${(v.ms/v.cases).toFixed(1)}</td><td>${(v.ms/total*100).toFixed(1)}%</td></tr>`).join('');
+ const prev=hist[hist.length-1];
+ const delta=prev?Math.round((prev.total-total)/prev.total*1000)/10:null;
+ $('delta').textContent=prev?`Previous v${prev.version}: ${Math.round(prev.total)} ms → now ${Math.round(total)} ms (${delta>=0?'+':''}${delta}% ${delta>=0?'improvement':'slower'})`:'First run — no previous version to compare.';
+ hist.push({date:new Date().toISOString(),version:$('version').value,note:$('note').value,cases:list.length,...m,delta,byCat});
+ save();render();$('status').textContent='Done: '+label+' — '+Math.round(total)+' ms, '+m.fps.toFixed(1)+' FPS'}
+const runAll=()=>runList(cases,'all cases');
+const runLevel=l=>runList(cases.filter(c=>c.level===l),l);
+const esc=s=>String(s??'').replace(/[&<>"]/g,ch=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[ch]));
+function render(){
+ $('cases').innerHTML=cases.map((c,i)=>`<tr><td>${esc(c.name)}</td><td class="${c.level}">${c.level}</td><td>${c.type}</td><td>${c.strokes}×${c.points}</td><td>${c.width}</td><td>${c.last??'–'}</td><td><button class="ghost" onclick="runList([cases[${i}]],'case')">Run</button> <button class="ghost" onclick="cases.splice(${i},1);save();render()">✕</button></td></tr>`).join('')||'<tr><td colspan="7">Blank — no cases yet.</td></tr>';
+ const f=(v,d=1)=>v==null?'–':(+v).toFixed(d);
+ $('history').innerHTML=[...hist].reverse().map((h,i)=>`<tr><td>${h.date.slice(0,16).replace('T',' ')}</td><td>${esc(h.version)}</td><td>${esc(h.note)}</td><td>${h.cases}</td><td>${Math.round(h.total)}</td><td>${f(h.fps)}</td><td>${f(h.p50)}</td><td>${f(h.p95)}</td><td>${f(h.p99)}</td><td>${f(h.maxFrame)}</td><td>${f(h.latency)}</td><td>${h.heapDelta==null?'–':f(h.heapDelta,2)}</td><td>${h.score}</td><td>${h.delta==null?'–':(h.delta>=0?'+':'')+h.delta+'%'}</td><td><button class="ghost" onclick="hist.splice(hist.length-1-${i},1);save();render()">✕</button></td></tr>`).join('')||'<tr><td colspan="15">No history yet.</td></tr>'}
+function exportJSON(){const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([JSON.stringify({cases,hist},null,2)],{type:'application/json'}));a.download='anyink-dashboard-history.json';a.click()}
+function importJSON(e){e.target.files[0].text().then(t=>{const d=JSON.parse(t);cases=d.cases||cases;hist=d.hist||hist;save();render()})}
+renderSummary(null);render();
+</script></body></html>
