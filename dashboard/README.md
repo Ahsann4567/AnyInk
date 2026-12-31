@@ -3,16 +3,16 @@
 Blank, manually maintained performance dashboard for AnyInk.
 
 - Public page: GitHub Pages (see repo Settings → Pages, or the Actions deployment).
-- Anyone can open it, add test cases (easy / medium / hard, unlimited), and run draw/erase tests.
-- Test types: pen, highlighter, palm eraser, shapes+fill, stamp/texture, full redraw.
+- Anyone can open it, add test cases (easy / medium / hard, unlimited), and run tests.
+- Test types: pen (stroke throughput), highlighter, palm eraser, shapes+fill, stamp/texture, full redraw, zoom/pan redraw, colour change, add/remove strokes, undo/redo, save/load (serialize), long session (leak/degradation soak).
 - Each case is manual: name, level, type, strokes, points/stroke, width.
-- 5 summary numbers per run: total ms, avg ms/case, p95 frame ms, ops/sec, score.
-- History is kept in the browser (localStorage), version-wise, with note and improvement % vs previous run. Export/import JSON to share or back up history.
+- Market-standard scores per run: total ms, avg ms/case, FPS (rAF), frame p50/p95/p99/max, jank frames >16.7ms, long tasks >50ms, input-latency estimate (input→paint), frame-budget % (CPU/GPU proxy), JS heap used + heap Δ (leak signal, Chrome/Edge only), stroke throughput, point throughput, ops/sec, long-session degradation %, score, plus per-category time breakdown.
+- History is kept in the browser (localStorage), version-wise, with note, all scores, and improvement % vs previous run. Export/import JSON to share or back up history.
 - No auto-update, no auto-compare service — you maintain cases and versions manually.
 
 ## Backend note
 
-Native AnyInk is a Windows/WPF app and cannot run inside a browser, so tests run as Canvas simulation of AnyInk-style draw/erase work on the visitor's device. Compare runs on the same device with the same cases. To connect the real backend later, AnyInk would need a local HTTP/WebSocket test endpoint that this page can call.
+Native AnyInk is a Windows/WPF app and cannot run inside a browser, so tests run as Canvas simulation of AnyInk-style vector draw/erase work on the visitor's device. CPU/GPU and input-latency figures are browser proxies/estimates and are labelled as such in the page. Compare runs on the same device with the same cases. To connect the real backend later, AnyInk would need a local HTTP/WebSocket test endpoint that this page can call.
 
 ## Maintain
 
