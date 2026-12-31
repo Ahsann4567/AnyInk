@@ -37,10 +37,14 @@ public static class InkSupersample
     /// <summary>Supersample factor by render tier. Tier 0 (software
     /// rendering, weak PC) returns 1 = no bitmap at all, keep the
     /// existing vector path exactly; partial GPU gets 2x, full GPU
-    /// 3x. Lightweight first: never tax a weak board PC.</summary>
-    public static double FactorForTier(int tier) => 3.0;
-    // Trial3: one fixed factor on every PC (Note-style, no
-    // tier quality scaling). Tier kept for call compatibility.
+    /// 3x. Lightweight first: never tax a weak board PC. Tier
+    /// values below 0 are treated as Tier 0 (software).</summary>
+    public static double FactorForTier(int tier) => tier switch
+    {
+        <= 0 => 1.0,
+        1 => 2.0,
+        _ => 3.0,
+    };
 
     /// <summary>Tier factor capped by the hardware profile
     /// (HardwareProfile): a weak PC reporting Tier 2 (UHD iGPU,

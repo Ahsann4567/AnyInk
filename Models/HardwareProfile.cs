@@ -48,14 +48,13 @@ public sealed record HardwareProfile
 
     public required bool IsWeak { get; init; }
     /// <summary>Real measured weakness (audit fix
-    /// 2026-12-27): IsWeak is always false on the one-path
-    /// quality path, which silently disabled crash-safety
-    /// rules that keyed on it (PPTX image downscale, GC heap
-    /// cap, prefetch preview budget). MeasuredWeak carries
-    /// the honest hardware measurement for those safety
-    /// rules ONLY — it never selects quality, budgets or
-    /// timing. RAM-based: known RAM at/below the weak
-    /// thresholds (see IsWeakHardware's RAM clauses).</summary>
+    /// 2026-12-27): RAM-based, for crash-safety rules ONLY
+    /// (PPTX image downscale, GC heap cap, prefetch preview
+    /// budget). IsWeak is now the honest tier+RAM+cores
+    /// signal again and selects quality, budgets and timing;
+    /// MeasuredWeak stays the narrower RAM-only signal so
+    /// the crash-safety rules keep exactly the inputs they
+    /// were audited against.</summary>
     public bool MeasuredWeak { get; init; }
 
     /// <summary>RAM weakness alone (no tier/core clauses):
@@ -128,8 +127,11 @@ public sealed record HardwareProfile
     /// neighbour bitmaps competing with the hand.</summary>
     public bool PrefetchNextPreviewOnly { get; init; }
     /// <summary>Byte budget for retained thumbnail bitmaps (LRU
-    /// eviction beyond this; visible/current pinned).</summary>
-    public long ThumbnailByteBudget { get; init; } = 64L * 1024 * 1024;
+    /// eviction beyond this; visible/current pinned). Single
+    /// source of truth is CacheCleanupLogic.ThumbnailBudget
+    /// (24 MiB); this mirrors it so the panel loader never
+    /// loads thumbs the cleanup planner immediately evicts.</summary>
+    public long ThumbnailByteBudget { get; init; } = 24L * 1024 * 1024;
 
     // ----- Thumbnails -----
     public required double ThumbnailTargetWidthPx { get; init; }
@@ -197,16 +199,26 @@ public sealed record HardwareProfile
         !IsWeakHardware(tier, ramBytes, logicalCores)
         && (isX86 || (ramBytes > 0 && ramBytes <= 10 * GiB));
 
-    /// <summary>One optimized path for every PC (2026-12-27,
-    /// AhsAn: no low-end/high-end mode). Measured RAM/GPU/panel
-    /// are kept for diagnostics only and never select quality,
-    /// budgets or timing. Values are chosen so a weak board
-    /// (4 GB, 128 MB iGPU, 4K panel) runs smoothly; a high-end
-    /// PC benefits from its hardware naturally on the same
-    /// path. Machine-dependent figures are crash-safety only
-    /// (MeasuredWeak): PPTX image downscale, GC heap cap
-    /// (30% of RAM when RAM-weak, at most 1 GiB x86) and the
-    /// prefetch preview budget — never a quality mode.</summary>
+    /// <summary>Hardware-tiered profile (CPU-only re-baseline
+    /// 2026-12-31): IsWeak/IsMid are computed from tier + RAM +
+    /// cores (IsWeakHardware/IsMidHardware) and select quality,
+    /// budgets and timing, as the class header describes. The
+    /// 2026-12-27 one-path override (IsWeak/IsMid hard-coded
+    /// false, strong values for every PC) is removed: a 4 GB
+    /// Tier 2 UHD board is weak and gets vector-only ink
+    /// (supersample cap 1), Linear page scaling, no neighbour
+    /// prefetch and smaller page/thumbnail budgets. The strong
+    /// profile reproduces every previous constant exactly, so
+    /// a strong PC behaves as before. Mid (8 GB Tier 2, or any
+    /// x86 process) currently keeps the strong values — no
+    /// mid-specific constants survive in the codebase to
+    /// restore, so IsMid is computed honestly but changes
+    /// only the diagnostic label for now. Machine-dependent
+    /// figures that stay crash-safety only (MeasuredWeak):
+    /// PPTX image downscale, GC heap cap (30% of RAM when
+    /// RAM-weak, at most 1 GiB x86) and the prefetch preview
+    /// budget. Unknown RAM/cores never make a machine weak
+    /// by themselves (fail-open to strong).</summary>
     public static HardwareProfile For(int tier, long ramBytes,
                                       int logicalCores,
                                       bool isX86 = false,
@@ -215,10 +227,14 @@ public sealed record HardwareProfile
                                       double dpiScale = 1,
                                       string gpuSource = "",
                                       int displayWidthPx = 0,
-                                      int displayHeightPx = 0) =>
-        new()
+                                      int displayHeightPx = 0)
+    {
+        bool weak = IsWeakHardware(tier, ramBytes, logicalCores);
+        bool mid = IsMidHardware(tier, ramBytes, logicalCores,
+                                 isX86);
+        return new()
         {
-            IsWeak = false, IsMid = false, IsX86 = isX86,
+            IsWeak = weak, IsMid = mid, IsX86 = isX86,
             MeasuredWeak = IsRamWeak(tier, ramBytes),
             Tier = tier, RamBytes = ramBytes,
             LogicalCores = logicalCores,
@@ -229,37 +245,56 @@ public sealed record HardwareProfile
             DisplayHeightPx = displayHeightPx,
             DisplayDpiScale = double.IsFinite(dpiScale) && dpiScale > 0
                 ? dpiScale : 1,
-            // Ink: smooth grayscale-AA vector geometry, 3x
-            // supersample polish on Tier 2 (trial restore;
-            // 2x read as RGB pixels on the UHD board).
-            InkSupersampleFactorCap = 3.0,
-            InkBitmapBudgetPixels = 12_000_000,
-            // Linear while interacting, HighQuality once settled,
-            // on every PC (RenderPolicy).
-            PageScalingAlwaysLinear = false,
+            // Ink: weak = vector-only committed ink (cap 1,
+            // no bitmap to rasterise, upload or Fant-downscale
+            // per pan frame); strong keeps the 3x polish.
+            InkSupersampleFactorCap = weak ? 1.0 : 3.0,
+            // No bitmaps are ever made at cap 1, so the weak
+            // budget is 0 by construction; strong keeps 12 Mpx.
+            InkBitmapBudgetPixels = weak ? 0 : 12_000_000,
+            // Weak stays Linear even when settled (RenderPolicy).
+            PageScalingAlwaysLinear = weak,
             // Shadow blur / dock animation re-raster cost with no
             // teaching value: off everywhere, same look for all.
             ShadowsEnabled = false,
             AnimationsEnabled = false,
             ToolbarCacheMaxScale = 1.0,
-            // Page bitmap hard cap 8 Mpx (~32 MB) identical rule
-            // for all: crash/memory safety, covers fit-width A4.
+            // Page bitmap hard cap: strong 8 Mpx (~32 MB) as
+            // before; weak 6 Mpx (~24 MB) with a 2100 px width
+            // cap, so a fit-width A4 page on a 1920 board stays
+            // ~225 DPI and deep zoom stops at ~250 DPI instead
+            // of ~420 — one page bitmap stays ~24 MB worst case.
             PageRenderOvershoot = 1.0,
-            PageRenderMaxWidthPx = 4200,
-            PageRenderMaxPixels = 8_000_000,
-            PageRenderMaxDpi = 300,
-            PrefetchNeighbors = true,
+            PageRenderMaxWidthPx = weak ? 2100 : 4200,
+            PageRenderMaxPixels = weak ? 6_000_000 : 8_000_000,
+            PageRenderMaxDpi = weak ? 275 : 300,
+            // Weak: no neighbour prefetch — two extra page
+            // bitmaps plus PDFium renders competing with the
+            // hand; the next page still renders in the
+            // background on demand while the current slide
+            // stays up.
+            PrefetchNeighbors = !weak,
             PrefetchNextPreviewOnly =
                 IsRamWeak(tier, ramBytes),
-            ThumbnailByteBudget = 48L * 1024 * 1024,
-            ThumbnailTargetWidthPx = 200,
-            ThumbnailMaxPerLoad = 300,
+            // Thumbnail budgets are the planner's
+            // (CacheCleanupLogic.ThumbnailBudget: 24 MiB /
+            // 150) — the single source of truth, so the panel
+            // loader never loads thumbs the cleanup planner
+            // immediately evicts again.
+            ThumbnailByteBudget = 24L * 1024 * 1024,
+            // Weak thumbs render 160 px wide (ThumbnailDpi
+            // clamps 12-90 DPI there); strong keeps 200 px.
+            ThumbnailTargetWidthPx = weak ? 160 : 200,
+            ThumbnailMaxPerLoad = 150,
             ThumbnailBatchYieldEvery = 12,
             ThumbnailBatchYieldMs = 25,
             SupersampleUpgradeDelayMs = 250,
             SupersampleUpgradeBatch = 2,
             SupersampleUpgradeBatchDelayMs = 120,
-            // Changed-only autosave, one timing for all.
+            // Changed-only autosave, one timing for all (the
+            // weak profile's "clone less often" trade has no
+            // surviving concrete values in the codebase, so no
+            // weak timing is invented here).
             AutosaveDelayMs = 1000,
             AutosaveMaxDelayMs = 6000,
             RenderDelayMs = 300,
@@ -277,6 +312,7 @@ public sealed record HardwareProfile
                            isX86 ? GiB : long.MaxValue)
                 : isX86 ? GiB : 0,
         };
+    }
 
     /// <summary>Effective supersample factor: the tier's factor
     /// capped by this profile (weak Tier 2 = 1, vector-only).</summary>
@@ -327,7 +363,12 @@ public sealed record HardwareProfile
         if (!double.IsFinite(pageWidthPt) || pageWidthPt <= 0)
             return 24;
         double dpi = ThumbnailTargetWidthPx / pageWidthPt * 72;
-        return (int)Math.Clamp(dpi, 24, 150);
+        // Weak uses its own 160 px target (set in For) and the
+        // 12-90 clamp from the doc above, so an A4 thumb is
+        // ~157x222 instead of ~198x280+.
+        return IsWeak
+            ? (int)Math.Clamp(dpi, 12, 90)
+            : (int)Math.Clamp(dpi, 24, 150);
     }
 
     /// <summary>One-line diagnostic for the startup log / About,
@@ -340,7 +381,8 @@ public sealed record HardwareProfile
         string cores = LogicalCores > 0
             ? $"{LogicalCores} logical cores"
             : "cores unknown";
-        return $"Tier {Tier}, {ram}, {cores} -> one-path"
+        return $"Tier {Tier}, {ram}, {cores} -> " +
+               (IsWeak ? "weak" : IsMid ? "mid" : "strong")
                + (IsX86 ? ", x86" : "")
                + (GpuMemoryBytes > 0
                     ? $", gpu={GpuMemoryBytes / (1024 * 1024)}MiB"

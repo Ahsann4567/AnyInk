@@ -320,7 +320,13 @@ public partial class MainWindow
         _diagnosticsOn = settings.DiagnosticsEnabled;
         _prefetchEnabled = settings.PrefetchEnabled;
         _inkPolish = true; // fixed path
-        _d3dInk = true; // fixed path, saved value ignored
+        // Honour the saved setting (default OFF in
+        // InkSettingsStore): D3D wet ink is opt-in, and
+        // D3DInkLogic.Decide also refuses Tier 0, so a
+        // CPU-only class PC never attempts a D3D device.
+        // No Settings UI toggle exists yet — the value can
+        // only be changed in the settings file for now.
+        _d3dInk = settings.D3DInkEnabled;
         _boardTypeMode = settings.BoardTypeMode;
         ApplyBoardTypeMode();
         _themeMode = ThemeModule.Parse(settings.ThemeMode);

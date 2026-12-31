@@ -18,10 +18,15 @@ namespace AhsAnnotate.Controls;
 // (policy in D3DInkLogic.Decide, logged once per stroke).
 public sealed partial class PageCanvas
 {
-    /// <summary>Own D3D ink surface: THE fixed path on every
-    /// PC (trial3, Note-style). Not a user option; automatic
-    /// WPF fallback only on device failure.</summary>
-    public bool D3DInkEnabled { get; set; } = true;
+    /// <summary>Own D3D ink surface: opt-in via the saved
+    /// D3DInkEnabled setting (default Off, InkSettingsStore)
+    /// and only on hardware rendering (Tier 1+); Tier 0 and
+    /// a disabled setting both stay on the WPF path
+    /// (D3DInkLogic.Decide). Automatic WPF fallback only on
+    /// device failure. Default false here too, matching the
+    /// setting, so a canvas used before MainWindow applies
+    /// the saved value never attempts D3D on its own.</summary>
+    public bool D3DInkEnabled { get; set; } = false;
 
     private static ID3DInkService? _d3dSvc;
     private static ID3DInkService D3DSvc =>

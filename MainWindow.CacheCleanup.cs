@@ -9,8 +9,9 @@ namespace AhsAnnotate;
 ///
 /// Pre-cache is retained exactly as before (neighbour prefetch,
 /// page bitmap window, preview cache, thumbnail cache — slide
-/// change stays an instant swap). A 60 s Background-priority
-/// timer trims those caches to the CacheCleanupLogic budgets
+/// change stays an instant swap). A 30 s Background-priority
+/// timer (CacheCleanupLogic.TimerIntervalMs; first run 90 s)
+/// trims those caches to the CacheCleanupLogic budgets
 /// (bytes/count/age, one path on every PC): it defers while
 /// ink is active (WetInk defer policy, so writing is never
 /// blocked), never evicts the current/neighbour pages needed

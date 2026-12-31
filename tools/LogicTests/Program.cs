@@ -1830,14 +1830,15 @@ Check(RenderPolicy.Label(2) == "Graphics: GPU accelerated (Tier 2)" &&
       RenderPolicy.Label(1) == "Graphics: Partial GPU acceleration (Tier 1)" &&
       RenderPolicy.Label(0) == "Graphics: Software rendering (Tier 0)",
       "about graphics label per tier");
-Check(RenderPolicy.ScalingFor(2, interacting: true) == PageScaling.HighQuality &&
+Check(RenderPolicy.ScalingFor(2, interacting: true) == PageScaling.Linear &&
       RenderPolicy.ScalingFor(2, interacting: false) == PageScaling.HighQuality &&
-      RenderPolicy.ScalingFor(1, interacting: true) == PageScaling.HighQuality &&
-      RenderPolicy.ScalingFor(1, interacting: false) == PageScaling.HighQuality,
-      "trial9: fixed HighQuality scaling, no settle swap (blink)");
-Check(RenderPolicy.ScalingFor(0, interacting: true) == PageScaling.HighQuality &&
-      RenderPolicy.ScalingFor(0, interacting: false) == PageScaling.HighQuality,
-      "onepath: Tier 0 same fixed HighQuality");
+      RenderPolicy.ScalingFor(1, interacting: true) == PageScaling.Linear &&
+      RenderPolicy.ScalingFor(1, interacting: false) == PageScaling.HighQuality &&
+      RenderPolicy.ScalingFor(2, interacting: false, alwaysLinear: true) == PageScaling.Linear,
+      "cpu-only: Linear while interacting, HighQuality only settled on Tier 1+");
+Check(RenderPolicy.ScalingFor(0, interacting: true) == PageScaling.Linear &&
+      RenderPolicy.ScalingFor(0, interacting: false) == PageScaling.Linear,
+      "cpu-only: Tier 0 stays Linear always");
 Check(!RenderPolicy.ToolbarShadowEnabled(2) &&
       !RenderPolicy.ToolbarShadowEnabled(1) &&
       !RenderPolicy.ToolbarShadowEnabled(0),
@@ -1851,9 +1852,9 @@ Eq(RenderPolicy.CacheRenderAtScale(0), 1, "cache scale zero-safe");
 // ----- v0.7.16 supersampled ink rasterisation -----
 Check(InkSupersample.FactorForTier(2) == 3 && InkSupersample.FactorForTier(3) == 3,
       "trial supersample: Tier 2 back to 3x");
-Check(InkSupersample.FactorForTier(1) == 3
-      && InkSupersample.FactorForTier(0) == 3,
-      "trial3 supersample: fixed 3x every PC, no tier scaling");
+Check(InkSupersample.FactorForTier(1) == 2
+      && InkSupersample.FactorForTier(0) == 1,
+      "cpu-only supersample: Tier 1 2x, Tier 0 vector-only (1x)");
 {
     // Typical board stroke: 200x40 pt at Fit-Width scale ~3.2, DPI 1.
     var plan = InkSupersample.PlanFor(200, 40, 3.2, tier: 2);
@@ -1862,10 +1863,10 @@ Check(InkSupersample.FactorForTier(1) == 3
     Check(Math.Abs(plan.EffectiveFactor - 3.0) < 0.01,
           "trial supersample: effective factor 3 at board scale");
     var plan1 = InkSupersample.PlanFor(200, 40, 3.2, tier: 1);
-    Check(plan1.UseBitmap && Math.Abs(plan1.EffectiveFactor - 3.0) < 0.01,
-          "trial3 supersample: fixed 3x on partial GPU too");
-    Check(InkSupersample.PlanFor(200, 40, 3.2, tier: 0).UseBitmap,
-          "onepath supersample: Tier 0 same bitmap plan");
+    Check(plan1.UseBitmap && Math.Abs(plan1.EffectiveFactor - 2.0) < 0.01,
+          "cpu-only supersample: 2x on partial GPU");
+    Check(!InkSupersample.PlanFor(200, 40, 3.2, tier: 0).UseBitmap,
+          "cpu-only supersample: Tier 0 stays vector, no bitmap");
     // Page-spanning stroke at high zoom: caps bound the bitmap.
     var huge = InkSupersample.PlanFor(595, 842, 9.0, tier: 2);
     Check(huge.Pixels <= InkSupersample.MaxBitmapPixels
@@ -1882,7 +1883,7 @@ Check(InkSupersample.FactorForTier(1) == 3
     // Tiny dot still supersamples (instant-ink dot edge smooth).
     var dot = InkSupersample.PlanFor(3, 3, 3.2, tier: 2);
     Check(dot.UseBitmap && dot.PixelWidth >= 19,
-          "onepath supersample: tiny dot bitmap still 2x");
+          "supersample: tiny dot bitmap still supersampled");
 }
 Check(!InkSupersample.NeedsReRender(3.2, 3.2)
       && !InkSupersample.NeedsReRender(3.2, 3.9)
@@ -3275,8 +3276,8 @@ Check(CompassGesture.DecideRelease(
     long GiB = HardwareProfile.GiB;
     var weak = HardwareProfile.For(tier: 2, ramBytes: 4 * GiB, logicalCores: 8);
     var strong = HardwareProfile.For(tier: 2, ramBytes: 16 * GiB, logicalCores: 20);
-    Check(!weak.IsWeak && !strong.IsWeak && !weak.IsMid && !strong.IsMid,
-          "onepath: 4GB and 16GB get the same single path, no mode");
+    Check(weak.IsWeak && !strong.IsWeak && !weak.IsMid && !strong.IsMid,
+          "cpu-only: 4GB Tier 2 is weak, 16GB Tier 2 is strong, neither is mid");
     Check(HardwareProfile.IsWeakHardware(2, 6 * GiB, 8)
           && !HardwareProfile.IsWeakHardware(2, 6 * GiB + 1, 8),
           "profile: RAM threshold is 6 GiB on Tier 2");
@@ -3293,39 +3294,40 @@ Check(CompassGesture.DecideRelease(
           && HardwareProfile.IsWeakHardware(0, 0, 0),
           "profile: unknown RAM/cores fail open to strong");
     // Weak: vector-only ink, Linear page, no shadow/animation.
-    Check(weak.InkSupersampleFactor(2) == 3.0
-          && weak.InkBitmapBudgetPixels == 12_000_000
-          && InkSupersample.PlanFor(200, 40, 3.2, 2,
+    Check(weak.InkSupersampleFactor(2) == 1.0
+          && weak.InkBitmapBudgetPixels == 0
+          && !InkSupersample.PlanFor(200, 40, 3.2, 2,
                  weak.InkSupersampleFactorCap).UseBitmap
-          && weak.InkSupersampleFactor(0) == 3.0,
-          "trial: 3x Tier2 supersample, small budget");
+          && weak.InkSupersampleFactor(0) == 1.0,
+          "cpu-only: weak vector-only ink, no ink bitmap budget");
     Check(RenderPolicy.ScalingFor(2, interacting: false,
-              weak.PageScalingAlwaysLinear) == PageScaling.HighQuality
+              weak.PageScalingAlwaysLinear) == PageScaling.Linear
           && RenderPolicy.ScalingFor(2, interacting: true,
-              weak.PageScalingAlwaysLinear) == PageScaling.HighQuality
+              weak.PageScalingAlwaysLinear) == PageScaling.Linear
           && !RenderPolicy.ToolbarShadowEnabled(2, weak.IsWeak)
           && !weak.ShadowsEnabled && !weak.AnimationsEnabled
-          && weak.PrefetchNeighbors && weak.PrefetchNextPreviewOnly
+          && weak.PageScalingAlwaysLinear
+          && !weak.PrefetchNeighbors && weak.PrefetchNextPreviewOnly
           && !strong.PrefetchNextPreviewOnly,
-          "audit: RAM-weak prefetch preview-only, quality same");
+          "cpu-only: weak Linear always, no neighbour prefetch, preview-only next");
     Eq(RenderPolicy.CacheRenderAtScale(1.5, weak.ToolbarCacheMaxScale), 1,
        "weak: toolbar cache RenderAtScale capped at 1");
     Check(weak.SupersampleUpgradeDelayMs == 250
           && weak.SupersampleUpgradeBatch == 2
           && weak.AutosaveDelayMs == 1000 && weak.AutosaveMaxDelayMs == 6000
-          && weak.ThumbnailMaxPerLoad == 300
+          && weak.ThumbnailMaxPerLoad == 150
           && weak.EraseBudgetScale == 0.85,
-          "onepath: deferred work/autosave timing identical for all");
+          "cpu-only: deferred work/autosave timing identical for all");
     Check(weak.GcHeapHardLimitBytes == 4 * GiB * 30 / 100
           && strong.GcHeapHardLimitBytes == 0
           && HardwareProfile.For(0, 0, 8).GcHeapHardLimitBytes == 0,
           "audit: GC cap only on measured RAM weakness/x86");
     Check(weak.MeasuredWeak && !strong.MeasuredWeak
-          && !weak.IsWeak && !strong.IsWeak
+          && weak.IsWeak && !strong.IsWeak
           && HardwareProfile.IsRamWeak(1, 8 * GiB)
           && !HardwareProfile.IsRamWeak(2, 8 * GiB)
           && !HardwareProfile.IsRamWeak(2, 0),
-          "audit: MeasuredWeak honest, quality IsWeak stays false");
+          "cpu-only: MeasuredWeak honest (RAM-only), IsWeak tiered");
     // Strong: every pre-profile constant, verbatim.
     Check(strong.InkSupersampleFactor(2) == 3.0
           && strong.InkBitmapBudgetPixels == 12_000_000
@@ -3337,7 +3339,7 @@ Check(CompassGesture.DecideRelease(
           && strong.PageRenderMaxPixels == 8_000_000
           && strong.PageRenderMaxDpi == 300
           && strong.ThumbnailTargetWidthPx == 200
-          && strong.ThumbnailMaxPerLoad == 300
+          && strong.ThumbnailMaxPerLoad == 150
           && strong.SupersampleUpgradeDelayMs == 250
           && strong.SupersampleUpgradeBatch == 2
           && strong.AutosaveDelayMs == 1000
@@ -3346,21 +3348,19 @@ Check(CompassGesture.DecideRelease(
           && strong.GlassSampleThrottleMs == 600
           && strong.ClockSampleThrottleMs == 400
           && strong.EraseBudgetScale == 0.85
-          && strong.InkBitmapBudgetPixels == weak.InkBitmapBudgetPixels
-          && strong.PageRenderMaxPixels == weak.PageRenderMaxPixels
           && strong.AutosaveDelayMs == weak.AutosaveDelayMs
           && strong.ThumbnailByteBudget == weak.ThumbnailByteBudget,
-          "onepath: identical quality/budgets/timing weak and strong");
+          "cpu-only: strong keeps every pre-profile constant verbatim");
     var mid = HardwareProfile.For(2, 8 * GiB, 8);
     var mid86 = HardwareProfile.For(2, 16 * GiB, 20, isX86: true);
-    Check(!mid.IsMid && !mid.IsWeak && mid.PageRenderMaxPixels == 8_000_000
+    Check(mid.IsMid && !mid.IsWeak && mid.PageRenderMaxPixels == 8_000_000
           && mid.InkSupersampleFactorCap == 3.0
-          && mid.ThumbnailByteBudget == 48L * 1024 * 1024,
-          "onepath: 8GB Tier2 same path, no mid mode");
-    Check(!mid86.IsMid && mid86.GcHeapHardLimitBytes == GiB
-          && strong.ThumbnailByteBudget == 48L * 1024 * 1024
-          && weak.ThumbnailByteBudget == 48L * 1024 * 1024,
-          "onepath: x86 GC safety cap only; thumbnail budget same");
+          && mid.ThumbnailByteBudget == 24L * 1024 * 1024,
+          "cpu-only: 8GB Tier2 is mid, keeps strong budgets");
+    Check(mid86.IsMid && mid86.GcHeapHardLimitBytes == GiB
+          && strong.ThumbnailByteBudget == 24L * 1024 * 1024
+          && weak.ThumbnailByteBudget == 24L * 1024 * 1024,
+          "cpu-only: x86 is mid, GC safety cap only; thumbnail budget same");
     var tel = new FrameTelemetry(100);
     for (int i = 1; i <= 100; i++) tel.Record(i);
     tel.Record(double.NaN); tel.Record(-5);
@@ -3372,17 +3372,17 @@ Check(CompassGesture.DecideRelease(
     Check(strong.PageRenderDpi(595, 842, fit, 1.0) == 225
           && weak.PageRenderDpi(595, 842, fit, 1.0) == 225,
           "page DPI fit-width A4: strong 225, weak 225");
-    Check(strong.PageRenderDpi(595, 842, 10, 1.0)
-             == weak.PageRenderDpi(595, 842, 10, 1.0),
-          "onepath: page DPI deep zoom identical weak and strong");
+    Check(strong.PageRenderDpi(595, 842, 10, 1.0) == 250
+          && weak.PageRenderDpi(595, 842, 10, 1.0) == 150,
+          "cpu-only: page DPI deep zoom capped lower on weak");
     Check(strong.PageRenderDpi(0, 842, fit, 1.0) == 150
           && weak.PageRenderDpi(double.NaN, 842, fit, 1.0) == 150,
           "page DPI degenerate input safe");
     // Thumbnails.
-    Check(strong.ThumbnailDpi(595) == weak.ThumbnailDpi(595)
-          && strong.ThumbnailDpi(960) == weak.ThumbnailDpi(960)
-          && strong.ThumbnailDpi(100) == weak.ThumbnailDpi(100),
-          "onepath: thumbnail DPI identical weak and strong");
+    Check(strong.ThumbnailDpi(595) == 24 && weak.ThumbnailDpi(595) == 19
+          && strong.ThumbnailDpi(960) == 24 && weak.ThumbnailDpi(960) == 12
+          && strong.ThumbnailDpi(100) == 144 && weak.ThumbnailDpi(100) == 90,
+          "cpu-only: thumbnail DPI lower on weak (160px target, 12-90 clamp)");
     // Erase budget scale + factor cap guards.
     Eq(EraseBudgetPolicy.BudgetMs(2, false, 16.7, 0.75),
        EraseBudgetPolicy.BudgetMs(2, false, 16.7) * 0.75,
@@ -3396,7 +3396,7 @@ Check(CompassGesture.DecideRelease(
     Check(InkSupersample.EffectiveFactor(2, 1.0) == 1.0
           && InkSupersample.EffectiveFactor(2, 1.5) == 1.5
           && InkSupersample.EffectiveFactor(2, double.NaN) == 3.0
-          && InkSupersample.EffectiveFactor(0, 3.0) == 3.0,
+          && InkSupersample.EffectiveFactor(0, 3.0) == 1.0,
           "supersample effective factor = min(tier, cap), guarded");
     Check(weak.ShapePreviewImmediate && strong.ShapePreviewImmediate,
           "shape preview immediate on weak and strong, never deferred");
@@ -3441,9 +3441,9 @@ Check(CompassGesture.DecideRelease(
           && ShapePreviewLogic.ShouldRecognize(70, 0, 8, 4)
           && !ShapePreviewLogic.ShouldRecognize(1000, 0, 3, 0),
           "intelligent preview: recognition cadence, path unthrottled");
-    Check(weak.Describe().Contains("one-path")
-          && strong.Describe().Contains("one-path"),
-          "onepath: describe shows one-path on every PC");
+    Check(weak.Describe().Contains("-> weak")
+          && strong.Describe().Contains("-> strong"),
+          "cpu-only: describe shows the tiered profile");
 }
 
 // ----- Weak-PC shape preview + tool tap (v1.0.5 report) -----
@@ -6920,20 +6920,23 @@ Check(new InkSettings { ThumbEraserEnabled = true,
         "boardfix: cache dpi tolerance keeps reverse swipe");
 }
 {
-    // OnePath: GPU/panel/RAM never select quality.
+    // CPU-only re-baseline: GPU/panel/RAM DO select quality now.
     long GiB2=HardwareProfile.GiB, MiB2=1024L*1024;
     var board=HardwareProfile.For(2,64*GiB2,16,false,128*MiB2,3840L*2160,3);
     var pc=HardwareProfile.For(2,64*GiB2,16,false,6*GiB2,1920L*1080,1);
     var tiny=HardwareProfile.For(0,4*GiB2,2,true,0,3840L*2160,3);
-    Check(board.InkSupersampleFactorCap==pc.InkSupersampleFactorCap
-          && board.PageRenderMaxPixels==pc.PageRenderMaxPixels
+    Check(board.InkSupersampleFactorCap==3.0
+          && pc.InkSupersampleFactorCap==1.0
+          && tiny.InkSupersampleFactorCap==1.0
+          && board.PageRenderMaxPixels==8_000_000
+          && pc.PageRenderMaxPixels==6_000_000
+          && tiny.PageRenderMaxPixels==6_000_000
           && board.AutosaveDelayMs==pc.AutosaveDelayMs
           && board.ShadowsEnabled==pc.ShadowsEnabled
-          && tiny.InkSupersampleFactorCap==pc.InkSupersampleFactorCap
-          && tiny.PageRenderMaxPixels==pc.PageRenderMaxPixels
-          && board.Describe().Contains("one-path")
-          && pc.Describe().Contains("one-path"),
-        "onepath: 128MiB 4K board, 6GB GPU PC, tiny PC identical path");
+          && board.Describe().Contains("-> strong")
+          && pc.Describe().Contains("-> weak")
+          && tiny.Describe().Contains("-> weak"),
+        "cpu-only: 128MiB 4K board strong, 6GB GPU PC and tiny PC weak");
     // Two-finger combine guard.
     Check(AdaptiveBoardPolicy.IsStrokeJump(200,0,0.67)
           && !AdaptiveBoardPolicy.IsStrokeJump(10,0,0.67),

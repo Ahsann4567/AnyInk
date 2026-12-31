@@ -12,8 +12,9 @@ namespace AhsAnnotate.Models;
 /// window (previous/current/next, ±2 landscape), the preview
 /// cache (±2) and the thumbnail byte-budget eviction while the
 /// panel loads. What this adds: one pure eviction planner with
-/// byte/count/age budgets per cache, run by a 60 s idle timer
-/// that defers while ink is active
+/// byte/count/age budgets per cache, run by a 30 s idle timer
+/// (TimerIntervalMs; first run 90 s) that defers while ink is
+/// active
 /// (WetInkSegmentLogic.ShouldDeferUiWork, CacheCleanup kind),
 /// never evicts the current/neighbour pages needed for an
 /// instant slide change, and logs runs/evictions/bytes
@@ -22,7 +23,13 @@ namespace AhsAnnotate.Models;
 /// autosaves are never touched).
 ///
 /// One path on every PC (item 1): budgets are identical
-/// constants, never selected by hardware profile. Pure logic,
+/// constants, never selected by hardware profile. They are
+/// also the single source of truth for the cache sizes:
+/// HardwareProfile mirrors the thumbnail numbers
+/// (ThumbnailByteBudget 24 MiB, ThumbnailMaxPerLoad 150)
+/// instead of keeping its own 48 MiB / 300, so the panel
+/// loader never loads entries this planner immediately
+/// evicts again. Pure logic,
 /// no WPF/IO: LogicTests cover it; the Foundation
 /// ICacheCleanupService and MainWindow apply the plan.
 /// </summary>
@@ -83,27 +90,37 @@ public static class CacheCleanupLogic
     public const int LogEveryRuns = 10;
 
     /// <summary>Page bitmaps: one bitmap is capped at 8 Mpx
-    /// (~32 MiB, HardwareProfile) and the retained window is
-    /// at most 5 pages (landscape ±2), so 128 MiB / 5 entries
-    /// keeps the whole instant-change window while trimming
-    /// anything the window logic missed. Unpinned pages older
-    /// than 10 minutes go even under budget (stale lesson).</summary>
+    /// (~32 MiB, HardwareProfile; weak PCs 6 Mpx / ~24 MiB)
+    /// and the retained window is at most 5 pages (landscape
+    /// ±2). The budget is 64 MiB / 3 entries: it trims
+    /// anything the window logic missed, but pinned entries
+    /// (current ± radius) are never evicted, so a full pinned
+    /// window can exceed the byte budget by design — the
+    /// caller logs the over-budget remainder instead of
+    /// evicting a neighbour an instant slide change needs.
+    /// Unpinned pages older than 10 minutes go even under
+    /// budget (stale lesson).</summary>
     public static CacheBudget PageBudget => new(
         MaxBytes: 64 * MiB, MaxCount: 3,
         MaxAge: TimeSpan.FromMinutes(10), ProtectedRadius: 2);
 
     /// <summary>Preview bitmaps: cheap neighbour flips, at most
-    /// the ±2 window (4 neighbours), 32 MiB, 5 minutes.</summary>
+    /// the ±2 window (4 neighbours), 16 MiB / 2 entries,
+    /// 5 minutes. Pinned previews (current ±2) are never
+    /// evicted, so the pinned window can exceed the budget
+    /// the same way as pages; the remainder is logged.</summary>
     public static CacheBudget PreviewBudget => new(
         MaxBytes: 16 * MiB, MaxCount: 2,
         MaxAge: TimeSpan.FromMinutes(5), ProtectedRadius: 2);
 
-    /// <summary>Thumbnails: the existing 48 MiB byte budget
-    /// (HardwareProfile.ThumbnailByteBudget, one-path value),
-    /// at most 300 retained (ThumbnailMaxPerLoad), unpinned
-    /// older than 15 minutes evicted. Current ±2 always
-    /// pinned; the caller widens the pin while the panel is
-    /// open so visible thumbs never blank under the teacher.</summary>
+    /// <summary>Thumbnails: 24 MiB byte budget (mirrored in
+    /// HardwareProfile.ThumbnailByteBudget, the single source
+    /// of truth — the panel loader caps at the same 24 MiB),
+    /// at most 150 retained (HardwareProfile.
+    /// ThumbnailMaxPerLoad), unpinned older than 15 minutes
+    /// evicted. Current ±2 always pinned; the caller widens
+    /// the pin while the panel is open so visible thumbs never
+    /// blank under the teacher.</summary>
     public static CacheBudget ThumbnailBudget => new(
         MaxBytes: 24 * MiB, MaxCount: 150,
         MaxAge: TimeSpan.FromMinutes(15), ProtectedRadius: 2);

@@ -148,6 +148,11 @@ public sealed partial class PageCanvas : FrameworkElement
             // a live mouse/stylus Draw/Shape/Erase/Laser drag
             // exactly as lift would (TS-01/TS-05/TS-08).
             ResetTouchInput(commitLive: true);
+            // Merge of fix-B (TS-10/TS-22): clear the D3D wet
+            // layer after the drag is finished, so no stale D3D
+            // texture survives into the new tool. Null-safe:
+            // ClearD3DInk returns early when _d3dSurface is null.
+            ClearD3DInk();
         }
     }
     public string CurrentColor { get; set; } = "#FFDC2626";

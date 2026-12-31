@@ -1328,7 +1328,8 @@ public partial class MainWindow : Window
     }
 
     /// <summary>Thumbnail byte-budget LRU: retained bitmaps are
-    /// capped per profile (one-path 48 MB); farthest-from-current
+    /// capped per profile (24 MB, CacheCleanupLogic planner
+    /// value); farthest-from-current
     /// evicted first, current ±2 pinned. Evicted thumbs keep
     /// their page-number label and reload on panel reopen
     /// (nearest first). Item 4: same planner as the timer
@@ -2824,9 +2825,10 @@ public partial class MainWindow : Window
         bool shift = (Keyboard.Modifiers & ModifierKeys.Shift) != 0;
         bool sliderFocused = Keyboard.FocusedElement is Slider;
         // Holding a destructive/toggle shortcut must not repeat it
-        // (Ctrl+Delete page after page, F11 parity, Ctrl+W tabs).
+        // (Ctrl+Delete page after page, F11 parity, Ctrl+W tabs,
+        // K cycling the movement lock over and over).
         if (e.IsRepeat && (ctrl || e.Key == Key.F11
-                || e.Key == Key.Delete)) return;
+                || e.Key == Key.Delete || e.Key == Key.K)) return;
 
         switch (e.Key)
         {
@@ -2862,6 +2864,18 @@ public partial class MainWindow : Window
             }
             case Key.E when ctrl && shift: ExportPdf_Click(this, e); break;
             case Key.E when !ctrl: SelectTool(ToolKind.Eraser); break;
+            // K cycles the page-movement lock (README): Free ->
+            // VerticalOnly -> Locked -> Free (MoveLockLogic.Next).
+            // Pressed in fullscreen it is a manual choice, so
+            // page swaps and fullscreen exit keep it instead of
+            // reapplying the page-orientation default.
+            case Key.K when !ctrl:
+                if (Canvas != null)
+                {
+                    SetLockMode(MoveLockLogic.Next(Canvas.LockMode));
+                    if (_fullscreen) _lockManualInFullscreen = true;
+                }
+                break;
             case Key.O when ctrl: Open_Click(this, e); break;
             case Key.S when ctrl && shift: _ = SaveProjectAsync(saveAs: true); break;
             case Key.S when ctrl: _ = SaveProjectAsync(saveAs: false); break;

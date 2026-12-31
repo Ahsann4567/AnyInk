@@ -55,13 +55,17 @@ public static class RenderPolicy
     /// bitmap is memory-bandwidth the weak iGPU does not have.</summary>
     public static PageScaling ScalingFor(int tier, bool interacting,
                                          bool alwaysLinear) =>
-        // Trial9 blink: Linear-while-writing -> HighQuality
-        // 250 ms after lift re-scaled the whole page under
-        // the ink = visible shudder/blink at pen lift.
-        // Note mould: one fixed path, no settle swap.
-        alwaysLinear
+        // Tier 0 stays Linear always; every tier stays Linear
+        // while interacting (pan/zoom/write/erase re-scale the
+        // huge page bitmap every frame). HighQuality only once
+        // settled on a capable tier. Trial9 note: the settle
+        // swap (Linear -> HighQuality 250 ms after lift) once
+        // caused a visible shudder at pen lift; if that blink
+        // returns on a board, the fix belongs in the settle
+        // timing/caller, not in forcing Fant during interaction.
+        alwaysLinear || tier <= 0 || interacting
             ? PageScaling.Linear
-            : PageScaling.HighQuality; // one-path: tier/interaction never decide
+            : PageScaling.HighQuality;
 
     /// <summary>Drop shadows are a per-frame blur raster; on Tier 0
     /// software rendering the toolbar shadow is dropped entirely.</summary>

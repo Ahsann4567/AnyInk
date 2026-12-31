@@ -6,9 +6,9 @@ namespace AhsAnnotate.Models;
 /// layer, not UI-thread recording). Pure logic, no WPF/native:
 /// LogicTests cover every decision here.
 ///
-/// Path decision, one path on every PC (item 1): the D3D
-/// surface is a presentation/recording layer for the SAME wet
-/// segments, never a quality tier. It runs only when the
+/// Path decision: the D3D surface is a presentation/
+/// recording layer for the SAME wet segments, never a
+/// quality tier. It runs only when the
 /// teacher turned it on in Settings (default Off until a board
 /// A/B verdict: this build cannot be GPU-verified on the Linux
 /// dev machine, so the proven WPF path stays the default),
@@ -50,14 +50,20 @@ public static class D3DInkLogic
                bool deviceFailed, bool multiTouchActive,
                bool screenOverlay = false)
     {
-        // Trial3 one fixed path (user order, Note-style): D3D
-        // is THE path on every PC — no settings option, no
-        // render-tier quality scaling. enabledInSettings /
-        // renderTier are accepted for call-site compatibility
-        // and deliberately ignored. Only an actual device
-        // failure (automatic fallback, not an option),
-        // multitouch writers and the screen overlay use WPF.
-        _ = enabledInSettings; _ = renderTier;
+        // Honour the setting and the render tier (header
+        // contract): D3D is opt-in (default Off in
+        // InkSettingsStore) and only on hardware rendering
+        // (Tier 1+). Tier 0 software rendering would make a
+        // D3D surface pointless and risky on a 128MB iGPU,
+        // so a CPU-only class PC never pays device creation
+        // and falls back to the proven WPF path up front —
+        // no failed attempt, no mid-stroke replay.
+        if (!enabledInSettings)
+            return (InkSurfaceMode.Wpf,
+                    FallbackReason.DisabledInSettings);
+        if (renderTier <= 0)
+            return (InkSurfaceMode.Wpf,
+                    FallbackReason.SoftwareRenderTier);
         if (deviceFailed)
             return (InkSurfaceMode.Wpf,
                     FallbackReason.DeviceFailed);
