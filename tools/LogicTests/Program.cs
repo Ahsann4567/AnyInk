@@ -5396,8 +5396,8 @@ Check(new InkSettings { ThumbEraserEnabled = true,
               && staleInk[0].PageId == "orig:0"
               && staleInk[1].PageId == "orig:1",
               "sanitize: stale page ids remap strokes to orig:N");
-        var plan = PageSequence.BuildExportPlan(fixedPages, staleInk);
-        Check(plan[0].Strokes.Count == 1 && plan[1].Strokes.Count == 1,
+        var exportPlan = PageSequence.BuildExportPlan(fixedPages, staleInk);
+        Check(exportPlan[0].Strokes.Count == 1 && exportPlan[1].Strokes.Count == 1,
               "sanitize: remapped ink survives in the export plan");
     }
 
