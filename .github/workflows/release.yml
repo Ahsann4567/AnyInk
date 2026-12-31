@@ -38,7 +38,7 @@ jobs:
           } else {
             $tag = "v$declared"
             gh release view $tag *> $null
-            $proceed = if ($LASTEXITCODE -eq 0) { 'false' } else { 'true' }
+            $exists = ($LASTEXITCODE -eq 0); $assets = if ($exists) { gh release view $tag --json assets --jq '.assets[].name' } else { @() }; $proceed = if (-not $exists -or $assets -notcontains 'AnyInk.exe' -or $assets -notcontains 'AnyInk-Setup.exe') { 'true' } else { 'false' }; $global:LASTEXITCODE = 0
           }
           "tag=$tag" >> $env:GITHUB_OUTPUT
           "proceed=$proceed" >> $env:GITHUB_OUTPUT
