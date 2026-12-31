@@ -14,7 +14,8 @@ small{color:#94a3b8}.easy{color:#4ade80}.medium{color:#facc15}.hard{color:#f8717
 <div class="card"><h2>Version / Run</h2>
 <label>Version <input id="version" value="1.0.16" size="10"></label>
 <label>Note <input id="note" placeholder="what changed" size="28"></label>
-<button onclick="runAll()">▶ Run all tests</button>
+<label>Test cases to run <button class="ghost" onclick="stepCount(-10)">−10</button><input id="runCount" type="number" value="200" min="1" max="1000" step="1" style="width:76px"><button class="ghost" onclick="stepCount(10)">+10</button></label>
+<button onclick="runAll()">▶ Run tests</button><span id="caseCount"></span>
 <button class="ghost" onclick="runLevel('easy')">Easy</button><button class="ghost" onclick="runLevel('medium')">Medium</button><button class="ghost" onclick="runLevel('hard')">Hard</button>
 <button class="ghost" onclick="exportJSON()">Export history</button>
 <label class="ghost" style="padding:9px;border-radius:8px">Import <input type="file" accept=".json" onchange="importJSON(event)" style="width:130px"></label>
@@ -23,8 +24,8 @@ small{color:#94a3b8}.easy{color:#4ade80}.medium{color:#facc15}.hard{color:#f8717
 <div class="card"><h2>Summary — market-standard scores</h2><div class="grid" id="summary"></div><p id="delta"></p>
 <h3>Per-category time</h3><div class="scroll"><table><thead><tr><th>Category</th><th>Cases</th><th>Total ms</th><th>Avg ms</th><th>Share %</th></tr></thead><tbody id="cats"><tr><td colspan="5">No run yet.</td></tr></tbody></table></div></div>
 
-<div class="card"><canvas id="cv" width="1600" height="720"></canvas><p id="status">Ready. No test cases yet — add your own below, or load starter cases.</p>
-<button class="ghost" onclick="loadStarters()">Load starter cases (all categories)</button></div>
+<div class="card"><canvas id="cv" width="1600" height="720"></canvas><p id="status">Ready. 200 default test cases loaded (multiple angles/users). Default run = 200; reduce or increase the count above.</p>
+<button class="ghost" onclick="resetDefaults()">Reset to 200 default cases</button></div>
 
 <div class="card"><h2>Add test case (manual)</h2>
 <input id="cName" placeholder="Name e.g. Pen 500 strokes">
@@ -41,7 +42,7 @@ small{color:#94a3b8}.easy{color:#4ade80}.medium{color:#facc15}.hard{color:#f8717
 <label>Points/stroke <input id="cPoints" type="number" value="60" min="2" style="width:80px"></label>
 <label>Width <input id="cWidth" type="number" value="4" min="1" style="width:60px"></label>
 <button onclick="addCase()">Add case</button>
-<div class="scroll"><table><thead><tr><th>Name</th><th>Level</th><th>Type</th><th>Strokes×Points</th><th>Width</th><th>Last ms</th><th></th></tr></thead><tbody id="cases"></tbody></table></div></div>
+<div class="scroll"><table><thead><tr><th>#</th><th>Name</th><th>Level</th><th>Type</th><th>Angle</th><th>User</th><th>Strokes×Points</th><th>Width</th><th>Last ms</th><th></th></tr></thead><tbody id="cases"></tbody></table></div></div>
 
 <div class="card"><h2>History (version-wise)</h2><div class="scroll">
 <table><thead><tr><th>Date</th><th>Version</th><th>Note</th><th>Cases</th><th>Total ms</th><th>FPS</th><th>p50</th><th>p95</th><th>p99</th><th>Max frame</th><th>Latency est.</th><th>Heap Δ MB</th><th>Score</th><th>vs previous</th><th></th></tr></thead><tbody id="history"></tbody></table></div>
@@ -51,6 +52,24 @@ small{color:#94a3b8}.easy{color:#4ade80}.medium{color:#facc15}.hard{color:#f8717
 const $=id=>document.getElementById(id), cv=$('cv'), ctx=cv.getContext('2d');
 let cases=JSON.parse(localStorage.getItem('anyink_cases')||'[]');
 let hist=JSON.parse(localStorage.getItem('anyink_hist')||'[]');
+const ANGLES=[0,15,30,45,60,75,90,120,150,180];
+const USERS=['Teacher','Student','Presenter','Artist','Engineer','Doctor','Child','Left-hand','Multi-touch','Palm-heavy'];
+const TYPES=['pen','highlighter','eraser','shape','stamp','redraw','zoompan','color','addremove','undo','saveload','longsession'];
+function defaultCases(){const out=[];
+ for(let i=0;i<200;i++){const type=TYPES[i%12],angle=ANGLES[Math.floor(i/12)%10],user=USERS[(i*7+Math.floor(i/20))%10];
+  const level=i%5<2?'easy':(i%5<4?'medium':'hard');
+  const base=level==='easy'?35:level==='medium'?90:220;
+  const factor={zoompan:.35,undo:.3,saveload:.5,longsession:.25,color:.5,addremove:.4,redraw:.6,stamp:.6}[type]||1;
+  out.push({name:'#'+String(i+1).padStart(3,'0')+' '+type+' '+angle+'° '+user,level,type,angle,user,seed:1000+i*97,
+   strokes:Math.max(10,Math.round(base*factor*(1+(i%7)*.12))),points:24+(i%9)*8,width:type==='eraser'?48:type==='highlighter'?22:2+(i%6)})}
+ return out}
+if(!localStorage.getItem('anyink_seeded200')){cases=[...defaultCases(),...cases.filter(c=>!String(c.name).startsWith('#'))];
+ localStorage.setItem('anyink_seeded200','1');localStorage.setItem('anyink_cases',JSON.stringify(cases))}
+function resetDefaults(){if(confirm('Reset to exactly 200 default cases? Manual cases will be removed.')){cases=defaultCases();save();render()}}
+function stepCount(d){const el=$('runCount');el.value=Math.max(1,Math.min(1000,(+el.value||200)+d))}
+function selectedCases(list){const n=Math.max(1,Math.min(1000,+$('runCount').value||200));const out=[];
+ for(let i=0;i<n;i++){const c=list[i%list.length];out.push(i<list.length?c:{...c,name:c.name+' repeat '+(Math.floor(i/list.length)+1),seed:(c.seed||42)+i*131})}
+ return out}
 const save=()=>{localStorage.setItem('anyink_cases',JSON.stringify(cases));localStorage.setItem('anyink_hist',JSON.stringify(hist))};
 const METRICS=[
  ['total','Total time','ms',v=>Math.round(v)],['avg','Avg / case','ms',v=>v.toFixed(1)],
@@ -68,30 +87,14 @@ const METRICS=[
  ['score','Score','higher better',v=>v]];
 function renderSummary(m){$('summary').innerHTML=METRICS.map(([k,label,unit,f])=>
  `<div>${label}<div class="num">${m&&m[k]!=null?f(m[k]):'–'}</div><small>${unit}</small></div>`).join('')}
-function loadStarters(){cases.push(
-{name:'Pen light',level:'easy',type:'pen',strokes:50,points:40,width:3},
-{name:'Highlighter',level:'easy',type:'highlighter',strokes:30,points:60,width:24},
-{name:'Colour change',level:'easy',type:'color',strokes:200,points:40,width:4},
-{name:'Pen medium',level:'medium',type:'pen',strokes:300,points:80,width:4},
-{name:'Palm eraser',level:'medium',type:'eraser',strokes:120,points:60,width:60},
-{name:'Shapes+fill',level:'medium',type:'shape',strokes:150,points:8,width:3},
-{name:'Zoom/pan redraw',level:'medium',type:'zoompan',strokes:400,points:60,width:4},
-{name:'Add/remove strokes',level:'medium',type:'addremove',strokes:400,points:40,width:4},
-{name:'Undo/redo x200',level:'medium',type:'undo',strokes:200,points:40,width:4},
-{name:'Save/load document',level:'medium',type:'saveload',strokes:500,points:80,width:4},
-{name:'Pen heavy 4K',level:'hard',type:'pen',strokes:1500,points:120,width:5},
-{name:'Stamp/texture heavy',level:'hard',type:'stamp',strokes:800,points:40,width:10},
-{name:'Full redraw heavy',level:'hard',type:'redraw',strokes:1000,points:80,width:4},
-{name:'Zoom/pan heavy',level:'hard',type:'zoompan',strokes:1500,points:80,width:4},
-{name:'Long session soak',level:'hard',type:'longsession',strokes:600,points:60,width:4});save();render()}
 function addCase(){const n=$('cName').value.trim();if(!n)return alert('Name দাও');
 cases.push({name:n,level:$('cLevel').value,type:$('cType').value,strokes:+$('cStrokes').value,points:+$('cPoints').value,width:+$('cWidth').value});save();render()}
 function rnd(s){return()=>{s=(s*1103515245+12345)%2147483648;return s/2147483648}}
 const heapMB=()=>performance.memory?performance.memory.usedJSHeapSize/1048576:null;
 const nextFrame=()=>new Promise(requestAnimationFrame);
-function genStrokes(c){const r=rnd(42),out=[];
+function genStrokes(c){const r=rnd(c.seed||42),out=[];const rad=(c.angle||0)*Math.PI/180,cos=Math.cos(rad),sin=Math.sin(rad);
  for(let i=0;i<c.strokes;i++){let x=r()*cv.width,y=r()*cv.height;const pts=[[x,y]];
-  for(let p=0;p<c.points;p++){x+=(r()-.5)*60;y+=(r()-.5)*40;pts.push([x,y])}
+  for(let p=0;p<c.points;p++){const dx=(r()-.5)*60,dy=(r()-.5)*40;x+=dx*cos-dy*sin;y+=dx*sin+dy*cos;pts.push([x,y])}
   out.push({pts,hue:r()*360})}return out}
 function drawStroke(s,c,alpha){ctx.beginPath();ctx.moveTo(s.pts[0][0],s.pts[0][1]);
  for(const p of s.pts)ctx.lineTo(p[0],p[1]);
@@ -188,11 +191,12 @@ async function runList(list,label){
  $('delta').textContent=prev?`Previous v${prev.version}: ${Math.round(prev.total)} ms → now ${Math.round(total)} ms (${delta>=0?'+':''}${delta}% ${delta>=0?'improvement':'slower'})`:'First run — no previous version to compare.';
  hist.push({date:new Date().toISOString(),version:$('version').value,note:$('note').value,cases:list.length,...m,delta,byCat});
  save();render();$('status').textContent='Done: '+label+' — '+Math.round(total)+' ms, '+m.fps.toFixed(1)+' FPS'}
-const runAll=()=>runList(cases,'all cases');
-const runLevel=l=>runList(cases.filter(c=>c.level===l),l);
+const runAll=()=>runList(selectedCases(cases),(+$('runCount').value||200)+' cases');
+const runLevel=l=>runList(selectedCases(cases.filter(c=>c.level===l)),l+' '+(+$('runCount').value||200)+' cases');
 const esc=s=>String(s??'').replace(/[&<>"]/g,ch=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[ch]));
 function render(){
- $('cases').innerHTML=cases.map((c,i)=>`<tr><td>${esc(c.name)}</td><td class="${c.level}">${c.level}</td><td>${c.type}</td><td>${c.strokes}×${c.points}</td><td>${c.width}</td><td>${c.last??'–'}</td><td><button class="ghost" onclick="runList([cases[${i}]],'case')">Run</button> <button class="ghost" onclick="cases.splice(${i},1);save();render()">✕</button></td></tr>`).join('')||'<tr><td colspan="7">Blank — no cases yet.</td></tr>';
+ $('caseCount').textContent=cases.length+' cases loaded';
+ $('cases').innerHTML=cases.map((c,i)=>`<tr><td>${i+1}</td><td>${esc(c.name)}</td><td class="${c.level}">${c.level}</td><td>${c.type}</td><td>${c.angle??'–'}°</td><td>${esc(c.user||'Manual')}</td><td>${c.strokes}×${c.points}</td><td>${c.width}</td><td>${c.last??'–'}</td><td><button class="ghost" onclick="runList([cases[${i}]],'case')">Run</button> <button class="ghost" onclick="cases.splice(${i},1);save();render()">✕</button></td></tr>`).join('')||'<tr><td colspan="10">No cases.</td></tr>';
  const f=(v,d=1)=>v==null?'–':(+v).toFixed(d);
  $('history').innerHTML=[...hist].reverse().map((h,i)=>`<tr><td>${h.date.slice(0,16).replace('T',' ')}</td><td>${esc(h.version)}</td><td>${esc(h.note)}</td><td>${h.cases}</td><td>${Math.round(h.total)}</td><td>${f(h.fps)}</td><td>${f(h.p50)}</td><td>${f(h.p95)}</td><td>${f(h.p99)}</td><td>${f(h.maxFrame)}</td><td>${f(h.latency)}</td><td>${h.heapDelta==null?'–':f(h.heapDelta,2)}</td><td>${h.score}</td><td>${h.delta==null?'–':(h.delta>=0?'+':'')+h.delta+'%'}</td><td><button class="ghost" onclick="hist.splice(hist.length-1-${i},1);save();render()">✕</button></td></tr>`).join('')||'<tr><td colspan="15">No history yet.</td></tr>'}
 function exportJSON(){const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([JSON.stringify({cases,hist},null,2)],{type:'application/json'}));a.download='anyink-dashboard-history.json';a.click()}

@@ -3,7 +3,8 @@
 Blank, manually maintained performance dashboard for AnyInk.
 
 - Public page: GitHub Pages (see repo Settings → Pages, or the Actions deployment).
-- Anyone can open it, add test cases (easy / medium / hard, unlimited), and run tests.
+- Exactly 200 default test cases are loaded: 12 test types × 10 drawing angles (0°–180°) × 10 user profiles (teacher, student, presenter, artist, engineer, doctor, child, left-hand, multi-touch, palm-heavy), easy/medium/hard.
+- Default run is 200 cases every time. The run count can be reduced or increased (1–1000, −10/+10 buttons); counts above the loaded cases repeat cases with new seeds. Anyone can also add manual cases (unlimited) or reset to the 200 defaults.
 - Test types: pen (stroke throughput), highlighter, palm eraser, shapes+fill, stamp/texture, full redraw, zoom/pan redraw, colour change, add/remove strokes, undo/redo, save/load (serialize), long session (leak/degradation soak).
 - Each case is manual: name, level, type, strokes, points/stroke, width.
 - Market-standard scores per run: total ms, avg ms/case, FPS (rAF), frame p50/p95/p99/max, jank frames >16.7ms, long tasks >50ms, input-latency estimate (input→paint), frame-budget % (CPU/GPU proxy), JS heap used + heap Δ (leak signal, Chrome/Edge only), stroke throughput, point throughput, ops/sec, long-session degradation %, score, plus per-category time breakdown.
