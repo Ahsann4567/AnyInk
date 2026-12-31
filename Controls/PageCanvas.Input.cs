@@ -97,7 +97,23 @@ public sealed partial class PageCanvas
         NotifyViewChanged();
     }
 
-    // ----- Two-finger pinch zoom + pan (Pointer tool) -----
+    // ----- Two-finger hand pinch zoom + pan (every tool) -----
+    // Post16Fix6 (board log diagnostics-58ebae14, 18:43-52):
+    // pinch candidate NEVER formed, zoom lock toggled, only 5
+    // touchDown in the session, fingers arrived as stylusDown
+    // pen=False with distinct ids, raw HID contacts=2. Root
+    // cause: PinchDown/Move/Up rejected source != "touch" and
+    // Dispatch said pinch is real-touch only, so the board's
+    // finger-as-stylus pair was swallowed as duplicate flavour
+    // / two-finger inert. Non-pen stylus fingers now form the
+    // pair through PinchPairTracker: alias dedupe vs the same
+    // finger's touch/mouse flavour (near + recent), distinct
+    // far ids = pair, real pen / palm / geometry guards, zoom
+    // lock = pair pans, portrait + landscape fullscreen alike.
+    // Every decision logs a [pinch] diagnostics line.
+
+    private void LogPinch(string what) =>
+        DiagSvc.Log("pinch", what);
 
     private string PinchPairSignature() =>
         _pinchPointers.Count >= 2
@@ -118,13 +134,13 @@ public sealed partial class PageCanvas
         _pinchQualifyStreak = 0;
     }
 
-    /// <summary>Drop pinch members that are no longer real touch
-    /// contacts (missed-lift phantom; the contact tracker's own
-    /// stale prune on touch-down removes the phantom contact
-    /// first). No time-based prune here: a finger held still
-    /// before the second lands is a legitimate pinch member.
-    /// A candidate that loses its pair this way ends cleanly; the
-    /// remaining real finger is NOT suppressed (it never pinched).</summary>
+    /// <summary>Drop touch-only pinch members whose contact is
+    /// gone (missed TouchUp phantom). Stylus/mouse members are
+    /// NOT judged by the touch contact list: on this board the
+    /// fingers were never touch contacts, and pruning them here
+    /// was part of why no candidate ever formed. A candidate
+    /// that loses its pair this way ends cleanly; the remaining
+    /// finger is NOT suppressed (it never pinched).</summary>
     private void PrunePinchStale()
     {
         if (_pinchPointers.Count == 0) return;
@@ -133,15 +149,16 @@ public sealed partial class PageCanvas
             .Select(c => $"touch:{c.Id}")
             .ToHashSet();
         int before = _pinchPointers.Count;
-        _pinchPointers.RetainKeys(live);
+        _pinchPointers.RetainLiveTouch(live);
         if (_pinchPointers.Count == before) return;
-        LogInput($"pinch stale prune {before}->{_pinchPointers.Count}",
-                 force: true);
+        LogPinch($"reject reason=stale-touch-member " +
+                 $"members {before}->{_pinchPointers.Count}");
         if (_pinchPointers.Count < 2
             && (_pinchCandidate || _pinchActive))
         {
             _pinchCandidate = false;
             _pinchActive = false;
+            _lockedPairPan = false;
             _pinchSuppressRemaining = false;
             _pinchPairSig = "";
             _pinchQualifyStreak = 0;
@@ -181,6 +198,7 @@ public sealed partial class PageCanvas
                 DrawLiveLayer();
                 break;
         }
+        EndStampTrail(); // no stickers under pinch/second finger
         _drag = DragMode.None;
         _touchEditing = false;
         _touchId = null;
@@ -195,11 +213,29 @@ public sealed partial class PageCanvas
     /// <summary>One combined pinch step (zoom + centroid pan in a
     /// single view change / notification): the page point under
     /// the old centroid lands under the new one. See
-    /// PinchZoomLogic.Transform for the drift this replaces.</summary>
+    /// PinchZoomLogic.Transform for the drift this replaces.
+    /// Portrait fullscreen (VerticalOnly) still scales; only the
+    /// horizontal offset is preserved, exactly as ZoomAt.</summary>
     private void ApplyPinchStep(Point oldCentroid, Point newCentroid,
                                 double factor)
     {
-        if (LockMode == MoveLock.Locked) return;
+        // Explicit two-hand zoom beats the movement-lock default
+        // (fullscreen landscape = Locked was killing pinch);
+        // only the teacher's zoom lock stops zoom. Locked here
+        // (stale pair mode after a mid-pair toggle) still pans
+        // by the centroid delta and NEVER scales (Fix7).
+        if (ZoomLocked)
+        {
+            var locked = ZoomLockLogic.LockedPairStep(
+                ViewScale, ViewOffset.X, ViewOffset.Y,
+                newCentroid.X - oldCentroid.X,
+                newCentroid.Y - oldCentroid.Y);
+            ViewScale = locked.Scale; // unchanged, exactly
+            ApplyPanDelta(newCentroid.X - oldCentroid.X,
+                          newCentroid.Y - oldCentroid.Y,
+                          force: true);
+            return;
+        }
         var (scale, offsetX, offsetY) = PinchZoomLogic.Transform(
             oldCentroid.X, oldCentroid.Y, newCentroid.X, newCentroid.Y,
             factor, ViewScale, ViewOffset.X, ViewOffset.Y,
@@ -216,83 +252,258 @@ public sealed partial class PageCanvas
         RequestPanNotify(); // listeners coalesced, flushed on lift
     }
 
-    /// <summary>Pinch is formed ONLY by two real touch contacts.
-    /// Promoted stylus/mouse flavours never enter the tracker:
-    /// one finger reported in two flavours (offset/lagging past
-    /// the alias radius) formed a phantom pair and a one-finger
-    /// portrait pan zoomed instead of panning. Boards that report
-    /// fingers only as stylus/mouse keep pan/swipe; they lose
-    /// pinch rather than zooming by accident.</summary>
-    private bool PinchDown(string source, int id, Point pos)
+    /// <summary>Why a pinch down was refused, or null when the
+    /// finger may register. Guards, in order: page swap, palm
+    /// erase live (any path), sticky geometry instrument, real
+    /// pen down, multitouch writers live / established stroke
+    /// with multitouch ON, rejected touch contact, big
+    /// side-of-hand contact in an ink tool (that landing is
+    /// the duster, never a pinch finger).</summary>
+    private string? PinchRejectReason(string source, int id,
+                                      Point pos,
+                                      double contactWidth,
+                                      double contactHeight)
     {
-        if (source != "touch") return false;
-        if (Tool != ToolKind.Pointer || PageSwapPending) return false;
-        // A rejected contact (blob-split of the pan finger) is not
-        // a second finger and must never complete a pinch pair.
-        if (_contacts.IsRejected(id)) return false;
+        if (PageSwapPending) return "page-swap";
+        if (_palmActive || _inkPalmActive || _rawPalmActive)
+            return "palm-active";
+        if (ActiveGeoTool != GeoToolKind.None) return "geometry";
+        if (_realPenDown) return "real-pen-down";
+        if (MultiTouchEnabled && MultiTouchActive)
+            return "multitouch-writers";
+        bool established = MultiTouchEnabled && _touchWriting
+            && !FingerStrokeGate.IsProvisional(true,
+                (DateTime.UtcNow - _liveStrokeStartedUtc)
+                    .TotalMilliseconds, 0);
+        if (established) return "multitouch-established-stroke";
+        if (source == "touch" && _contacts.IsRejected(id))
+            return "rejected-contact";
+        if (PalmEraseEnabled
+            && PalmLogic.PalmEraseAllowedInTool(Tool))
+        {
+            double w = contactWidth, h = contactHeight;
+            if (w <= 0 && h <= 0)
+                (w, h) = AdoptRawAxes(pos);
+            if (HandClassifyLogic.IsBigContact(w, h))
+                return $"palm-big-contact {w:0}x{h:0}";
+        }
+        return null;
+    }
+
+    /// <summary>Register a finger down for hand pinch. Sources:
+    /// touch, non-pen stylus (the board's finger flavour), and
+    /// promoted mouse only (callers never pass a real mouse).
+    /// True = handled here (pair formed / third finger
+    /// swallowed): caller must not write/pan/edit with it.
+    /// False = first finger, alias flavour, or a guarded
+    /// reject: the normal one-finger path continues.</summary>
+    private bool PinchDown(string source, int id, Point pos,
+                           double contactWidth = 0,
+                           double contactHeight = 0)
+    {
+        if (PinchRejectReason(source, id, pos,
+                contactWidth, contactHeight) is { } reason)
+        {
+            LogPinch($"reject reason={reason} {source}:{id} " +
+                     $"pos={pos} tool={Tool} " +
+                     $"members={_pinchPointers.Count}" +
+                     $"[{string.Join(",", _pinchPointers.Keys)}]");
+            // A guard arriving under a formed pair (palm /
+            // geometry / pen) ends the candidate cleanly; the
+            // caller path (palm feed, geometry press) owns the
+            // finger from here.
+            if (_pinchCandidate || _pinchActive) ResetPinch();
+            return false;
+        }
+        // Zoom lock: the pair still forms, it pans instead of
+        // zooming. Free: the pair pinch-zooms. CanPinch /
+        // LockedPairPans remain the settled rule; the guards
+        // above already excluded pen/palm/swap/established.
+        bool lockedPan = ZoomLockLogic.LockedPairPans(
+            ZoomLock, _realPenDown, _palmActive);
+        if (!lockedPan && !ZoomLockLogic.CanPinch(
+                ZoomLock, _realPenDown, _palmActive,
+                PageSwapPending, establishedStroke: false, Tool))
+        {
+            LogPinch($"reject reason=zoom-lock-state {source}:{id}");
+            return false;
+        }
         PrunePinchStale();
         if (_pinchPointers.Count == 0 && !_pinchCandidate)
             _pinchSuppressRemaining = false;
-        _pinchPointers.Down(source, id, pos.X, pos.Y, NowMs);
-        if (_pinchPointers.Count < 2) return false;
+        var result = _pinchPointers.Down(source, id, pos.X, pos.Y,
+            NowMs, pairLive: _pinchCandidate || _pinchActive);
+        switch (result)
+        {
+            case PinchDownResult.First:
+                LogPinch($"first {source}:{id} pos={pos} " +
+                         $"locked={ZoomLocked}");
+                return false;
+            case PinchDownResult.Alias:
+                LogPinch($"reject reason=alias-same-finger " +
+                         $"{source}:{id} pos={pos} " +
+                         $"members={_pinchPointers.Count}" +
+                         $"[{string.Join(",", _pinchPointers.Keys)}]");
+                return false;
+            case PinchDownResult.BlobSplit:
+                LogPinch($"reject reason=blob-split {source}:{id} " +
+                         $"pos={pos}");
+                return false;
+            case PinchDownResult.SharedMouse:
+                LogPinch($"reject reason=shared-mouse-id " +
+                         $"{source}:{id} pos={pos}");
+                return false;
+            case PinchDownResult.Third:
+                return PinchThirdFinger(source, id, pos);
+        }
+        // Pair formed (second distinct finger, far id).
         if (_pinchCandidate)
         {
-            // Pair already formed: a third finger landing must not
-            // reset an active pinch back to candidate or re-anchor
-            // it. Only a genuine pair membership change re-seats
-            // the anchors, keeping the active state.
+            // Known member re-pressed under a live pair: only a
+            // genuine membership change re-seats the anchors,
+            // keeping the active state.
             if (PinchPairSignature() != _pinchPairSig) ReanchorPinch();
             return true;
         }
         _pinchCandidate = true;
         _pinchActive = false;
+        _lockedPairPan = ZoomLocked;
+        _pinchSuppressRemaining = false;
+        // Multitouch OFF: the first finger's stroke is the
+        // pinch landing, cancelled whole — provisional or
+        // established, no dot/scribble left under the zoom
+        // (two hands land one after another, so it is usually
+        // past the provisional window). Multitouch ON writers
+        // never reach here (guard + MultiDown own them).
+        if (!MultiTouchEnabled && _touchWriting)
+        {
+            CancelTouchInk();
+            LogPinch("candidate cancelled finger stroke");
+        }
+        else if (!MultiTouchEnabled && _drag == DragMode.Draw)
+        {
+            // Promoted-mouse flavour started the stroke.
+            _liveStroke = null;
+            ClearLiveInk();
+            _drag = DragMode.None;
+            _pointerOwner.Release();
+            LogPinch("candidate cancelled mouse-flavour stroke");
+        }
+        else if (_drag == DragMode.Erase)
+        {
+            CommitEraseSession(); // eraser drag ends cleanly
+            _drag = DragMode.None;
+            _pointerOwner.Release();
+        }
+        // The pair is a view gesture, not ink pointers: clear
+        // any two-finger-inert state the first finger entered
+        // so a later palm cluster is judged from the pinch
+        // members seeded at third-finger time, not stale ink.
+        _inkPointers.Clear();
+        _inkTwoFingerInert = false;
         ReanchorPinch();
         // Pinch takes over: finish/cancel the one-finger drag
         // (shape edit, table line, box/lasso, pan) cleanly.
         EndDragForSecondFinger();
         RaiseSlidingChanged();
-        LogInput($"pinch candidate dist={_pinchStartDistance:0}", force: true);
+        LogPinch($"candidate members=" +
+                 $"[{string.Join(",", _pinchPointers.Keys)}] " +
+                 $"dist={_pinchStartDistance:0} " +
+                 $"locked={ZoomLocked} tool={Tool}");
+        return true;
+    }
+
+    /// <summary>Third distinct finger under a live pair. A
+    /// dense cluster in an ink tool is the hand landing to
+    /// erase: pinch ends, the three members seed the ink
+    /// tracker, and the caller's InkPointerDown judges the
+    /// palm cluster. Anything else is swallowed so it cannot
+    /// reset or re-anchor the pair.</summary>
+    private bool PinchThirdFinger(string source, int id, Point pos)
+    {
+        var pts = _pinchPointers.Positions
+            .Select(p => (p.X, p.Y)).ToList();
+        bool palmCluster = PalmEraseEnabled
+            && PalmLogic.PalmEraseAllowedInTool(Tool)
+            && PalmLogic.ClusterIsPalm(pts);
+        if (palmCluster)
+        {
+            LogPinch($"reject reason=palm-cluster-third " +
+                     $"{source}:{id} pos={pos} " +
+                     $"members=[{string.Join(",", _pinchPointers.Keys)}]");
+            var members = _pinchPointers.Keys
+                .Zip(_pinchPointers.Positions).ToList();
+            ResetPinch();
+            _inkPointers.Clear();
+            _inkTwoFingerInert = false;
+            foreach (var (key, p) in members)
+            {
+                var parts = key.Split(':');
+                _inkPointers.Down(parts[0],
+                    int.TryParse(parts[1], out int mid) ? mid : 0,
+                    p.X, p.Y, NowMs);
+            }
+            return false; // caller InkPointerDown = palm judge
+        }
+        _pinchPointers.RemoveKey(source, id);
+        LogPinch($"reject reason=third-finger {source}:{id} " +
+                 $"pos={pos} pair kept " +
+                 $"[{string.Join(",", _pinchPointers.Keys)}]");
         return true;
     }
 
     private bool PinchMove(string source, int id, Point pos)
     {
-        if (source != "touch") return false;
-        if (Tool != ToolKind.Pointer) return false;
-        PrunePinchStale();
-        // Unknown move NEVER creates a pinch member: only a real
-        // touch-down forms the pair. Swallow it while a candidate
-        // is deciding (no pan under a forming pinch); otherwise
-        // fall through to the normal one-finger paths, which
-        // ignore ids they do not own.
-        if (!_pinchPointers.Contains($"touch:{id}"))
-            return _pinchCandidate || _pinchSuppressRemaining;
-        if (_pinchSuppressRemaining && _pinchPointers.Count <= 1)
+        if (_palmActive || _inkPalmActive || _rawPalmActive)
         {
-            _pinchPointers.Move(source, id, pos.X, pos.Y, NowMs,
-                                createUnknown: false);
-            return true; // remaining finger inert until lift
+            if (_pinchCandidate || _pinchActive)
+            {
+                LogPinch("reject reason=palm-active move");
+                ResetPinch();
+            }
+            return false;
         }
-        if (_pinchPointers.Count == 0) return false;
-        _pinchPointers.Move(source, id, pos.X, pos.Y, NowMs,
-                            createUnknown: false);
-        if (_pinchPointers.Count < 2) return false;
+        if (ActiveGeoTool != GeoToolKind.None && _pinchCandidate)
+        {
+            LogPinch("reject reason=geometry move");
+            ResetPinch();
+            return false;
+        }
+        PrunePinchStale();
+        // Unknown move NEVER creates a pinch member: only a
+        // finger down forms the pair. Swallow it while a
+        // candidate is deciding (no pan/ink under a forming
+        // pinch); otherwise fall through to the normal
+        // one-finger paths, which ignore ids they do not own.
+        if (!_pinchPointers.Contains($"{source}:{id}"))
+            return _pinchCandidate || _pinchActive
+                   || _pinchSuppressRemaining;
+        if (!_pinchPointers.Move(source, id, pos.X, pos.Y, NowMs))
+            return _pinchCandidate || _pinchActive
+                   || _pinchSuppressRemaining;
+        if (_pinchPointers.Count < 2)
+            return _pinchSuppressRemaining; // remaining inert
         if (!_pinchCandidate)
         {
-            // Pair present without a candidate (state reset under
-            // two held contacts): anchor now, finish/cancel the
-            // one-finger drag it interrupted.
+            // Pair present without a candidate (state reset
+            // under two held contacts): anchor now, finish /
+            // cancel the one-finger drag it interrupted.
             _pinchCandidate = true;
             _pinchActive = false;
+            _lockedPairPan = ZoomLocked;
+            _pinchSuppressRemaining = false;
             ReanchorPinch();
             EndDragForSecondFinger();
+            LogPinch($"candidate members=" +
+                     $"[{string.Join(",", _pinchPointers.Keys)}] " +
+                     $"dist={_pinchStartDistance:0} via=move");
             return true;
         }
         if (PinchPairSignature() != _pinchPairSig)
         {
-            // Membership changed under the move (a member
-            // replaced): re-seat anchors on the new pair, keep
-            // the active state, move nothing this sample.
+            // Membership changed under the move: re-seat
+            // anchors on the new pair, keep the active state,
+            // move nothing this sample.
             ReanchorPinch();
             return true;
         }
@@ -301,13 +512,43 @@ public sealed partial class PageCanvas
             pts[0].X, pts[0].Y, pts[1].X, pts[1].Y);
         var centroid = new Point((pts[0].X + pts[1].X) / 2,
                                  (pts[0].Y + pts[1].Y) / 2);
+        // Zoom lock toggled under held fingers: switch mode
+        // in place, re-anchored, never a dead pair.
+        if (ZoomLocked != _lockedPairPan)
+        {
+            _lockedPairPan = ZoomLocked;
+            _pinchActive = _lockedPairPan;
+            ReanchorPinch();
+            LogPinch($"active mode=" +
+                     $"{(_lockedPairPan ? "locked-pan" : "zoom")} " +
+                     "via=lock-toggle");
+            return true;
+        }
+        if (_lockedPairPan)
+        {
+            // Zoom locked: two-finger drag pans, scale fixed,
+            // no stroke/eraser from the pair. Single finger
+            // still writes, so pan lives here. Force pan:
+            // portrait + landscape fullscreen alike.
+            if (!_pinchActive)
+            {
+                _pinchActive = true;
+                LogPinch($"active mode=locked-pan dist={dist:0}");
+            }
+            ApplyPanDelta(centroid.X - _pinchLastCentroid.X,
+                          centroid.Y - _pinchLastCentroid.Y,
+                          force: true);
+            _pinchLastCentroid = centroid;
+            _pinchLastDistance = dist;
+            return true;
+        }
         if (!_pinchActive)
         {
             double travel = (centroid - _pinchStartCentroid).Length;
             if (!PinchZoomLogic.Qualifies(_pinchStartDistance, dist, travel))
             {
                 _pinchQualifyStreak = 0;
-                return true; // candidate: no pan/swipe while deciding
+                return true; // candidate: no pan/ink while deciding
             }
             // Stronger qualification: the separation change must
             // hold for consecutive moves, so one noisy sample
@@ -323,7 +564,8 @@ public sealed partial class PageCanvas
             _pinchLastDistance = dist;
             _pinchLastCentroid = centroid;
             RaiseSlidingChanged();
-            LogInput("pinch zoom active", force: true);
+            LogPinch($"active mode=zoom dist={dist:0} " +
+                     $"factor={factor:0.00} scale={ViewScale:0.00}");
             ApplyPinchStep(startCentroid, centroid, factor);
             return true;
         }
@@ -337,44 +579,52 @@ public sealed partial class PageCanvas
 
     private bool PinchUp(string source, int id)
     {
-        if (source != "touch") return false;
-        if (_pinchPointers.Count == 0 && !_pinchCandidate
+        if (!_pinchPointers.Contains($"{source}:{id}")
+            && !_pinchCandidate && !_pinchActive
             && !_pinchSuppressRemaining) return false;
         bool wasPair = _pinchCandidate || _pinchActive;
+        bool wasSuppress = _pinchSuppressRemaining;
         int remaining = _pinchPointers.Up(source, id);
         if (remaining >= 2)
         {
-            // A pair member lifted and a third finger remains (or
-            // the third lifted): if the pair membership changed,
-            // re-seat anchors on the surviving pair, keep the
-            // active state — the next move must not measure
-            // against the departed finger's centroid/distance.
+            // Alias lift (promoted mouse beside its stylus /
+            // touch key) or a third finger lifting: the pair
+            // stands; re-seat anchors only if membership
+            // actually changed.
             if (_pinchCandidate
                 && PinchPairSignature() != _pinchPairSig)
                 ReanchorPinch();
+            LogPinch($"up {source}:{id} pair kept " +
+                     $"[{string.Join(",", _pinchPointers.Keys)}]");
             return true;
         }
         FlushPanNotify(); // final pinch view state, announced now
         if (wasPair && remaining == 1)
         {
             // One finger left: inert until it lifts, never a
-            // sudden pan/swipe from the pinch position.
+            // sudden pan/ink from the pinch position. A fresh
+            // second finger down re-forms the pair.
             _pinchCandidate = false;
             _pinchActive = false;
+            _lockedPairPan = false;
             _pinchSuppressRemaining = true;
             _pinchPairSig = "";
             _pinchQualifyStreak = 0;
             RaiseSlidingChanged();
+            LogPinch($"up {source}:{id} remaining suppressed");
             return true;
         }
         _pinchCandidate = false;
         _pinchActive = false;
+        _lockedPairPan = false;
         _pinchSuppressRemaining = false;
         _pinchPairSig = "";
         _pinchQualifyStreak = 0;
         _pinchPointers.Clear();
         RaiseSlidingChanged();
-        return wasPair;
+        if (wasPair || wasSuppress)
+            LogPinch($"up {source}:{id} pair ended");
+        return wasPair || wasSuppress;
     }
 
     private void ResetPinch()
@@ -382,31 +632,53 @@ public sealed partial class PageCanvas
         _pinchPointers.Clear();
         _pinchCandidate = false;
         _pinchActive = false;
+        _lockedPairPan = false;
         _pinchSuppressRemaining = false;
         _pinchPairSig = "";
         _pinchQualifyStreak = 0;
     }
 
-    // Ink may start here unless a modal instrument owns the press
-    // or the press is on an edge instrument's body/handle. Once a
-    // stroke / palm session is live, later contacts still register
-    // wherever they land (second finger = palm erase proof).
+    // Palm tracking in EVERY tool (Post16Fix6: stamp/sticker
+    // selected, palm eraser did nothing). Pointers register
+    // here so a big side-of-hand contact or a dense cluster
+    // erases whatever tool is selected; a lone ordinary
+    // finger returns false from InkPointerDown and the tool
+    // (stamp trail, pan, select drag, laser...) proceeds
+    // exactly as before. Modal geometry / edge-instrument
+    // body still owns its press; once a stroke / palm session
+    // is live, later contacts register wherever they land.
     private bool InkToolActiveAt(Point pos) =>
-        (PalmLogic.IsInkTool(Tool)
-         // Palm over a selection (Select/Lasso/Shapes): track
-         // pointers so 3+ near contacts erase instead of the
-         // first finger dragging a handle and shrinking the
-         // selection (tester point 3, fingers-as-stylus path).
-         || (Tool is ToolKind.Select or ToolKind.Lasso
-                 or ToolKind.Shapes
-             && PalmEraseEnabled
-             && (HasSelection || _inkPointers.Count > 0
-                 || _drag is DragMode.SelectMove
-                     or DragMode.SelectScale or DragMode.SelectFree
-                     or DragMode.SelectRotate)))
+        PalmLogic.PalmEraseAllowedInTool(Tool)
         && (GeometryAllowsInkAt(pos)
             || _touchWriting || _inkPointers.Count > 0)
         && !_realPenDown && !PageSwapPending;
+
+    /// <summary>Palm takes over from a tool drag (Post16Fix6):
+    /// stamp trail ends (no stickers laid under the rub),
+    /// laser/shape half-drag cancels, eraser-tool session
+    /// commits as its own undo before the palm session opens.
+    /// Draw/select-transform cleanup stays with each palm
+    /// entry point, which knows young vs established.</summary>
+    private void EndToolDragForPalm()
+    {
+        EndStampTrail();
+        _touchPanning = false;
+        _inertiaTimer.Stop();
+        ReleasePan(null); // palm owns the view, no stale pan
+        if (_drag is DragMode.Laser or DragMode.Shape)
+        {
+            _liveStroke = null;
+            ClearLiveInk();
+            _drag = DragMode.None;
+            _pointerOwner.Release();
+        }
+        else if (_drag == DragMode.Erase)
+        {
+            CommitEraseSession();
+            _drag = DragMode.None;
+            _pointerOwner.Release();
+        }
+    }
 
     /// <summary>Register an ink pointer-down (touch/stylus/mouse).
     /// True = handled here (palm erase or suppressed remainder):
@@ -414,6 +686,15 @@ public sealed partial class PageCanvas
     private bool InkPointerDown(string source, int id, Point pos,
                                 double contactSize = 0)
     {
+        // Fix7 pen return: a fresh small-contact down after
+        // the hand lifted (lift evidence pending in the raw
+        // tracker hold, or palm activity stale) is the writer
+        // returning — end palm NOW and let this same down
+        // write, instead of feeding it to the eraser until
+        // the 180/450/800 ms hold expires. A big contact or
+        // a down mid-rub never ends palm (continuity kept).
+        TryEndPalmForFreshDown(pos, contactSize,
+                               $"inkDown:{source}");
         // Trial7: raw palm active = this pointer IS the
         // hand; feed the eraser position, never write.
         if (FeedRawPalmPosition(pos, $"inkDown:{source}"))
@@ -743,14 +1024,23 @@ public sealed partial class PageCanvas
             _touchEditing = false;
             _pointerOwner.Release();
         }
+        EndToolDragForPalm();
         _inkPalmActive = true;
         _inkPalmSuppressed = false;
         _inkTwoFingerInert = false;
         ArmPalmResetTimer(); // missed lifts reset by timeout
         var (cx, cy, _) = _inkPointers.Centroid();
-        _palm.Observe(Tool,
-                      _inkPointers.Count, 40,
-                      false, cx, cy, clusterQualified: true);
+        // Big single contact (merged hand, count 1) must enter
+        // via ObserveSinglePalm: Observe's cluster candidate
+        // gate rejects count 1, leaving _palmActive false and
+        // PalmEraseStep a no-op (eraser never actually ran).
+        if (_inkPointers.Count == 1)
+            _palm.ObserveSinglePalm(Tool, qualified: true,
+                                    StylusWriting);
+        else
+            _palm.Observe(Tool,
+                          _inkPointers.Count, 40,
+                          false, cx, cy, clusterQualified: true);
         _touchId = null;
         _touchVelocity = new Vector(0, 0);
         _inertiaTimer.Stop();
@@ -792,10 +1082,21 @@ public sealed partial class PageCanvas
                 _touchWritingId = null;
                 _liveStroke = null;
                 ClearLiveInk();
-                if (_drag is DragMode.Draw or DragMode.Erase)
+                if (_drag is DragMode.Draw or DragMode.Shape
+                        or DragMode.Erase)
                     _drag = DragMode.None;
             }
         }
+        // Mouse/stylus live drag (TS-01/TS-05/TS-08/TS-10): the
+        // touch path above commits via EndTouchInk, but a mouse/
+        // stylus Draw/Shape/Erase/Laser drag used to survive a
+        // tool change or deactivation and commit under the new
+        // tool on lift. Finish it exactly as lift would, before
+        // the new tool (or the deactivated window) can observe
+        // it. Touch writing is excluded: _touchWriting drags
+        // commit via EndTouchInk above.
+        if (commitLive && !_touchWriting)
+            FinishLiveDragForSwitch();
         if (_drag is DragMode.TableLine or DragMode.SelectMove
                 or DragMode.SelectScale or DragMode.SelectFree or DragMode.SelectRotate)
         {
@@ -825,6 +1126,50 @@ public sealed partial class PageCanvas
         _palmRub.Clear();
         ReleaseCanvasCapture(clearOwner: true);
         _swipeGate.Lift();
+    }
+
+    /// <summary>Central finish-or-discard point for a live
+    /// mouse/stylus drag (TS-01/TS-02/TS-03/TS-05/TS-08/TS-10):
+    /// tool switch, window deactivation and page/tab swap all
+    /// land here. Finishes the drag exactly as lift would —
+    /// Draw/Shape commit via FinishLiveStroke (old style
+    /// snapshot, stamped to the still-current page by
+    /// StrokeCompleted), Laser ends its trail — so no drag can
+    /// survive into a new tool/page and commit under the wrong
+    /// one. Touch writing is excluded: it commits via
+    /// EndTouchInk. No-op when nothing is live; safe to call
+    /// twice (second call sees _drag None / no snapshot).</summary>
+    public void FinishLiveDragForSwitch()
+    {
+        if (_touchWriting) return;
+        bool eraseWasLive = _drag == DragMode.Erase;
+        if (_drag is DragMode.Draw or DragMode.Shape)
+        {
+            FinishLiveStroke();
+            _drag = DragMode.None;
+        }
+        else if (_drag == DragMode.Erase)
+        {
+            CommitEraseSession();
+            _drag = DragMode.None;
+        }
+        else if (_drag == DragMode.Laser)
+        {
+            _laser.Clear();
+            _laserTimer.Stop();
+            _drag = DragMode.None;
+        }
+        // Erase session with no live _drag (palm rub, or a lift
+        // whose drain is still pending): committing is what lift
+        // does, and CommitEraseSession is idempotent — a second
+        // call while the drain is pending only re-marks it
+        // pending, and a drained session finalises at once.
+        // This also covers a palm-erase snapshot that used to
+        // survive a reset and re-join on the next page/tool
+        // (TS-08 residual). Skipped when the live Erase drag
+        // above already committed it.
+        if (_eraseSnapshot != null && !eraseWasLive)
+            CommitEraseSession();
     }
 
     private void LogInput(string what, bool force = false)

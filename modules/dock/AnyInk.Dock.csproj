@@ -20,6 +20,8 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="..\..\Models\DockLogic.cs" Link="DockLogic.cs" />
+    <Compile Include="..\..\Models\ButtonPressLogic.cs" Link="ButtonPressLogic.cs" />
+    <Compile Include="..\..\Models\BubblePanelLogic.cs" Link="BubblePanelLogic.cs" />
     <Compile Include="..\..\Models\ToolbarSelectionModule.cs" Link="ToolbarSelectionModule.cs" />
     <Compile Include="..\..\Models\ToolbarIconModule.cs" Link="ToolbarIconModule.cs" />
     <Compile Include="..\..\Models\BubbleControlModule.cs" Link="BubbleControlModule.cs" />

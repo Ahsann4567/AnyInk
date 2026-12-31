@@ -117,7 +117,12 @@ public sealed partial class PageCanvas
             // handles only — no distortion white box (tester).
             var quadPts = new[] { rect.TopLeft, rect.TopRight,
                                   rect.BottomRight, rect.BottomLeft };
-            bool freeHandles = FreeTransformModule.CanFree(_selected);
+            // Shape boundary per teacher image: 4 corner squares
+            // (scale whole), 4 side-middle circles (resize that
+            // side), top round rotate handle below.
+            bool freeHandles = FreeTransformModule.CanFree(_selected)
+                || (_selected.Count > 0
+                    && _selected.All(st => st.IsShape));
             foreach (var corner in quadPts)
                 if (freeHandles)
                     dc.DrawRectangle(Brushes.White,
@@ -126,8 +131,11 @@ public sealed partial class PageCanvas
                 else
                     dc.DrawEllipse(Brushes.White,
                         new Pen(accent, 1.8), corner, 8, 8);
-            // Edge-midpoint free-transform handles (drag edge).
-            if (FreeTransformModule.CanFree(_selected))
+            // Edge-midpoint side dots: shape selections always
+            // (resize that side only), free selections as before.
+            if (FreeTransformModule.CanFree(_selected)
+                || (_selected.Count > 0
+                    && _selected.All(st => st.IsShape)))
                 for (int i = 0; i < 4; i++)
                 {
                     var mid = new Point(

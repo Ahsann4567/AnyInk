@@ -48,7 +48,7 @@ public sealed class MainView : UserControl
 
     public MainView()
     {
-        _pages.Add(PageEntry.Blank(1280, 720, "#FFFFFFFF"));
+        _pages.Add(PageEntry.Blank(1280, 720, PageSequence.DefaultBlankFillColor));
         _canvas.Strokes = _strokes;
         _canvas.InkChanged += () =>
         {
@@ -221,7 +221,11 @@ public sealed class MainView : UserControl
         {
             var cur = _pages[_pageIndex];
             _pages.Insert(_pageIndex + 1,
-                PageEntry.Blank(cur.WidthPt, cur.HeightPt, "#FFFFFFFF"));
+                PageEntry.Blank(cur.WidthPt, cur.HeightPt,
+                    cur.IsBlank
+                        ? cur.FillColor
+                          ?? PageSequence.DefaultBlankFillColor
+                        : PageSequence.DefaultBlankFillColor));
             Goto(_pageIndex + 1);
         }, 38);
         Sep();
@@ -517,7 +521,7 @@ public sealed class MainView : UserControl
     {
         _pdfBytes = null; _docName = "Blank page";
         _pages.Clear(); _strokes.Clear(); _undo.Clear();
-        _pages.Add(PageEntry.Blank(1280, 720, "#FFFFFFFF"));
+        _pages.Add(PageEntry.Blank(1280, 720, PageSequence.DefaultBlankFillColor));
         _pageIndex = 0; ShowPage();
     }
     private void Goto(int index)

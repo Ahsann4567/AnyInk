@@ -312,7 +312,6 @@ public partial class MainWindow : Window
         HighlighterPop ??= FindName("HighlighterPop") as Border;
         EraserPop ??= FindName("EraserPop") as Border;
         ShapesPop ??= FindName("ShapesPop") as Border;
-        GeometryPop ??= FindName("GeometryPop") as Border;
         GeometryBtn ??= FindName("GeometryBtn") as Button;
         TextBtn ??= FindName("TextBtn") as Button;
         RecentFilesPanel ??= FindName("RecentFilesPanel") as WrapPanel;
@@ -492,7 +491,7 @@ public partial class MainWindow : Window
             Canvas?.SetRawPalmDecision(
                 decision.PalmActive, decision.BoardType,
                 decision.Width, decision.Height,
-                decision.Heartbeat);
+                decision.Heartbeat, decision.PendingEnd);
         _rawHid.SizeDrivesEraserAvailable += () =>
             Canvas?.SetHidSizeDrivesEraser();
         ApplyBoardTypeMode();
@@ -773,6 +772,7 @@ public partial class MainWindow : Window
         page = Math.Clamp(page, 0, LivePageCount - 1);
         if (page == _page && ReferenceEquals(_displayedDoc, _doc) &&
             _displayedPageId == CurrentEntry?.Id) return;
+        Canvas?.ResetTouchInput(commitLive: true); // PR3 TS-02/03 + touch/palm/pinch
         int fromPage = _page;
         _slideChangeStartTicks =
             System.Diagnostics.Stopwatch.GetTimestamp();
@@ -1762,8 +1762,8 @@ public partial class MainWindow : Window
         ScheduleRender();
     }
 
-    private void FitWidth_Click(object sender, RoutedEventArgs e) => ApplyFit(ViewMode.FitWidth);
-    private void FitPage_Click(object sender, RoutedEventArgs e) => ApplyFit(ViewMode.FitPage);
+    private void FitWidth_Click(object sender, RoutedEventArgs e) { if (Canvas?.ZoomLocked == true) { UpdateZoomLockUi(); return; } ApplyFit(ViewMode.FitWidth); }
+    private void FitPage_Click(object sender, RoutedEventArgs e) { if (Canvas?.ZoomLocked == true) { UpdateZoomLockUi(); return; } ApplyFit(ViewMode.FitPage); }
 
     private void FreeZoom_Click(object sender, RoutedEventArgs e)
     {
@@ -1776,6 +1776,53 @@ public partial class MainWindow : Window
     /// so the teacher can refit mid-presentation without exiting.</summary>
     private void ToolbarFit_Click(object sender, RoutedEventArgs e) =>
         ApplyFit(_mode == ViewMode.FitWidth ? ViewMode.FitPage : ViewMode.FitWidth);
+
+    /// <summary>Middle dock zoom button (previous dock style):
+    /// freehand pinch zoom, tap to lock zoom when satisfied,
+    /// tap again to unlock. Only zoom locks — pan (two-finger
+    /// drag) and every tool keep working.</summary>
+    private readonly Models.ZoomLockTapGate _zoomLockTapGate = new();
+
+    private void ZoomLock_Click(object sender, RoutedEventArgs e)
+    {
+        // Press-apply already toggled on the genuine press;
+        // this Click is its release/press-mode twin. Only a
+        // Click with no press (keyboard/accessibility) toggles.
+        if (ToolClickIsPressRelease(sender)) return;
+        ToggleZoomLock("click");
+    }
+
+    /// <summary>One tap = one toggle, padlock icon at once
+    /// (Post16Fix7). Alias twins of the same tap (sequential
+    /// touch/stylus/mouse flavours, second finger on the
+    /// button) are absorbed by the gate and logged, never
+    /// toggling back to Free.</summary>
+    private void ToggleZoomLock(string source)
+    {
+        if (Canvas == null) return;
+        if (!_zoomLockTapGate.TryToggle(Environment.TickCount64))
+        {
+            DiagSvc.Log("zoom",
+                $"zoomLock alias ignored source={source} " +
+                $"state={Canvas.ZoomLock}");
+            return;
+        }
+        Canvas.ZoomLock = Models.ZoomLockLogic.Toggle(Canvas.ZoomLock);
+        UpdateZoomLockUi();
+        DiagSvc.Log("zoom",
+            $"zoomLock={Canvas.ZoomLock} percent={Canvas.ZoomPercent} " +
+            $"source={source}");
+    }
+
+    private void UpdateZoomLockUi()
+    {
+        if (ZoomLockBtn == null || Canvas == null) return;
+        ZoomLockBtn.Content = MakeGlossyToolIcon(
+            Models.ZoomLockLogic.IconKey(Canvas.ZoomLock));
+        ZoomLockBtn.ToolTip = Models.ZoomLockLogic.IndicatorText(
+            Canvas.ZoomLock, Canvas.ZoomPercent);
+        SetToolButtonActive(ZoomLockBtn, Canvas.ZoomLocked);
+    }
 
     private void UpdateSegButtons()
     {
@@ -1853,8 +1900,13 @@ public partial class MainWindow : Window
         // hold, so one finger can never step twice. Nothing is
         // marked handled: button press visual and dock feedback
         // keep working exactly as before.
-        button.PreviewMouseLeftButtonDown += (_, _) =>
+        // Promoted mouse twin never steps again (point 1):
+        // touch/stylus already began this press.
+        button.PreviewMouseLeftButtonDown += (_, e) =>
+        {
+            if (e.StylusDevice != null) return;
             BeginZoomPress(button, direction);
+        };
         button.PreviewTouchDown += (_, _) =>
             BeginZoomPress(button, direction);
         button.PreviewStylusDown += (_, _) =>
@@ -2473,6 +2525,7 @@ public partial class MainWindow : Window
 
     private void Undo_Click(object sender, RoutedEventArgs e)
     {
+        if (Canvas?.IsInkActive == true) return; // PR3 TS-09
         FlushDeferredUndoCommits();
         if (_undo.Count == 0) return;
         var entry = _undo.Pop();
@@ -2544,6 +2597,7 @@ public partial class MainWindow : Window
 
     private void Redo_Click(object sender, RoutedEventArgs e)
     {
+        if (Canvas?.IsInkActive == true) return; // PR3 TS-09
         FlushDeferredUndoCommits();
         if (_redo.Count == 0) return;
         var entry = _redo.Pop();
@@ -2881,7 +2935,6 @@ public partial class MainWindow : Window
                     HighlighterPop?.Visibility == Visibility.Visible ||
                     EraserPop?.Visibility == Visibility.Visible ||
                     ShapesPop?.Visibility == Visibility.Visible ||
-                    GeometryPop?.Visibility == Visibility.Visible ||
                     SelectPop?.Visibility == Visibility.Visible ||
                     ThumbsPanel?.Visibility == Visibility.Visible ||
                     LibraryPanel?.Visibility == Visibility.Visible ||
@@ -2928,6 +2981,9 @@ public partial class MainWindow : Window
     {
         if (text != null) BusyText.Text = text;
         BusyOverlay.Visibility = busy ? Visibility.Visible : Visibility.Collapsed;
+        if (BatchCancelBtn != null)
+            BatchCancelBtn.Visibility = busy && _batchOpenCts != null
+                ? Visibility.Visible : Visibility.Collapsed;
         Cursor = busy ? Cursors.Wait : null;
     }
 }

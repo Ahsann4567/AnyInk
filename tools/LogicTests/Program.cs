@@ -481,13 +481,13 @@ Check(DockLogic.LabelLeft(890, 110, 900) == 790,
     }
     var hl = new Stroke { Opacity = 0.45, IsHighlighter = true,
                           PressureSensitive = false };
-    Check(hl.IsHighlighterInk && hl.EffectiveOpacity == HighlighterModule.Opacity,
-          "highlighter remains translucent");
+    Check(hl.IsHighlighterInk && hl.EffectiveOpacity == 0.45,
+          "PR3 TS-11 highlighter keeps stored opacity");
     var legacyHl = new Stroke { Opacity = 0.45,
                                 PressureSensitive = false };
     Check(legacyHl.IsHighlighterInk &&
-          legacyHl.EffectiveOpacity == HighlighterModule.Opacity,
-          "legacy highlighter (no flag) remains translucent");
+          legacyHl.EffectiveOpacity == 0.45,
+          "PR3 TS-11 legacy highlighter keeps 0.45");
     var legacyPencil = new Stroke { Pen = PenType.Pencil,
         Opacity = 0.75, PressureSensitive = true };
     Check(legacyPencil.EffectiveOpacity == 1.0,
@@ -2921,12 +2921,11 @@ Check(PinchZoomLogic.Factor(200,400)==1.22, "pinch factor clamped");
           "singlePalm: mid-contact sensitivity change inert");
 
     // Palm machine: qualified single palm erases and continues at
-    // one contact; unqualified/stylus/pointer never start it.
+    // one contact; unqualified/stylus never start it
+    // (any tool starts it since Post16Fix6).
     var machine = new PalmGestureMachine();
     Check(machine.ObserveSinglePalm(ToolKind.Pen, false, false)
           == PalmPhase.Idle
-          && machine.ObserveSinglePalm(ToolKind.Pointer, true, false)
-             == PalmPhase.Idle
           && machine.ObserveSinglePalm(ToolKind.Pen, true, true)
              == PalmPhase.Idle
           && machine.ObserveSinglePalm(ToolKind.Pen, true, false)
@@ -3313,7 +3312,7 @@ Check(CompassGesture.DecideRelease(
     Check(weak.SupersampleUpgradeDelayMs == 250
           && weak.SupersampleUpgradeBatch == 2
           && weak.AutosaveDelayMs == 1000 && weak.AutosaveMaxDelayMs == 6000
-          && weak.ThumbnailMaxPerLoad == 300
+          && weak.ThumbnailMaxPerLoad == 150
           && weak.EraseBudgetScale == 0.85,
           "onepath: deferred work/autosave timing identical for all");
     Check(weak.GcHeapHardLimitBytes == 4 * GiB * 30 / 100
@@ -3337,7 +3336,7 @@ Check(CompassGesture.DecideRelease(
           && strong.PageRenderMaxPixels == 8_000_000
           && strong.PageRenderMaxDpi == 300
           && strong.ThumbnailTargetWidthPx == 200
-          && strong.ThumbnailMaxPerLoad == 300
+          && strong.ThumbnailMaxPerLoad == 150
           && strong.SupersampleUpgradeDelayMs == 250
           && strong.SupersampleUpgradeBatch == 2
           && strong.AutosaveDelayMs == 1000
@@ -3355,11 +3354,11 @@ Check(CompassGesture.DecideRelease(
     var mid86 = HardwareProfile.For(2, 16 * GiB, 20, isX86: true);
     Check(!mid.IsMid && !mid.IsWeak && mid.PageRenderMaxPixels == 8_000_000
           && mid.InkSupersampleFactorCap == 3.0
-          && mid.ThumbnailByteBudget == 48L * 1024 * 1024,
+          && mid.ThumbnailByteBudget == 24L * 1024 * 1024,
           "onepath: 8GB Tier2 same path, no mid mode");
     Check(!mid86.IsMid && mid86.GcHeapHardLimitBytes == GiB
-          && strong.ThumbnailByteBudget == 48L * 1024 * 1024
-          && weak.ThumbnailByteBudget == 48L * 1024 * 1024,
+          && strong.ThumbnailByteBudget == 24L * 1024 * 1024
+          && weak.ThumbnailByteBudget == 24L * 1024 * 1024,
           "onepath: x86 GC safety cap only; thumbnail budget same");
     var tel = new FrameTelemetry(100);
     for (int i = 1; i <= 100; i++) tel.Record(i);
@@ -5364,6 +5363,28 @@ Check(new InkSettings { ThumbEraserEnabled = true,
           && sanitized[1].OriginalIndex == 0,
           "multi-duplicate: duplicated original survives reload sanitize");
 
+    // PR3 EXP-H3: stale page ids remap strokes, ink not orphaned.
+    {
+        var stalePages = new List<PageEntry?>
+        {
+            new PageEntry { Id = "stale-guid-1", OriginalIndex = 0, WidthPt = 595, HeightPt = 842 },
+            new PageEntry { Id = "stale-guid-2", OriginalIndex = 1, WidthPt = 595, HeightPt = 842 },
+        };
+        var staleInk = new List<Stroke>
+        {
+            new Stroke { PageId = "stale-guid-1", Page = 0, Points = { new InkPoint(1, 1, 0.5) } },
+            new Stroke { PageId = "stale-guid-2", Page = 1, Points = { new InkPoint(2, 2, 0.5) } },
+        };
+        var fixedPages = PageSequence.Sanitize(stalePages,
+            new List<(double, double)> { (595, 842), (595, 842) }, staleInk);
+        Check(fixedPages[0].Id == "orig:0" && staleInk[0].PageId == "orig:0"
+              && staleInk[1].PageId == "orig:1",
+              "PR3 EXP-H3 sanitize remaps strokes");
+        var exportPlan = PageSequence.BuildExportPlan(fixedPages, staleInk);
+        Check(exportPlan[0].Strokes.Count == 1 && exportPlan[1].Strokes.Count == 1,
+              "PR3 EXP-H3 remapped ink in export plan");
+    }
+
     // Export selected: subset only, sequence order, no leaked ink.
     var (expPages, expStrokes) = ThumbnailMultiSelectModule.ExportSubset(
         pages, strokes, new[] { 4, 1 });
@@ -6630,15 +6651,26 @@ Check(new InkSettings { ThumbEraserEnabled = true,
           "highlighter: visible opacity, white->amber, yellow deepened");
     Check(GeminiUiModule.FullscreenOnlyInDock
           && !GeminiUiModule.TopBarFullscreenDuplicate
-          && GeminiUiModule.GeometrySeparateFromShapes,
-          "gemini: fullscreen dock-only, geometry separate");
+          && !GeminiUiModule.GeometrySeparateFromShapes,
+          "gemini: fullscreen dock-only, geometry under shapes");
+    string mainXaml = System.IO.File.ReadAllText(
+        System.IO.Path.Combine(AppContext.BaseDirectory,
+            "..", "..", "..", "..", "..", "MainWindow.xaml"));
+    int shapesAt = mainXaml.IndexOf("x:Name=\"ShapesPop\"");
+    int geoBoxAt = mainXaml.IndexOf("GEOMETRY BOX");
+    int fillAt = mainXaml.IndexOf("x:Name=\"FillPop\"");
+    Check(shapesAt >= 0 && geoBoxAt > shapesAt && fillAt > geoBoxAt
+          && !mainXaml.Contains("x:Name=\"GeometryPop\"")
+          && mainXaml.Contains("x:Name=\"CompassBtn\"")
+          && mainXaml.Contains("x:Name=\"ProtractorBtn\""),
+          "geometry: box at bottom of Shapes panel, no separate popover");
     string[] mustKeep =
     {
         "Start recent grid", "Blank page", "Open files", "Screen annotate",
         "Thumbnail rail", "Thumbnail multi-select", "Page number",
         "Zoom percent", "Manual zoom +/-", "Fit Width", "Fit Page",
         "Fullscreen bottom dock only", "Exit fullscreen in dock",
-        "Fullscreen slide swipe", "Tabs", "Geometry separate", "Compass",
+        "Fullscreen slide swipe", "Tabs", "Geometry under Shapes", "Compass",
         "Divider", "Protractor", "Shapes separate", "Intelligent shapes",
         "Table +/-", "X-Y axes", "Math grid page", "Text tool",
         "Pointer swipe/pan/pinch", "Pen fountain/brush/pencil/marker",
@@ -7523,9 +7555,11 @@ Check(ResourceModule.ThemeDictionaryUri
           && hidTracker.PalmActive
           && !hidTracker.ObserveDecoded(false, 1100).Changed
           && hidTracker.PalmActive
-          && hidTracker.ObserveDecoded(false, 1200).Changed
+          && !hidTracker.ObserveDecoded(false, 1200).Changed
+          && hidTracker.PalmActive
+          && hidTracker.ObserveDecoded(false, 1600).Changed
           && !hidTracker.PalmActive,
-        "hid58: decoded palm hysteresis on/off");
+        "hid58: decoded palm hysteresis, sustained small ends");
     // Trial7 FreshPositions: 150 ms window, synthetic
     // mouse-split entries excluded, held-hand fallback is
     // the latest real pointer only.
@@ -7801,7 +7835,8 @@ Check(ResourceModule.ThemeDictionaryUri
         "rawpalm: IR >150, capacitive >158, cursor 90x135");
 
     // Tracker: on at first palm report, repeat no change,
-    // one below-threshold flicker keeps palm, second ends.
+    // below-threshold flicker keeps palm (Fix6 hold), only
+    // sustained below-threshold ends it.
     var tracker = new RawPalmTracker();
     Check(tracker.Observe(BoardKind.Ir, 100, 100, 1, 0)
               == (false, false)
@@ -7816,35 +7851,41 @@ Check(ResourceModule.ThemeDictionaryUri
           && tracker.Observe(BoardKind.Ir, 100, 100, 2, 50)
               == (true, false)
           && tracker.Observe(BoardKind.Ir, 90, 90, 1, 60)
+              == (true, false)
+          && tracker.Observe(BoardKind.Ir, 90, 90, 1, 600)
               == (false, true)
           && !tracker.PalmActive,
-        "rawpalm tracker: hysteresis, 2 below reports end");
-    // Lift ends at once: contacts 0, or size drops to 0.
-    Check(tracker.Observe(BoardKind.Capacitive, 200, 50, 2, 100)
+        "rawpalm tracker: hysteresis, sustained below ends");
+    // Lift: flicker zero held, sustained zero ends; one
+    // zero then silence ends via Tick after the hold.
+    Check(tracker.Observe(BoardKind.Capacitive, 200, 50, 2, 1000)
               == (true, true)
-          && tracker.Observe(BoardKind.Capacitive, 200, 50, 0, 110)
+          && tracker.Observe(BoardKind.Capacitive, 200, 50, 0, 1010)
+              == (true, false)
+          && tracker.Observe(BoardKind.Capacitive, 200, 50, 0, 1200)
               == (false, true)
-          && tracker.Observe(BoardKind.Capacitive, 200, 50, 2, 120)
+          && tracker.Observe(BoardKind.Capacitive, 200, 50, 2, 1300)
               == (true, true)
-          && tracker.Observe(BoardKind.Capacitive, 0, 0, 2, 130)
-              == (false, true),
-        "rawpalm tracker: lift (contacts 0 / size 0) ends");
-    // Silence timeout: 300 ms still on, 301 ends; a
+          && tracker.Observe(BoardKind.Capacitive, 0, 0, 2, 1310)
+              == (true, false)
+          && tracker.Tick(1500) == (false, true),
+        "rawpalm tracker: lift hold, sustained/silent zero ends");
+    // Silence timeout (Fix6 800 ms): gap held, then ends; a
     // size-less report with contacts refreshes the clock.
-    Check(tracker.Observe(BoardKind.Ir, 400, 100, 3, 1000)
+    Check(tracker.Observe(BoardKind.Ir, 400, 100, 3, 2000)
               == (true, true)
-          && tracker.Tick(1300) == (true, false),
-        "rawpalm tracker: timeout not yet at 300ms");
-    tracker.NoteReport(1250);
-    Check(tracker.Tick(1550) == (true, false)
-          && tracker.Tick(1551) == (false, true)
+          && tracker.Tick(2800) == (true, false),
+        "rawpalm tracker: timeout not yet at 800ms");
+    tracker.NoteReport(2750);
+    Check(tracker.Tick(3550) == (true, false)
+          && tracker.Tick(3551) == (false, true)
           && tracker.Tick(9999) == (false, false),
-        "rawpalm tracker: NoteReport refreshes, >300ms ends");
+        "rawpalm tracker: NoteReport refreshes, >800ms ends");
     // Unknown kind never activates; Reset reports wasActive.
-    Check(tracker.Observe(BoardKind.Unknown, 9999, 9999, 5, 2000)
+    Check(tracker.Observe(BoardKind.Unknown, 9999, 9999, 5, 4000)
               == (false, false)
           && !tracker.Reset()
-          && tracker.Observe(BoardKind.Ir, 400, 100, 3, 2010)
+          && tracker.Observe(BoardKind.Ir, 400, 100, 3, 4010)
               == (true, true)
           && tracker.Reset() && !tracker.PalmActive,
         "rawpalm tracker: unknown inert, reset reports state");
@@ -7855,10 +7896,12 @@ Check(ResourceModule.ThemeDictionaryUri
     for (long t = 10100; t <= 20000; t += 100)
         capped.NoteReport(t);
     Check(capped.Tick(10000
-              + RawPalmTracker.NoteReportMaxExtensionMs + 300)
+              + RawPalmTracker.NoteReportMaxExtensionMs
+              + RawHidPalmLogic.LiftTimeoutMs)
               == (true, false)
           && capped.Tick(10000
-              + RawPalmTracker.NoteReportMaxExtensionMs + 301)
+              + RawPalmTracker.NoteReportMaxExtensionMs
+              + RawHidPalmLogic.LiftTimeoutMs + 1)
               == (false, true),
         "audit: NoteReport refresh capped");
 }
@@ -9267,6 +9310,603 @@ Check(enabledFeats.Count == 1 && enabledFeats[0].Id == "mod.alpha",
     Check(InkGeometry.IsTextureProfile(InkProfile.TextureChalk)
           && !InkGeometry.IsTextureProfile(InkProfile.Hard),
           "trial24: texture profile gate");
+}
+
+
+// ----- Post-v1.0.16 trial: points 1,6,2,4+5,3 -----
+{
+    // Point 1: one touch once, two taps twice, no time window.
+    var gate = new ButtonPressGate();
+    int undo = 0;
+    void Tap(int id)
+    {
+        if (gate.TryPress(PressFlavour.Touch, id)) undo++;
+        // promoted mouse twin of the same tap: never counts
+        if (gate.TryPress(PressFlavour.Mouse, 0, promotedMouse: true)) undo++;
+        if (gate.TryPress(PressFlavour.Mouse, 0)) undo++; // twin while down
+        Check(!gate.ClickShouldApply(), "post16: press Click suppressed");
+        gate.Release(PressFlavour.Touch, id);
+        Check(!gate.ClickShouldApply(), "post16: release Click suppressed once");
+        gate.ClearPendingClick();
+    }
+    Tap(11);
+    Check(undo == 1, "post16: one touch = one Undo");
+    Tap(12); // immediate second tap, no waiting: must count
+    Check(undo == 2, "post16: two taps = two Undo (no time window)");
+    Check(gate.ClickShouldApply(), "post16: keyboard Click still applies");
+    var mouseGate = new ButtonPressGate();
+    Check(mouseGate.TryPress(PressFlavour.Mouse, 0), "post16: real mouse applies");
+    Check(!mouseGate.TryPress(PressFlavour.Mouse, 0), "post16: duplicate mouse down inert");
+    mouseGate.Release(PressFlavour.Mouse, 0);
+    Check(mouseGate.TryPress(PressFlavour.Mouse, 0), "post16: second mouse click applies");
+    var penGate = new ButtonPressGate();
+    Check(penGate.TryPress(PressFlavour.Stylus, 7), "post16: pen tap applies");
+    Check(!penGate.TryPress(PressFlavour.Mouse, 0, promotedMouse: true),
+          "post16: pen promoted mouse twin inert");
+    penGate.Release(PressFlavour.Stylus, 7);
+    // Click-carrier buttons (Fullscreen/Undo/pen tray, no
+    // press-apply): promoted mouse raises the only Click and
+    // must pass exactly once per tap (Post16 regression).
+    var fsGate = new ButtonPressGate();
+    int fs = 0;
+    void FsTap(int id)
+    {
+        if (fsGate.TryClickCarrierPress(PressFlavour.Touch, id)) { }
+        if (fsGate.TryClickCarrierPress(PressFlavour.Mouse, 0, promotedMouse: true)) fs++;
+        if (fsGate.TryClickCarrierPress(PressFlavour.Mouse, 0, promotedMouse: true)) fs++;
+        if (fsGate.TryClickCarrierPress(PressFlavour.Mouse, 0)) fs++;
+        fsGate.Release(PressFlavour.Touch, id);
+    }
+    FsTap(21);
+    Check(fs == 1, "post16fix: fullscreen touch tap = one Click");
+    FsTap(22);
+    Check(fs == 2, "post16fix: second fullscreen tap = second Click");
+    var fsPen = new ButtonPressGate();
+    Check(fsPen.TryClickCarrierPress(PressFlavour.Stylus, 9), "post16fix: pen arms fullscreen");
+    Check(fsPen.TryClickCarrierPress(PressFlavour.Mouse, 0, promotedMouse: true),
+          "post16fix: pen promoted mouse carries Click");
+    Check(!fsPen.TryClickCarrierPress(PressFlavour.Mouse, 0, promotedMouse: true),
+          "post16fix: duplicate carrier suppressed");
+    fsPen.Release(PressFlavour.Stylus, 9);
+    var fsMouse = new ButtonPressGate();
+    Check(fsMouse.TryClickCarrierPress(PressFlavour.Mouse, 0), "post16fix: real mouse Click passes");
+    Check(!fsMouse.TryClickCarrierPress(PressFlavour.Mouse, 0), "post16fix: duplicate mouse down inert");
+    fsMouse.Release(PressFlavour.Mouse, 0);
+    Check(fsMouse.TryClickCarrierPress(PressFlavour.Mouse, 0), "post16fix: second mouse click passes");
+    // Triple-flavour board tap (touch+stylus+mouse): one apply.
+    var triGate = new ButtonPressGate();
+    Check(triGate.TryPress(PressFlavour.Touch, 31), "fix2: touch applies");
+    Check(!triGate.TryPress(PressFlavour.Stylus, 32), "fix2: stylus twin inert");
+    Check(!triGate.TryPress(PressFlavour.Mouse, 0, promotedMouse: true), "fix2: mouse twin inert");
+    triGate.Release(PressFlavour.Touch, 31);
+    Check(triGate.TryPress(PressFlavour.Stylus, 33), "fix2: next tap applies");
+    triGate.Release(PressFlavour.Stylus, 33);
+    var triCarrier = new ButtonPressGate();
+    int triClicks = 0;
+    if (triCarrier.TryClickCarrierPress(PressFlavour.Touch, 41)) { }
+    if (triCarrier.TryClickCarrierPress(PressFlavour.Stylus, 42)) triClicks++;
+    if (triCarrier.TryClickCarrierPress(PressFlavour.Mouse, 0, promotedMouse: true)) triClicks++;
+    if (triCarrier.TryClickCarrierPress(PressFlavour.Mouse, 0, promotedMouse: true)) triClicks++;
+    Check(triClicks == 1, "fix2: triple tap = one carrier Click");
+    triCarrier.Release(PressFlavour.Touch, 41);
+    // Every tray pen shows its own icon, never Fountain fallback.
+    var penIcons = Enum.GetValues<PenType>()
+        .Select(t => ToolbarIconModule.PenIcon(t)).ToList();
+    Check(penIcons.Distinct().Count() == penIcons.Count,
+          "fix2: all pen subtype icons distinct");
+    Check(ToolbarIconModule.PenIcon(PenType.Hard) == "PenVisual:Hard"
+          && ToolbarIconModule.PenIcon(PenType.Bamboo) == "PenVisual:Bamboo"
+          && ToolbarIconModule.PenIcon(PenType.Texture) == "PenVisual:Texture",
+          "fix2: hard/bamboo/texture icons show");
+    // Portrait zoom: vertical-only pinch still scales, lock
+    // toggles once per triple-flavour tap, pan Y still moves.
+    var portrait = PinchZoomLogic.Transform(
+        400, 600, 400, 620, 1.25, 1.0, 0, -100,
+        0.15, 9.0, locked: false, verticalOnly: true);
+    Check(portrait.Scale > 1.24 && portrait.OffsetX == 0,
+          "fix2: portrait pinch zooms, X preserved");
+    var zoomGate = new ButtonPressGate();
+    int zoomToggles = 0;
+    if (zoomGate.TryClickCarrierPress(PressFlavour.Touch, 51)) { }
+    if (zoomGate.TryClickCarrierPress(PressFlavour.Stylus, 52)) zoomToggles++;
+    if (zoomGate.TryClickCarrierPress(PressFlavour.Mouse, 0, promotedMouse: true)) zoomToggles++;
+    Check(zoomToggles == 1, "fix2: portrait zoom button one toggle per tap");
+    // Laser/highlighter -> Chinese brush: first tray pick wins
+    // the contact cycle; neighbour twin blocked until lift.
+    var tray = new TrayPickGate();
+    var t0 = DateTime.UtcNow;
+    object laserBtn = new(), bambooBtn = new(), hlBtn = new();
+    Check(tray.TryPick(laserBtn, t0), "fix3: laser pick wins");
+    Check(!tray.TryPick(bambooBtn, t0.AddMilliseconds(30)),
+          "fix3: bamboo neighbour twin blocked after laser");
+    Check(tray.TryPick(laserBtn, t0.AddMilliseconds(40)),
+          "fix3: same-button re-pick counts");
+    tray.ReleaseAll();
+    Check(tray.TryPick(bambooBtn, t0.AddMilliseconds(60)),
+          "fix3: deliberate bamboo after lift counts");
+    var tray2 = new TrayPickGate();
+    Check(tray2.TryPick(hlBtn, t0), "fix3: highlighter pick wins");
+    Check(!tray2.TryPick(bambooBtn, t0.AddMilliseconds(30)),
+          "fix3: bamboo neighbour twin blocked after highlighter");
+    Check(tray2.TryPick(bambooBtn,
+              t0.AddMilliseconds(TrayPickGate.LostLiftTimeoutMs + 1)),
+          "fix3: lost-lift timeout frees tray");
+    Check(ToolbarIconModule.PenSlotIcon(ToolKind.Laser, PenType.Bamboo) == "IconLaser"
+          && ToolbarIconModule.PenSlotIcon(ToolKind.Highlighter, PenType.Bamboo) == "HighlighterVisual"
+          && ToolbarIconModule.PenSlotIcon(ToolKind.Pen, PenType.Bamboo) == "PenVisual:Bamboo",
+          "fix3: laser/highlighter icon, never Chinese brush");
+    Check(ToolbarIconModule.HighlighterSlotIcon(ToolKind.Laser) == "IconLaser"
+          && ToolbarIconModule.HighlighterSlotIcon(ToolKind.Highlighter) == "HighlighterVisual",
+          "fix3: laser/highlighter slot icons show");
+    Check(ToolSelectLogic.IsNoOp(true, false)
+          && !ToolSelectLogic.IsNoOp(true, true)
+          && !ToolSelectLogic.IsNoOp(false, false),
+          "post16: tool select idempotent, re-tap is popover intent");
+
+    // Point 6: single finger writes; side-of-hand/fist erases.
+    HandEvidence Ev(int n, double w, double h, double span = 0,
+                    bool pen = false, bool near = false) =>
+        new(n, w, h, span, 0, pen, near, false);
+    Check(HandClassifyLogic.Classify(Ev(1, 30, 34)) == HandIntent.Writer,
+          "post16: single finger writes like pen");
+    Check(HandClassifyLogic.Classify(Ev(1, 45, 50)) == HandIntent.Writer,
+          "post16: flat finger still writes, never erases");
+    Check(HandClassifyLogic.Classify(Ev(1, 60, 95)) == HandIntent.PalmEraser,
+          "post16: side of hand erases instantly");
+    Check(HandClassifyLogic.Classify(Ev(1, 95, 60)) == HandIntent.PalmEraser,
+          "post16: side of hand rotated (left hand) erases");
+    Check(HandClassifyLogic.Classify(Ev(1, 42, 110)) == HandIntent.PalmEraser,
+          "post16: elongated hand edge erases");
+    Check(HandClassifyLogic.Classify(Ev(1, 80, 84)) == HandIntent.PalmEraser,
+          "post16: fist erases");
+    Check(HandClassifyLogic.Classify(Ev(2, 30, 34, 120)) == HandIntent.Inert,
+          "post16: two ordinary fingers never erase");
+    Check(HandClassifyLogic.Classify(Ev(3, 30, 34, 180)) == HandIntent.PalmEraser,
+          "post16: close 3-contact cluster is one hand");
+    Check(HandClassifyLogic.Classify(Ev(3, 30, 34, 900)) == HandIntent.Inert,
+          "post16: far-apart contacts are not a hand");
+    Check(HandClassifyLogic.Classify(Ev(1, 60, 95, pen: true)) == HandIntent.Inert,
+          "post16: pen down suppresses touch eraser");
+    Check(HandClassifyLogic.Classify(Ev(1, 30, 34, near: true)) == HandIntent.Inert,
+          "post16: pen near suppresses touch ink");
+    Check(HandClassifyLogic.Describe(Ev(1, 60, 95), HandIntent.PalmEraser)
+              .Contains("intent=PalmEraser"),
+          "post16: classification diagnostics line");
+    Check(FingerStrokeGate.IsProvisional(true, 100, 10)
+          && !FingerStrokeGate.IsProvisional(true, 900, 10)
+          && !FingerStrokeGate.IsProvisional(false, 100, 10),
+          "post16: finger stroke provisional window, pen never");
+    Check(FingerStrokeGate.CancelOnSecondContact(true, HandIntent.PalmEraser, false)
+          && FingerStrokeGate.CancelOnSecondContact(true, HandIntent.Inert, true)
+          && !FingerStrokeGate.CancelOnSecondContact(false, HandIntent.PalmEraser, true),
+          "post16: provisional cancels on palm/pinch, established never");
+
+    // Point 2: batch order, dedupe, unsupported, active first.
+    var plan = BatchOpenLogic.Plan(
+        new[] { @"C:\a\one.pdf", @"C:\a\two.PPTX", @"C:\a\one.pdf",
+                @"C:\a\notes.txt", @"C:\a\three.ink", @"C:\a\open.pdf" },
+        new[] { @"C:\a\open.pdf" });
+    Check(plan.Count == 6
+          && plan[0].Action == BatchItemAction.OpenTab
+          && plan[1].Action == BatchItemAction.OpenTab
+          && plan[2].Action == BatchItemAction.AlreadyOpen
+          && plan[3].Action == BatchItemAction.Unsupported
+          && plan[4].Action == BatchItemAction.OpenTab
+          && plan[5].Action == BatchItemAction.AlreadyOpen,
+          "post16: batch plan preserves order, dedupes, reports unsupported");
+    Check(BatchOpenLogic.ActiveIndex(new[] { false, true, true }) == 1
+          && BatchOpenLogic.ActiveIndex(new[] { false, false }) == -1,
+          "post16: first successfully opened file becomes active");
+    Check(BatchOpenLogic.ProgressText(1, 4, "two.pdf").Contains("2 of 4"),
+          "post16: batch progress text");
+    Check(BatchOpenLogic.SummaryText(3, 1, 1, false).Contains("1 could not open"),
+          "post16: batch summary keeps failures visible");
+
+    // Points 4+5: bubble panel side, tap vs drag, slide fit.
+    Check(BubblePanelLogic.IsTap(3, 4) && !BubblePanelLogic.IsTap(30, 0),
+          "post16: bubble tap vs drag threshold");
+    Check(BubblePanelLogic.SideFor(100, 0, 1920) == BubblePanelSide.Right,
+          "post16: bubble panel opens right normally");
+    Check(BubblePanelLogic.SideFor(1800, 0, 1920) == BubblePanelSide.Left,
+          "post16: bubble near right edge opens panel left");
+    var (leftL, widthL) = BubblePanelLogic.WindowBounds(
+        1800, true, BubblePanelSide.Left);
+    Check(Math.Abs(leftL + widthL - (1800 + BubblePanelLogic.BubbleSize)) < 0.01,
+          "post16: opening left keeps bubble in place");
+    var fit = BubblePanelLogic.FitWithMargin(960, 540, 1920, 1080);
+    Check(Math.Abs(fit.W / fit.H - 1920.0 / 1080) < 0.001 && fit.X > 0 && fit.Y > 0,
+          "post16: slide add keeps ratio with margin");
+    var (rw, rh) = BubblePanelLogic.ResizeKeepingRatio(480, 16.0 / 9, 960, 540);
+    Check(Math.Abs(rw / rh - 16.0 / 9) < 0.001,
+          "post16: corner resize keeps ratio, only resize");
+    Check(BubblePanelLogic.CapCapture(3840, 2160) == (2560, 1440)
+          && BubblePanelLogic.CapCapture(1280, 720) == (1280, 720),
+          "post16: capture resolution capped for weak PC");
+
+    // Point 3: pinch + zoom lock, pan still allowed.
+    Check(ZoomLockLogic.CanPinch(ZoomLockState.Free, false, false,
+              false, false, ToolKind.Pen),
+          "post16: pinch zoom in pen tool, no stroke yet");
+    Check(!ZoomLockLogic.CanPinch(ZoomLockState.Free, true, false,
+              false, false, ToolKind.Pen),
+          "post16: pen active = no pinch");
+    Check(!ZoomLockLogic.CanPinch(ZoomLockState.Locked, false, false,
+              false, false, ToolKind.Pointer),
+          "post16: zoom locked = two fingers do not zoom");
+    Check(ZoomLockLogic.LockedPairPans(ZoomLockState.Locked, false, false),
+          "post16: zoom locked = two-finger drag pans");
+    Eq(ZoomLockLogic.ApplyScale(ZoomLockState.Locked, 2.0, 1.5, 0.2, 8), 2.0,
+       "post16: locked scale unchanged exactly");
+    Eq(ZoomLockLogic.PageRadius(44, 2.0), 22,
+       "post16: eraser radius in page units at any zoom");
+    // Fix4: pen-slot re-tap while Highlighter/Laser/Stamp is
+    // active opens options, never switches to Chinese brush.
+    Check(ToolbarSelectionModule.Decide(ToolKind.Highlighter,
+              ToolKind.Pen, GeoToolKind.None, true, false)
+              .OpenPopoverOnly
+          && ToolbarSelectionModule.Decide(ToolKind.Laser,
+              ToolKind.Pen, GeoToolKind.None, true, false)
+              .OpenPopoverOnly
+          && ToolbarSelectionModule.Decide(ToolKind.Stamp,
+              ToolKind.Pen, GeoToolKind.None, true, false)
+              .OpenPopoverOnly
+          && ToolbarSelectionModule.Decide(ToolKind.Laser,
+              ToolKind.Highlighter, GeoToolKind.None, true, false)
+              .OpenPopoverOnly
+          && !ToolbarSelectionModule.Decide(ToolKind.Pointer,
+              ToolKind.Pen, GeoToolKind.None, true, false)
+              .OpenPopoverOnly,
+          "fix4: highlighter slot re-tap stays, never Chinese brush");
+    // Fix4: hand zoom every tool, icon is hand/lock not plus.
+    Check(ZoomLockLogic.CanPinch(ZoomLockState.Free, false, false,
+              false, false, ToolKind.Eraser)
+          && ZoomLockLogic.CanPinch(ZoomLockState.Free, false, false,
+              false, false, ToolKind.Shapes)
+          && ZoomLockLogic.CanPinch(ZoomLockState.Free, false, false,
+              false, false, ToolKind.Highlighter)
+          && ZoomLockLogic.IconKey(ZoomLockState.Free) == "HandZoom"
+          && ZoomLockLogic.IconKey(ZoomLockState.Locked)
+                 == "HandZoomLocked",
+          "fix4: hand zoom all tools, hand/lock icon no plus");
+    // Fix4 shape handles: side dot resizes that side only.
+    var ebox = (MinX: 100.0, MinY: 100.0, MaxX: 300.0, MaxY: 200.0);
+    var er = FreeTransformModule.EdgeResize(ebox, 1, 400, 150);
+    var el = FreeTransformModule.EdgeResize(ebox, 3, 0, 150);
+    var et = FreeTransformModule.EdgeResize(ebox, 0, 200, 50);
+    var eb = FreeTransformModule.EdgeResize(ebox, 2, 200, 300);
+    Check(Math.Abs(er.Fx - 1.5) < 1e-9 && er.Fy == 1
+          && er.AnchorX == 100
+          && Math.Abs(el.Fx - 1.5) < 1e-9 && el.AnchorX == 300
+          && Math.Abs(et.Fy - 1.5) < 1e-9 && et.Fx == 1
+          && et.AnchorY == 200
+          && Math.Abs(eb.Fy - 2.0) < 1e-9 && eb.AnchorY == 100
+          && FreeTransformModule.EdgeResize(ebox, 1, 101, 150).Fx > 0,
+          "fix4: side dot resizes that side only, opposite fixed");
+    Check(ZoomLockLogic.Toggle(ZoomLockState.Free) == ZoomLockState.Locked
+          && ZoomLockLogic.IndicatorText(ZoomLockState.Locked, 150)
+                 .Contains("locked"),
+          "post16: zoom lock toggle + indicator");
+}
+
+
+// ----- Post16Fix6: hand pinch (stylus fingers), continuous
+// palm, palm in all tools, dark-green blank board -----
+{
+    // Board evidence: fingers as stylusDown pen=False,
+    // distinct ids, far apart = pinch pair. First finger
+    // alone registers and writes/pans; second forms pair.
+    var pair = new PinchPairTracker();
+    Check(pair.Down("stylus", 11, 400, 400, 0)
+              == PinchDownResult.First
+          && pair.Count == 1
+          && pair.Down("stylus", 12, 700, 400, 120)
+              == PinchDownResult.Pair
+          && pair.Count == 2
+          && pair.Keys[0] == "stylus:11"
+          && pair.Keys[1] == "stylus:12",
+        "fix6 pinch: distinct far stylus ids form pair");
+    // Pair moves: spread qualifies zoom, together too;
+    // unknown move never creates a member.
+    Check(pair.Move("stylus", 11, 360, 400, 200)
+          && pair.Move("stylus", 12, 740, 400, 200)
+          && PinchZoomLogic.Qualifies(300, 380, 0)
+          && !pair.Move("stylus", 99, 100, 100, 210)
+          && pair.Count == 2,
+        "fix6 pinch: pair moves tracked, unknown invents none");
+    // Promoted mouse alias of finger 2 (near + recent):
+    // dedupe, still pair of two; its lift keeps the pair
+    // (stylus key still down); stylus lift suppresses rest.
+    Check(pair.Down("mouse", 0, 745, 405, 260)
+              == PinchDownResult.Alias
+          && pair.Count == 2
+          && pair.Up("mouse", 0) == 2
+          && pair.Up("stylus", 12) == 1
+          && pair.Up("stylus", 11) == 0,
+        "fix6 pinch: mouse alias dedupe + alias lift keeps pair");
+    // Same finger touch + stylus flavour near/recent: ONE
+    // finger, never a phantom pair (portrait pan stays pan).
+    var alias = new PinchPairTracker();
+    Check(alias.Down("touch", 5, 500, 500, 0)
+              == PinchDownResult.First
+          && alias.Down("stylus", 9, 530, 512, 80)
+              == PinchDownResult.Alias
+          && alias.Count == 1
+          && alias.Down("mouse", 0, 505, 498, 120)
+              == PinchDownResult.Alias
+          && alias.Count == 1,
+        "fix6 pinch: touch/stylus/mouse same finger aliases");
+    // Cross-flavour far second finger pairs with touch first;
+    // near-but-stale cross-flavour is a real second finger.
+    var mixed = new PinchPairTracker();
+    Check(mixed.Down("touch", 5, 300, 400, 0)
+              == PinchDownResult.First
+          && mixed.Down("stylus", 9, 650, 400, 300)
+              == PinchDownResult.Pair,
+        "fix6 pinch: touch first + far stylus second pairs");
+    var staleNear = new PinchPairTracker();
+    staleNear.Down("touch", 5, 500, 500, 0);
+    Check(staleNear.Down("stylus", 9, 540, 500,
+              PinchPairTracker.AliasWindowMs + 500)
+              == PinchDownResult.Pair,
+        "fix6 pinch: near cross-flavour after window is finger 2");
+    // Blob split: same-flavour ids on one fingertip rejected;
+    // shared mouse far re-press never drags tracked finger.
+    var blob = new PinchPairTracker();
+    blob.Down("stylus", 11, 400, 400, 0);
+    Check(blob.Down("stylus", 12, 412, 404, 50)
+              == PinchDownResult.BlobSplit
+          && blob.Count == 1,
+        "fix6 pinch: same-flavour blob split rejected");
+    var shared = new PinchPairTracker();
+    shared.Down("mouse", 0, 400, 400, 0);
+    Check(shared.Down("mouse", 0, 800, 400, 100)
+              == PinchDownResult.SharedMouse
+          && shared.Count == 1
+          && shared.Positions[0] == (400.0, 400.0)
+          && shared.Down("stylus", 7, 800, 400, 150)
+              == PinchDownResult.Pair,
+        "fix6 pinch: shared mouse ambiguous, stylus pairs");
+    // Third finger reported, pair members protected from
+    // stale prune while pair live; lone missed lift pruned.
+    var third = new PinchPairTracker();
+    third.Down("stylus", 1, 300, 400, 0);
+    third.Down("stylus", 2, 700, 400, 100);
+    Check(third.Down("stylus", 3, 500, 700, 5000,
+              pairLive: true) == PinchDownResult.Third
+          && third.Count == 3
+          && third.RemoveKey("stylus", 3) == 2,
+        "fix6 pinch: third finger, held pair not stale-pruned");
+    var phantom = new PinchPairTracker();
+    phantom.Down("stylus", 1, 300, 400, 0);
+    Check(phantom.Down("stylus", 2, 700, 400,
+              PinchPairTracker.StaleMs + 1000)
+              == PinchDownResult.First
+          && phantom.Count == 1,
+        "fix6 pinch: lone missed-lift entry pruned, no phantom pair");
+    // Touch-only member pruned when contact gone; stylus
+    // member never judged by touch contact list.
+    var retain = new PinchPairTracker();
+    retain.Down("stylus", 11, 300, 400, 0);
+    retain.Down("touch", 5, 700, 400, 50);
+    Check(retain.RetainLiveTouch(new HashSet<string>())
+              == 1
+          && retain.Keys[0] == "stylus:11",
+        "fix6 pinch: stale touch pruned, stylus member kept");
+    // Zoom lock: pair pans, scale exact; portrait
+    // VerticalOnly pinch still scales (fullscreen both ways).
+    Check(ZoomLockLogic.LockedPairPans(
+              ZoomLockState.Locked, false, false)
+          && ZoomLockLogic.ApplyScale(
+              ZoomLockState.Locked, 2.0, 1.4, 0.2, 9) == 2.0
+          && PinchZoomLogic.Transform(500, 400, 520, 420, 1.25,
+              2.0, 100, 50, 0.2, 9, locked: false,
+              verticalOnly: true).Scale == 2.5,
+        "fix6 pinch: zoom-lock pan + portrait pinch scales");
+
+    // Continuous palm (1301x409 trigger session): size dip
+    // + flicker zero + report gap mid-rub never drop palm;
+    // recovery needs no restart; sustained lift ends.
+    var cont = new RawPalmTracker();
+    Check(cont.Observe(BoardKind.Ir, 1301, 409, 2, 0)
+              == (true, true)
+          && cont.Observe(BoardKind.Ir, 120, 90, 3, 100)
+              == (true, false)   // hand splits, size dips
+          && cont.Observe(BoardKind.Ir, 110, 80, 3, 140)
+              == (true, false)   // 2nd small report, fast
+          && cont.Observe(BoardKind.Ir, 0, 0, 0, 180)
+              == (true, false)   // flicker zero
+          && cont.Observe(BoardKind.Ir, 1250, 390, 2, 260)
+              == (true, false)   // recovered, same session
+          && cont.Tick(900) == (true, false) // report gap
+          && cont.Observe(BoardKind.Ir, 1301, 409, 2, 950)
+              == (true, false)
+          && cont.Observe(BoardKind.Ir, 0, 0, 0, 1000)
+              == (true, false)
+          && cont.Tick(1000 + RawHidPalmLogic.LiftReportHoldMs)
+              == (false, true),
+        "fix6 palm: dip/flicker/gap held, sustained lift ends");
+
+    // Palm in ALL tools, stamp/sticker included; selected
+    // tool preserved by the machine (ToolBefore).
+    Check(Enum.GetValues<ToolKind>()
+              .All(PalmLogic.PalmEraseAllowedInTool)
+          && PalmLogic.PalmEraseAllowedInTool(ToolKind.Stamp),
+        "fix6 palm: allowed in every tool incl stamp");
+    foreach (var tool in Enum.GetValues<ToolKind>())
+    {
+        var machine = new PalmGestureMachine();
+        var phase = machine.ObserveSinglePalm(
+            tool, qualified: true, stylusWriting: false);
+        Check(phase == PalmPhase.Erasing
+              && machine.ToolBefore == tool
+              && machine.Lift() == tool,
+            $"fix6 palm: single palm erases in {tool}, tool kept");
+    }
+    var penGuard = new PalmGestureMachine();
+    Check(penGuard.ObserveSinglePalm(ToolKind.Stamp,
+              qualified: true, stylusWriting: true)
+              != PalmPhase.Erasing,
+        "fix6 palm: real pen writing still suppresses palm");
+
+    // Dark-green blank board default; sticky colour wins;
+    // existing pages unchanged; colour change = recolour
+    // the blank entry (plan changes it, originals skipped).
+    Check(PageSequence.DefaultBlankFillColor == "#FF0B3D2E"
+          && PageSequence.NewBlankFill(null)
+              == PageSequence.DefaultBlankFillColor
+          && PageSequence.NewBlankFill("#FFFFFFFF")
+              == "#FFFFFFFF",
+        "fix6 blank: dark green default, sticky colour wins");
+    var greenBlank = new List<PageEntry>
+        { PageEntry.Blank(960, 540,
+              PageSequence.NewBlankFill(null)) };
+    Check(greenBlank[0].IsBlank
+          && greenBlank[0].FillColor
+              == PageSequence.DefaultBlankFillColor
+          && !PageSequence.CloseSavePromptNeeded(
+              0, greenBlank, 1),
+        "fix6 blank: new board green, untouched closes silent");
+    var existing = new List<PageEntry>
+    {
+        PageEntry.Original(0, 960, 540),
+        PageEntry.Blank(960, 540, "#FFFFFFFF"),
+    };
+    var recolour = ThumbnailMultiSelectModule.PlanColour(
+        existing, new[] { 0, 1 }, "#FF112233");
+    Check(existing[0].FillColor == null
+          && recolour.Changes.Count == 1
+          && recolour.SkippedNonBlank == 1,
+        "fix6 blank: colour change recolours blank only");
+    var sanitized = PageSequence.Sanitize(
+        new List<PageEntry?>
+        {
+            new() { Id = "blank:old", WidthPt = 960,
+                    HeightPt = 540, FillColor = "#FFFFFFFF" },
+        },
+        new List<(double, double)> { (960, 540) });
+    Check(sanitized[0].FillColor == "#FFFFFFFF",
+        "fix6 blank: existing restored page colour unchanged");
+}
+
+// ----- Post16Fix7: zoom lock toggle + pen return -----
+{
+    // One tap = one toggle: first genuine flavour applies,
+    // sequential touch/stylus/mouse twins inside the alias
+    // window are absorbed, deliberate unlock tap counts.
+    var tapGate = new ZoomLockTapGate();
+    var lockState = ZoomLockState.Free;
+    void LockTap(double nowMs)
+    {
+        if (tapGate.TryToggle(nowMs))
+            lockState = ZoomLockLogic.Toggle(lockState);
+    }
+    LockTap(0);            // stylus pen=False finger press
+    LockTap(40);           // touch twin, sequential
+    LockTap(90);           // promoted-mouse twin
+    Check(lockState == ZoomLockState.Locked
+          && ZoomLockLogic.IconKey(lockState) == "HandZoomLocked",
+        "fix7 lock: one tap toggles once, padlock icon");
+    LockTap(600);          // deliberate second tap: unlock
+    Check(lockState == ZoomLockState.Free
+          && ZoomLockLogic.IconKey(lockState) == "HandZoom",
+        "fix7 lock: deliberate re-tap unlocks");
+    LockTap(650);          // twin of the unlock tap: inert
+    Check(lockState == ZoomLockState.Free,
+        "fix7 lock: unlock twin never re-locks");
+    // Press gate underneath: triple flavour while down is
+    // one genuine press; promoted mouse never applies.
+    var pressGate = new ButtonPressGate();
+    int pressApplies = 0;
+    if (pressGate.TryPress(PressFlavour.Stylus, 71)) pressApplies++;
+    if (pressGate.TryPress(PressFlavour.Touch, 72)) pressApplies++;
+    if (pressGate.TryPress(PressFlavour.Mouse, 0,
+            promotedMouse: true)) pressApplies++;
+    Check(pressApplies == 1
+          && !pressGate.ClickShouldApply(),
+        "fix7 lock: press-apply once, Click twin suppressed");
+    pressGate.Release(PressFlavour.Stylus, 71);
+    Check(!pressGate.ClickShouldApply()
+          && pressGate.ClickShouldApply(),
+        "fix7 lock: release Click suppressed, keyboard applies");
+
+    // Locked pinch: pair pans, scale EXACTLY unchanged for
+    // spread and together; unlock restores zoom scaling.
+    var lockedSpread = ZoomLockLogic.LockedPairStep(
+        2.0, 100, 50, centroidDx: 30, centroidDy: -12);
+    Check(lockedSpread.Scale == 2.0
+          && lockedSpread.OffsetX == 130
+          && lockedSpread.OffsetY == 38
+          && ZoomLockLogic.LockedPairPans(
+                 ZoomLockState.Locked, false, false)
+          && !ZoomLockLogic.CanPinch(ZoomLockState.Locked,
+                 false, false, false, false, ToolKind.Pen)
+          && ZoomLockLogic.ApplyScale(ZoomLockState.Locked,
+                 2.0, 1.22, 0.15, 9) == 2.0
+          && ZoomLockLogic.ApplyScale(ZoomLockState.Locked,
+                 2.0, 0.82, 0.15, 9) == 2.0,
+        "fix7 lock: locked pinch pans only, no scale change");
+    Check(ZoomLockLogic.CanPinch(ZoomLockState.Free,
+              false, false, false, false, ToolKind.Pen)
+          && ZoomLockLogic.ApplyScale(ZoomLockState.Free,
+                 2.0, 1.22, 0.15, 9) > 2.0
+          && PinchZoomLogic.Transform(500, 400, 500, 400,
+                 1.22, 2.0, 100, 50, 0.15, 9,
+                 locked: false, verticalOnly: false).Scale > 2.0,
+        "fix7 lock: unlock restores pinch zoom");
+
+    // Pen return: real pen ends palm NOW inside every hold
+    // (dip 450 / zero 180 / silence 800); small reports
+    // after cannot resurrect; hand landing again can.
+    var penReturn = new RawPalmTracker();
+    penReturn.Observe(BoardKind.Ir, 1301, 409, 2, 0);
+    penReturn.Observe(BoardKind.Ir, 120, 90, 3, 100); // dip
+    Check(penReturn.PalmActive && penReturn.PendingEnd
+          && penReturn.EndForPenDown() == (false, true)
+          && !penReturn.PalmActive && !penReturn.PendingEnd
+          && penReturn.Observe(BoardKind.Ir, 120, 90, 3, 150)
+                 == (false, false)
+          && penReturn.Tick(5000) == (false, false),
+        "fix7 palm: pen down ends dip hold at once, no resurrect");
+    var penZero = new RawPalmTracker();
+    penZero.Observe(BoardKind.Ir, 1301, 409, 2, 0);
+    penZero.Observe(BoardKind.Ir, 0, 0, 0, 100); // flicker/lift
+    Check(penZero.PendingEnd
+          && penZero.EndForPenDown() == (false, true)
+          && penZero.Observe(BoardKind.Ir, 1301, 409, 2, 400)
+                 == (true, true),
+        "fix7 palm: pen ends zero hold; hand re-land erases again");
+    // Fresh-down rule: writer return vs wipe continuity.
+    Check(PalmReturnLogic.FreshDownEndsPalm(
+              true, realPen: true, bigContact: false,
+              pendingEndEvidence: false, msSincePalmActivity: 0)
+          && PalmReturnLogic.FreshDownEndsPalm(
+              true, realPen: false, bigContact: false,
+              pendingEndEvidence: true, msSincePalmActivity: 10)
+          && PalmReturnLogic.FreshDownEndsPalm(
+              true, realPen: false, bigContact: false,
+              pendingEndEvidence: false,
+              msSincePalmActivity: PalmReturnLogic.FreshDownStaleMs)
+          && !PalmReturnLogic.FreshDownEndsPalm(
+              true, realPen: false, bigContact: false,
+              pendingEndEvidence: false, msSincePalmActivity: 20)
+          && !PalmReturnLogic.FreshDownEndsPalm(
+              true, realPen: false, bigContact: true,
+              pendingEndEvidence: true, msSincePalmActivity: 500)
+          && !PalmReturnLogic.FreshDownEndsPalm(
+              false, realPen: true, bigContact: false,
+              pendingEndEvidence: true, msSincePalmActivity: 500),
+        "fix7 palm: pen/small-after-lift ends, mid-rub/big keeps");
+    // Continuity untouched: dip/flicker/gap still held when
+    // no pen returns (Fix6 behaviour, stamp palm included).
+    var cont7 = new RawPalmTracker();
+    Check(cont7.Observe(BoardKind.Ir, 1301, 409, 2, 0)
+              == (true, true)
+          && cont7.Observe(BoardKind.Ir, 120, 90, 3, 100)
+              == (true, false) && cont7.PendingEnd
+          && cont7.Observe(BoardKind.Ir, 1250, 390, 2, 300)
+              == (true, false) && !cont7.PendingEnd
+          && PalmLogic.PalmEraseAllowedInTool(ToolKind.Stamp),
+        "fix7 palm: dip recovery same session, stamp palm kept");
 }
 
 Console.WriteLine(failures == 0 ? "ALL PASS" : $"{failures} FAILURES");

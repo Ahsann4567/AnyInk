@@ -6,21 +6,75 @@
         WindowStyle="None" ResizeMode="NoResize"
         AllowsTransparency="True" Background="Transparent"
         Topmost="True" ShowInTaskbar="False" ShowActivated="False">
-    <Grid Margin="4" Cursor="Hand"
-          ToolTip="Tap to annotate over the screen · drag to move · right-click for options">
-        <Border CornerRadius="30" BorderBrush="{DynamicResource HairlineBrush}" BorderThickness="1">
-            <Border.Background><RadialGradientBrush Center="0.35,0.3" GradientOrigin="0.35,0.3" RadiusX="0.85" RadiusY="0.85"><GradientStop Color="#FFFFFF" Offset="0"/><GradientStop Color="#EAF2FD" Offset="0.55"/><GradientStop Color="#C9DDF6" Offset="1"/></RadialGradientBrush></Border.Background>
-            <Border.Effect><DropShadowEffect BlurRadius="14" ShadowDepth="3" Opacity="0.28" Color="#33475E"/></Border.Effect>
-            <Grid>
-                <Ellipse Width="47" Height="47" HorizontalAlignment="Center" VerticalAlignment="Center"
-                         Stroke="{DynamicResource HairlineBrush}" StrokeThickness="1" Fill="{DynamicResource ActivePillBrush}"/>
-                <Path Data="{StaticResource IconPen}" Width="26" Height="26" Stretch="Uniform"
-                      HorizontalAlignment="Center" VerticalAlignment="Center"
-                      Stroke="{DynamicResource AccentBrush}" StrokeThickness="2" StrokeLineJoin="Round"
-                      StrokeStartLineCap="Round" StrokeEndLineCap="Round" Fill="Transparent"/>
-                <Ellipse Width="10" Height="10" HorizontalAlignment="Right" VerticalAlignment="Bottom"
-                         Margin="0,0,7,7" Fill="#DC2626" Stroke="White" StrokeThickness="1.5"/>
-            </Grid>
+    <!-- Screen mode lives in this bubble only: no full toolbar
+         along the bottom. Tap expands the panel beside the
+         bubble (right, or left near the right edge); tap again
+         collapses. Drag moves the bubble. -->
+    <Grid x:Name="RootGrid" VerticalAlignment="Top">
+        <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="Auto"/>
+            <ColumnDefinition Width="Auto"/>
+        </Grid.ColumnDefinitions>
+        <Grid x:Name="BubbleHost" Grid.Column="0" Width="68" Height="68"
+              Margin="0" Cursor="Hand" VerticalAlignment="Top"
+              ToolTip="Tap for screen tools · drag to move">
+            <Border Margin="4" CornerRadius="30" BorderBrush="{DynamicResource HairlineBrush}" BorderThickness="1">
+                <Border.Background><RadialGradientBrush Center="0.35,0.3" GradientOrigin="0.35,0.3" RadiusX="0.85" RadiusY="0.85"><GradientStop Color="#FFFFFF" Offset="0"/><GradientStop Color="#EAF2FD" Offset="0.55"/><GradientStop Color="#C9DDF6" Offset="1"/></RadialGradientBrush></Border.Background>
+                <Border.Effect><DropShadowEffect BlurRadius="14" ShadowDepth="3" Opacity="0.28" Color="#33475E"/></Border.Effect>
+                <Grid>
+                    <Ellipse Width="47" Height="47" HorizontalAlignment="Center" VerticalAlignment="Center"
+                             Stroke="{DynamicResource HairlineBrush}" StrokeThickness="1" Fill="{DynamicResource ActivePillBrush}"/>
+                    <Path Data="{StaticResource IconPen}" Width="26" Height="26" Stretch="Uniform"
+                          HorizontalAlignment="Center" VerticalAlignment="Center"
+                          Stroke="{DynamicResource AccentBrush}" StrokeThickness="2" StrokeLineJoin="Round"
+                          StrokeStartLineCap="Round" StrokeEndLineCap="Round" Fill="Transparent"/>
+                    <Ellipse Width="10" Height="10" HorizontalAlignment="Right" VerticalAlignment="Bottom"
+                             Margin="0,0,7,7" Fill="#DC2626" Stroke="White" StrokeThickness="1.5"/>
+                </Grid>
+            </Border>
+        </Grid>
+        <Border x:Name="PanelHost" Grid.Column="1" Width="228" Visibility="Collapsed"
+                Margin="8,0,0,0" VerticalAlignment="Top"
+                Background="{DynamicResource PanelBrush}"
+                BorderBrush="{DynamicResource HairlineBrush}" BorderThickness="1"
+                CornerRadius="18" Padding="10">
+            <StackPanel>
+                <Button x:Name="PanelReturnBtn" Content="⛶  Return to AnyInk"
+                        Height="46" FontSize="14" FontWeight="SemiBold"
+                        ToolTip="Back to AnyInk exactly where you were (fullscreen restored)"
+                        Click="PanelReturn_Click"/>
+                <Button x:Name="PanelPenBtn" Content="✎  Pen"
+                        Height="46" Margin="0,8,0,0" FontSize="14" FontWeight="SemiBold"
+                        ToolTip="Write over the screen"
+                        Click="PanelPen_Click"/>
+                <!-- Annotation options under the pen -->
+                <StackPanel x:Name="PanelColourRow" Orientation="Horizontal"
+                            HorizontalAlignment="Center" Margin="0,8,0,0"/>
+                <StackPanel x:Name="PanelThicknessRow" Orientation="Horizontal"
+                            HorizontalAlignment="Center" Margin="0,4,0,0"/>
+                <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Margin="0,6,0,0">
+                    <Button x:Name="PanelHighlighterBtn" Content="Highlighter" Width="96" Height="40" Margin="2,0" Click="PanelHighlighter_Click"/>
+                    <Button x:Name="PanelLaserBtn" Content="Laser" Width="62" Height="40" Margin="2,0" Click="PanelLaser_Click"/>
+                    <Button x:Name="PanelPointerBtn" Content="Pointer" Width="62" Height="40" Margin="2,0" Click="PanelPointer_Click"
+                            ToolTip="Use the app behind (no ink)"/>
+                </StackPanel>
+                <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Margin="0,6,0,0">
+                    <Button x:Name="PanelUndoBtn" Content="Undo" Width="72" Height="40" Margin="2,0" Click="PanelUndo_Click"/>
+                    <Button x:Name="PanelClearBtn" Content="Clear ink" Width="84" Height="40" Margin="2,0" Click="PanelClear_Click"/>
+                </StackPanel>
+                <Button x:Name="PanelEraserBtn" Content="⌫  Eraser"
+                        Height="46" Margin="0,8,0,0" FontSize="14" FontWeight="SemiBold"
+                        ToolTip="Erase screen ink (hand wipe also erases)"
+                        Click="PanelEraser_Click"/>
+                <Button x:Name="PanelShotBtn" Content="✂  Custom screenshot"
+                        Height="46" Margin="0,8,0,0" FontSize="14" FontWeight="SemiBold"
+                        ToolTip="Drag any area: copies at once, then New Slide / This Slide"
+                        Click="PanelShot_Click"/>
+                <Button x:Name="PanelSlideBtn" Content="＋  Add to slide"
+                        Height="46" Margin="0,8,0,0" FontSize="14" FontWeight="SemiBold"
+                        ToolTip="Screen annotation as a new slide (ratio kept, resize freely)"
+                        Click="PanelSlide_Click"/>
+            </StackPanel>
         </Border>
     </Grid>
 </Window>

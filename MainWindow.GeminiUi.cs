@@ -124,27 +124,33 @@ public partial class MainWindow
         }
     }
 
-    /// <summary>Geometry is its own dock section (separate from
-    /// Shapes): toggle its popover, same instruments/handlers.</summary>
+    /// <summary>Geometry lives at the bottom of the Shapes
+    /// panel (old GEOMETRY BOX placement, restored at AhsAn's
+    /// direction): opening Geometry shows that same panel,
+    /// never a separate popover elsewhere. Same instruments
+    /// and handlers. Clicking Geometry inside the open panel
+    /// keeps it open (the box is already visible below).</summary>
     private void Geometry_Click(object sender, RoutedEventArgs e)
     {
         if (ToolClickIsPressRelease(sender)) return;
-        bool wasOpen = GeometryPop?.Visibility == Visibility.Visible;
-        ClosePopovers();
-        if (!wasOpen && GeometryPop != null)
+        bool wasOpen = ShapesPop?.Visibility == Visibility.Visible;
+        if (!wasOpen)
         {
+            ClosePopovers();
             SyncGeometryButtons();
-            GeometryPop.Visibility = Visibility.Visible;
+            if (ShapesPop != null)
+                ShapesPop.Visibility = Visibility.Visible;
             DiagSvc.Artefact(
                 ToolArtefact.GeometryPanelOpened,
                 $"tool={_tool} geo={Canvas?.ActiveGeoTool}");
         }
+        else SyncGeometryButtons();
         SyncGeometryDockButton();
     }
 
     private void SyncGeometryDockButton()
     {
-        bool active = GeometryPop?.Visibility == Visibility.Visible
+        bool active = ShapesPop?.Visibility == Visibility.Visible
             || (Canvas?.ActiveGeoTool ?? GeoToolKind.None)
                 != GeoToolKind.None
             || Canvas?.RulerVisible == true
@@ -166,7 +172,8 @@ public partial class MainWindow
             Doc = doc,
             Pages = new List<PageEntry>
             {
-                PageEntry.MathGridPage(960, 540, "#FFFFFFFF",
+                PageEntry.MathGridPage(960, 540,
+                                       PageSequence.NewBlankFill(_stickyPageColor),
                                        _mathGridAxes)
             },
             Strokes = new List<Stroke>(),

@@ -133,9 +133,26 @@ public sealed partial class PageCanvas : FrameworkElement
             _tool = value;
             _shapeMoveArmed = false;
             _shapeTapCandidate = null;
+            // TS-10: the laser trail belongs to the Laser tool;
+            // it must not linger (or keep growing, see
+            // FinishLiveDragForSwitch) under the new tool.
+            _laser.Clear();
+            _laserTimer.Stop();
+            // TS-18: an open polygon/rubber-band draft is not a
+            // stroke; it must not survive the switch and resume
+            // under a new tool.
+            CancelPolygonDraft();
             // Tool change mid-contact: no stale touch/palm state may
             // leak into the new tool (v0.7.5 analysis patch).
+            // ResetTouchInput(commitLive: true) now also finishes
+            // a live mouse/stylus Draw/Shape/Erase/Laser drag
+            // exactly as lift would (TS-01/TS-05/TS-08).
             ResetTouchInput(commitLive: true);
+            // Merge of fix-B (TS-10/TS-22): clear the D3D wet
+            // layer after the drag is finished, so no stale D3D
+            // texture survives into the new tool. Null-safe:
+            // ClearD3DInk returns early when _d3dSurface is null.
+            ClearD3DInk();
         }
     }
     public string CurrentColor { get; set; } = "#FFDC2626";
@@ -229,6 +246,11 @@ public sealed partial class PageCanvas : FrameworkElement
     /// unrecognised strokes stay as freehand ink.</summary>
     public bool IntelligentShapes { get; set; }
     public MoveLock LockMode { get; set; } = MoveLock.Free;
+    /// <summary>Zoom lock (point 3): only zoom locks. Pan and
+    /// every tool keep working; ink stays in page coordinates,
+    /// zoom+pan change the view only.</summary>
+    public ZoomLockState ZoomLock { get; set; } = ZoomLockState.Free;
+    public bool ZoomLocked => ZoomLock == ZoomLockState.Locked;
 
     public double ViewScale { get; private set; } = ActualSizeScale;
     public Point ViewOffset { get; private set; } = new(0, 0);
@@ -304,6 +326,7 @@ public sealed partial class PageCanvas : FrameworkElement
     // Free transform (corner/edge distort) drag state.
     private (double MinX, double MinY, double MaxX, double MaxY) _freeBox;
     private int _freeCorner = -1, _freeEdge = -1;
+    private bool _edgeResize; // side-dot axis resize, no distort
     private Point _freeStartPage;
     private List<(Stroke Stroke, List<InkPoint> Points)>? _freeSnapshot;
     private (double X, double Y)[]? _freeQuad;
@@ -529,7 +552,9 @@ public sealed partial class PageCanvas : FrameworkElement
     {
         // Palm always on (trial2): no thumb/palm switch gates it.
         var before = _singlePalm.Intent;
-        bool inkTool = PalmLogic.IsInkTool(Tool)
+        // All tools (Post16Fix6): single-palm classifier runs
+        // in Stamp/Pointer/Select/... too, not only ink tools.
+        bool inkTool = PalmLogic.PalmEraseAllowedInTool(Tool)
                        && GeometryAllowsInkAt(pos)
                        && !_touchEditing;
         var metrics = PhysicalDisplayMetrics.For(this);
@@ -797,16 +822,19 @@ public sealed partial class PageCanvas : FrameworkElement
     private readonly FrameCoalescer _panFrames = new();
     private bool _panFrameHooked;
     private double _lastPanNotifyMs;
-    // Two-finger pinch zoom (Pointer tool, windowed + fullscreen).
-    // REAL TOUCH CONTACTS ONLY: promoted stylus/mouse flavours of
-    // one finger used to alias into a phantom pair (offset/lag
-    // past the duplicate radius) and a one-finger portrait pan
-    // zoomed instead. Pen-tool two-finger rub erase is untouched
-    // (separation-stable, all flavours via _inkPointers).
-    private readonly InkPointerTracker _pinchPointers = new();
+    // Two-finger hand pinch zoom (every tool, windowed +
+    // fullscreen, portrait + landscape). Post16Fix6: the board
+    // reports fingers as stylusDown pen=False with distinct ids
+    // and almost no touchDown, so real-touch-only pinch never
+    // formed. PinchPairTracker admits non-pen stylus fingers
+    // with near/time alias dedupe against touch/mouse flavours
+    // of the same finger, so one finger in two flavours still
+    // cannot invent a phantom pair.
+    private readonly PinchPairTracker _pinchPointers = new();
     private bool _pinchCandidate;
     private bool _pinchActive;
     private bool _pinchSuppressRemaining;
+    private bool _lockedPairPan; // zoom locked: pair pans only
     private int _pinchQualifyStreak;
     private double _pinchStartDistance;
     private double _pinchLastDistance;
@@ -1160,15 +1188,22 @@ public sealed partial class PageCanvas : FrameworkElement
                     "raw palm heartbeat timeout");
             return;
         }
-        // Active palm with 2+ pointers still down is NOT timer-
-        // killed for holding still; missed lifts are caught by
-        // the fresh-down stale reset (<=80 ms silence). Timer
-        // only backstops a below-2/suppressed remainder.
+        // Post16Fix6 continuous palm: an ACTIVE palm with
+        // pointers still down is never timer-killed for a
+        // pause between samples. The old 80 ms kill hit the
+        // merged one-pointer hand (count 1 < 3) mid-rub: the
+        // eraser suddenly stopped, then restarted moments
+        // later on the next big-contact sample. Timer now
+        // backstops only all-lifted stuck state (80 ms) or a
+        // long phantom hold (2.5 s); missed lifts are still
+        // caught instantly by the fresh-down stale reset.
         if ((_inkPalmActive || _palmActive)
-            && _inkPointers.Count < InkPointerTracker.PalmPointerCount
             && _lastPalmActivityUtc != DateTime.MinValue
-            && (now - _lastPalmActivityUtc).TotalMilliseconds
-                >= InkPointerTracker.PalmStaleResetMs)
+            && ((_inkPointers.Count == 0
+                 && (now - _lastPalmActivityUtc).TotalMilliseconds
+                    >= InkPointerTracker.PalmStaleResetMs)
+                || (now - _lastPalmActivityUtc).TotalMilliseconds
+                    >= 2500))
         {
             ForceResetPalmState("palm activity timeout");
             return;

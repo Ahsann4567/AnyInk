@@ -510,7 +510,9 @@ public sealed partial class PageCanvas
     /// <summary>True while ink/shape/erase drag is in progress
     /// (cursor must be invisible then: only the ink).</summary>
     public bool IsInkActive => _drag is DragMode.Draw or DragMode.Shape
-        or DragMode.Erase || MultiTouchActive;
+        or DragMode.Erase || MultiTouchActive
+        || _touchWriting || _palmActive || _inkPalmActive
+        || _rawPalmActive; // PR3 TS-09 palm included
 
     /// <summary>Full live-emission state reset (audit fix):
     /// ONE shared reset for stroke end/cancel AND D3D

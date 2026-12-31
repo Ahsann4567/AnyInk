@@ -770,6 +770,9 @@ public partial class MainWindow
 
     private bool SaveTabAutosave(DocumentTab tab)
     {
+        // Lazy batch tab never shown: its autosave on disk is
+        // untouched; never write placeholder pages over it.
+        if (tab.IsLazy) return true;
         // Changed-only: a clean tab's ink is already on disk.
         if (!tab.AutosaveDirty && !_autosaveFailed) return true;
         // A tab saved as a project has two autosave identities: live
@@ -859,6 +862,20 @@ public partial class MainWindow
         // sheds caches (queued on the UI thread) and requeues
         // this snapshot a bounded number of times instead of
         // dropping it — autosave retry/fallback preserved.
+        //
+        // F-PERS-1: the save-retry loop below is ALSO bounded.
+        // AnnotationStore.Save already retries across fallback
+        // dirs, so a drain-level retry only helps transient
+        // (worker/IPC) failures. On a permanent failure (disk
+        // full / read-only AppData) the old unbounded loop spun
+        // forever on the background thread. After
+        // MaxDrainAutosaveAttempts the job is dropped: the last
+        // good autosave on disk is untouched, _autosaveFailed
+        // stays set (close-time warning), and the existing
+        // 45 s autosave warning surfaces once to the teacher.
+        // A later change schedules a fresh job, so a fixed disk
+        // resumes saving normally.
+        const int MaxDrainAutosaveAttempts = 5;
         long oomJobSeq = -1;
         int oomRetries = 0;
         while (true)
@@ -891,14 +908,16 @@ public partial class MainWindow
                     // Phase-1 split: background autosave runs in
                     // the worker process; any worker problem falls
                     // back to the exact in-process save below.
-                    // Practically-never-fail: keep retrying with
-                    // backoff (AnnotationStore itself retries +
-                    // falls back to other locations) until this
-                    // snapshot lands or a newer save supersedes it.
-                    // Sleep happens OUTSIDE the write gate so a
-                    // sync close-save is never blocked behind it.
+                    // Bounded retries with backoff (F-PERS-1):
+                    // AnnotationStore itself retries + falls back
+                    // to other locations, so the drain only retries
+                    // a few times, then gives up on this snapshot
+                    // instead of spinning forever on a permanent
+                    // failure. Sleep happens OUTSIDE the write gate
+                    // so a sync close-save is never blocked behind it.
                     bool ok = false;
-                    for (int attempt = 0; !ok; attempt++)
+                    bool superseded = false;
+                    for (int attempt = 0; !ok && attempt < MaxDrainAutosaveAttempts; attempt++)
                     {
                         if (attempt > 0)
                         {
@@ -909,14 +928,14 @@ public partial class MainWindow
                             {
                                 if (job.Seq <= _autosaveWrittenSeq ||
                                     _autosavePending != null)
-                                    break; // superseded by newer ink
+                                { superseded = true; break; } // superseded by newer ink
                             }
                         }
                         lock (_autosaveWriteGate)
                         {
                             lock (_autosaveLock)
                                 if (job.Seq <= _autosaveWrittenSeq)
-                                    break;
+                                { superseded = true; break; }
                             var saveSw = System.Diagnostics
                                 .Stopwatch.StartNew();
                             // Trial6: worker IPC stall was the
@@ -939,6 +958,22 @@ public partial class MainWindow
                                     if (job.Seq > _autosaveWrittenSeq)
                                         _autosaveWrittenSeq = job.Seq;
                         }
+                    }
+                    if (!ok && !superseded)
+                    {
+                        // F-PERS-1: retries exhausted on a permanent
+                        // failure. Stop retrying this snapshot; the
+                        // last good autosave on disk is untouched,
+                        // _autosaveFailed stays set, and the warning
+                        // below surfaces once (45 s grace, never
+                        // mid-stroke). A later change schedules a
+                        // fresh job and retries from scratch.
+                        DiagSvc.AppendInfo(
+                            "Autosave gave up after " +
+                            MaxDrainAutosaveAttempts +
+                            " attempts (disk full or file locked?): " +
+                            job.Path, "Autosave");
+                        NoteAutosaveResult(false, job.Path);
                     }
                     if (ok)
                     {
@@ -1089,6 +1124,15 @@ public partial class MainWindow
         var pathList = (paths ?? Enumerable.Empty<string>())
             .Where(p => !string.IsNullOrWhiteSpace(p)).ToList();
         if (pathList.Count == 0) return;
+        // Point 2: opening files (multi-select / drag-drop)
+        // opens consecutive tabs in order, sequentially.
+        // Folder import (activate:false) keeps library-only
+        // behaviour exactly as before.
+        if (activate)
+        {
+            await BatchOpenAsync(pathList, recursiveFolders);
+            return;
+        }
         // .ink projects open as tabs directly (never library entries:
         // the embedded document + editable ink live in the project).
         var projectPaths = pathList
@@ -1479,6 +1523,7 @@ public partial class MainWindow
             return;
         }
         if (_fullscreen) ToggleFullscreen(); // start screen is a windowed view
+        Canvas?.ResetTouchInput(commitLive: true); // PR3 TS-03 + touch/palm/pinch, before reset
         SaveCurrentSync(); // ink is safe before the view goes away
         _autosaveTimer.Stop();
         _renderTimer.Stop();

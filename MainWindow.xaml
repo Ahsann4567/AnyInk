@@ -22,12 +22,12 @@
             <GradientStop Color="#F2E2EAF3" Offset="1"/>
         </LinearGradientBrush>
         <!-- Trial16 screenshot tiles: frozen gradients, white glyphs -->
-        <LinearGradientBrush x:Key="TileSlateBrush" StartPoint="0,0" EndPoint="0,1"><GradientStop Color="#FF8A9BB3" Offset="0"/><GradientStop Color="#FF647891" Offset="0.55"/><GradientStop Color="#FF4A5E76" Offset="1"/></LinearGradientBrush>
-        <LinearGradientBrush x:Key="TileBlueBrush" StartPoint="0,0" EndPoint="0,1"><GradientStop Color="#FF4FA3FF" Offset="0"/><GradientStop Color="#FF1E7FE8" Offset="0.55"/><GradientStop Color="#FF0F63C4" Offset="1"/></LinearGradientBrush>
-        <LinearGradientBrush x:Key="TileOrangeBrush" StartPoint="0,0" EndPoint="0,1"><GradientStop Color="#FFFFB03A" Offset="0"/><GradientStop Color="#FFF5871F" Offset="0.55"/><GradientStop Color="#FFDD6A08" Offset="1"/></LinearGradientBrush>
-        <LinearGradientBrush x:Key="TilePinkBrush" StartPoint="0,0" EndPoint="0,1"><GradientStop Color="#FFFF7FA8" Offset="0"/><GradientStop Color="#FFF24E86" Offset="0.55"/><GradientStop Color="#FFD92F68" Offset="1"/></LinearGradientBrush>
-        <LinearGradientBrush x:Key="TileRoseBrush" StartPoint="0,0" EndPoint="0,1"><GradientStop Color="#FFFF8FA3" Offset="0"/><GradientStop Color="#FFF45B78" Offset="0.55"/><GradientStop Color="#FFD93A58" Offset="1"/></LinearGradientBrush>
-        <LinearGradientBrush x:Key="TilePurpleBrush" StartPoint="0,0" EndPoint="0,1"><GradientStop Color="#FF9B7BFF" Offset="0"/><GradientStop Color="#FF7B5CE0" Offset="0.55"/><GradientStop Color="#FF5F3FC4" Offset="1"/></LinearGradientBrush>
+        <LinearGradientBrush x:Key="TileSlateBrush" StartPoint="0,0" EndPoint="0,1"><GradientStop Color="#FF2FA880" Offset="0"/><GradientStop Color="#FF087053" Offset="0.55"/><GradientStop Color="#FF06523E" Offset="1"/></LinearGradientBrush>
+        <LinearGradientBrush x:Key="TileBlueBrush" StartPoint="0,0" EndPoint="0,1"><GradientStop Color="#FF2FA880" Offset="0"/><GradientStop Color="#FF087053" Offset="0.55"/><GradientStop Color="#FF06523E" Offset="1"/></LinearGradientBrush>
+        <LinearGradientBrush x:Key="TileOrangeBrush" StartPoint="0,0" EndPoint="0,1"><GradientStop Color="#FF2FA880" Offset="0"/><GradientStop Color="#FF087053" Offset="0.55"/><GradientStop Color="#FF06523E" Offset="1"/></LinearGradientBrush>
+        <LinearGradientBrush x:Key="TilePinkBrush" StartPoint="0,0" EndPoint="0,1"><GradientStop Color="#FF2FA880" Offset="0"/><GradientStop Color="#FF087053" Offset="0.55"/><GradientStop Color="#FF06523E" Offset="1"/></LinearGradientBrush>
+        <LinearGradientBrush x:Key="TileRoseBrush" StartPoint="0,0" EndPoint="0,1"><GradientStop Color="#FF2FA880" Offset="0"/><GradientStop Color="#FF087053" Offset="0.55"/><GradientStop Color="#FF06523E" Offset="1"/></LinearGradientBrush>
+        <LinearGradientBrush x:Key="TilePurpleBrush" StartPoint="0,0" EndPoint="0,1"><GradientStop Color="#FF2FA880" Offset="0"/><GradientStop Color="#FF087053" Offset="0.55"/><GradientStop Color="#FF06523E" Offset="1"/></LinearGradientBrush>
         <Style x:Key="DockPill" TargetType="Border">
             <Setter Property="Background" Value="{DynamicResource DockBrush}"/>
             <Setter Property="BorderBrush" Value="{DynamicResource DockBorderBrush}"/>
@@ -401,6 +401,10 @@
                                FontSize="14" HorizontalAlignment="Center"/>
                     <ProgressBar IsIndeterminate="True" Width="240" Height="6" Margin="0,14,0,0"
                                  Foreground="{DynamicResource AccentBrush}" Background="{DynamicResource PanelAltBrush}"/>
+                    <Button x:Name="BatchCancelBtn" Content="Cancel" Width="110" Height="40"
+                            Margin="0,14,0,0" HorizontalAlignment="Center"
+                            Visibility="Collapsed" Click="BatchOpenCancel_Click"
+                            ToolTip="Stop opening the remaining files (opened tabs stay)"/>
                 </StackPanel>
             </Border>
 
@@ -489,20 +493,20 @@
                                 <ColumnDefinition Width="*"/>
                                 <ColumnDefinition Width="*"/>
                             </Grid.ColumnDefinitions>
-                            <Button x:Name="ThumbDuplicateBtn" Style="{StaticResource LabelButton}"
+                            <Button x:Name="ThumbDuplicateBtn" Padding="2,0" Style="{StaticResource LabelButton}"
                                     MinHeight="40" FontSize="12.5" Margin="0,0,3,0"
                                     ToolTip="Duplicate checked slide(s) with their ink (or the selected slide); Ctrl+Z undoes"
                                     Click="ThumbDuplicate_Click">
                                 <TextBlock x:Name="ThumbDuplicateText" Text="Duplicate"/>
                             </Button>
-                            <Button x:Name="ThumbExportBtn" Grid.Column="1"
+                            <Button x:Name="ThumbExportBtn" Padding="2,0" Grid.Column="1"
                                     Style="{StaticResource LabelButton}" MinHeight="40"
                                     FontSize="12.5" Margin="3,0,3,0"
                                     ToolTip="Export checked slide(s) only as an annotated PDF (or the selected slide)"
                                     Click="ThumbExportSelected_Click">
                                 <TextBlock x:Name="ThumbExportText" Text="Export"/>
                             </Button>
-                            <Button x:Name="ThumbAllBtn" Grid.Column="2"
+                            <Button x:Name="ThumbAllBtn" Padding="2,0" Grid.Column="2"
                                     Style="{StaticResource LabelButton}" Content="All"
                                     MinHeight="40" FontSize="12.5" Margin="3,0,0,0"
                                     ToolTip="Check every slide; tap again to clear the checks"
@@ -1025,48 +1029,8 @@
                             </Grid>
                         </StackPanel>
                     </Grid>
-                </StackPanel>
-            </Border>
-
-            <!-- Fill popover (trial22, in Shapes): pick fill
-                 colour, then tap inside a closed shape. -->
-            <Border x:Name="FillPop" Visibility="Collapsed" HorizontalAlignment="Left"
-                    VerticalAlignment="Bottom" Width="300" Margin="300,0,0,76"
-                    Background="{DynamicResource PanelBrush}" BorderBrush="{DynamicResource BorderBrush2}"
-                    BorderThickness="1" CornerRadius="14" Padding="14">
-                <StackPanel>
-                    <Grid>
-                        <TextBlock Text="Fill" Foreground="{DynamicResource TextBrush}"
-                                   FontSize="14" FontWeight="Bold" VerticalAlignment="Center"/>
-                        <Button Style="{StaticResource ToolButton}" Width="32" Height="32"
-                                HorizontalAlignment="Right" Content="✕" FontSize="14"
-                                ToolTip="Close" Click="ClosePopovers_Click"/>
-                    </Grid>
-                    <Border Background="{DynamicResource SurfaceMutedBrush}" BorderBrush="{DynamicResource BorderBrush2}"
-                            BorderThickness="1" CornerRadius="12" Padding="7" Margin="0,8,0,0">
-                        <UniformGrid x:Name="FillPresetPanel" Columns="4"/>
-                    </Border>
-                    <TextBlock Text="Pick a colour, then tap inside a closed shape to fill it."
-                               Foreground="{DynamicResource MutedBrush}" FontSize="11.5"
-                               TextWrapping="Wrap" Margin="2,8,0,0"/>
-                </StackPanel>
-            </Border>
-
-            <!-- Geometry popover: separate section/button from
-                 Shapes (Gemini trial). Same instruments/handlers. -->
-            <Border x:Name="GeometryPop" Visibility="Collapsed" HorizontalAlignment="Left"
-                    VerticalAlignment="Bottom" Width="560" Margin="180,0,0,76"
-                    Background="{DynamicResource PanelBrush}" BorderBrush="{DynamicResource BorderBrush2}"
-                    BorderThickness="1" CornerRadius="14" Padding="14">
-                <StackPanel>
-                    <Grid>
-                        <TextBlock Text="Geometry tools" Foreground="{DynamicResource TextBrush}"
-                                   FontSize="14" FontWeight="Bold" VerticalAlignment="Center"/>
-                        <Button Style="{StaticResource ToolButton}" Width="32" Height="32"
-                                HorizontalAlignment="Right" Content="✕" FontSize="14"
-                                ToolTip="Close" Click="ClosePopovers_Click"/>
-                    </Grid>
-                    <TextBlock Text="GEOMETRY" Foreground="{DynamicResource MutedBrush}"
+                    <Border Style="{StaticResource Divider}" Width="Auto" Height="1" Margin="0,11,0,11"/>
+                    <TextBlock Text="GEOMETRY BOX" Foreground="{DynamicResource MutedBrush}"
                                FontSize="11" FontWeight="Bold" Margin="0,0,0,9"/>
                     <!-- Geometry box: icons only, name in tooltip -->
                     <UniformGrid Columns="8">
@@ -1138,6 +1102,30 @@
                 </StackPanel>
             </Border>
 
+            <!-- Fill popover (trial22, in Shapes): pick fill
+                 colour, then tap inside a closed shape. -->
+            <Border x:Name="FillPop" Visibility="Collapsed" HorizontalAlignment="Left"
+                    VerticalAlignment="Bottom" Width="300" Margin="300,0,0,76"
+                    Background="{DynamicResource PanelBrush}" BorderBrush="{DynamicResource BorderBrush2}"
+                    BorderThickness="1" CornerRadius="14" Padding="14">
+                <StackPanel>
+                    <Grid>
+                        <TextBlock Text="Fill" Foreground="{DynamicResource TextBrush}"
+                                   FontSize="14" FontWeight="Bold" VerticalAlignment="Center"/>
+                        <Button Style="{StaticResource ToolButton}" Width="32" Height="32"
+                                HorizontalAlignment="Right" Content="✕" FontSize="14"
+                                ToolTip="Close" Click="ClosePopovers_Click"/>
+                    </Grid>
+                    <Border Background="{DynamicResource SurfaceMutedBrush}" BorderBrush="{DynamicResource BorderBrush2}"
+                            BorderThickness="1" CornerRadius="12" Padding="7" Margin="0,8,0,0">
+                        <UniformGrid x:Name="FillPresetPanel" Columns="4"/>
+                    </Border>
+                    <TextBlock Text="Pick a colour, then tap inside a closed shape to fill it."
+                               Foreground="{DynamicResource MutedBrush}" FontSize="11.5"
+                               TextWrapping="Wrap" Margin="2,8,0,0"/>
+                </StackPanel>
+            </Border>
+
             <!-- Batch export progress -->
             <Border x:Name="BatchOverlay" Visibility="Collapsed" HorizontalAlignment="Center"
                     VerticalAlignment="Center" Width="420"
@@ -1152,7 +1140,7 @@
                                  Foreground="{DynamicResource AccentBrush}"
                                  Background="{DynamicResource PanelAltBrush}"/>
                     <Button Style="{StaticResource LabelButton}" Content="Cancel"
-                            HorizontalAlignment="Right" Margin="0,16,0,0" Click="BatchCancel_Click"/>
+                            HorizontalAlignment="Right" Margin="0,16,0,0" Click="BatchOpenCancel_Click"/>
                 </StackPanel>
             </Border>
 
@@ -1902,7 +1890,7 @@
                 </Border>
                 <Border x:Name="ToolbarGlass" Grid.Column="1" Style="{StaticResource DockPill}" HorizontalAlignment="Center" VerticalAlignment="Bottom" Margin="0" CornerRadius="20,20,0,0" BorderThickness="1,1,1,0">
                     <Grid>
-                    <StackPanel x:Name="ToolbarContent" Orientation="Horizontal" VerticalAlignment="Center"><Button x:Name="PointerBtn" Style="{StaticResource Dock3DButton}" ClickMode="Press" Tag="Pointer" ToolTip="Pointer (V)" Click="Tool_Click" ><Image Source="{StaticResource Icon3D_Pointer}" Width="44" Height="44"/></Button><Button x:Name="SelectBtn" Style="{StaticResource Dock3DButton}" ClickMode="Press" Tag="Lasso" ToolTip="Select: Lasso (Q)" Click="SelectTool_Click" ><Image Source="{StaticResource Icon3D_Select}" Width="44" Height="44"/></Button><Button x:Name="PenBtn" Style="{StaticResource Dock3DButton}" ClickMode="Press" Tag="Pen" ToolTip="Pen (P) — click again for pen options" Click="Tool_Click" ><Image Source="{StaticResource Icon3D_Pen}" Width="44" Height="44"/></Button><Button x:Name="EraserBtn" Style="{StaticResource Dock3DButton}" ClickMode="Press" Tag="Eraser" ToolTip="Eraser (E)" Click="Tool_Click" ><Image Source="{StaticResource Icon3D_Eraser}" Width="44" Height="44"/></Button><Button x:Name="ShapesBtn" Style="{StaticResource Dock3DButton}" ClickMode="Press" Tag="Shapes" ToolTip="Shapes (T)" Click="Tool_Click" ><Image Source="{StaticResource Icon3D_Shapes}" Width="44" Height="44"/></Button><Button x:Name="UndoBtn" Style="{StaticResource Dock3DButton}" ClickMode="Press" ToolTip="Undo (Ctrl+Z)" Click="Undo_Click" ><Image Source="{StaticResource Icon3D_Undo}" Width="44" Height="44"/></Button><Button x:Name="RedoBtn" Style="{StaticResource Dock3DButton}" ClickMode="Press" ToolTip="Redo (Ctrl+Y)" Click="Redo_Click" ><Image Source="{StaticResource Icon3D_Redo}" Width="44" Height="44"/></Button></StackPanel>
+                    <StackPanel x:Name="ToolbarContent" Orientation="Horizontal" VerticalAlignment="Center"><Button x:Name="PointerBtn" Style="{StaticResource Dock3DButton}" ClickMode="Press" Tag="Pointer" ToolTip="Pointer (V)" Click="Tool_Click" ><Image Source="{StaticResource Icon3D_Pointer}" Width="44" Height="44"/></Button><Button x:Name="SelectBtn" Style="{StaticResource Dock3DButton}" ClickMode="Press" Tag="Lasso" ToolTip="Select: Lasso (Q)" Click="SelectTool_Click" ><Image Source="{StaticResource Icon3D_Select}" Width="44" Height="44"/></Button><Button x:Name="PenBtn" Style="{StaticResource Dock3DButton}" ClickMode="Press" Tag="Pen" ToolTip="Pen (P) — click again for pen options" Click="Tool_Click" ><Image Source="{StaticResource Icon3D_Pen}" Width="44" Height="44"/></Button><Button x:Name="EraserBtn" Style="{StaticResource Dock3DButton}" ClickMode="Press" Tag="Eraser" ToolTip="Eraser (E)" Click="Tool_Click" ><Image Source="{StaticResource Icon3D_Eraser}" Width="44" Height="44"/></Button><Button x:Name="ShapesBtn" Style="{StaticResource Dock3DButton}" ClickMode="Press" Tag="Shapes" ToolTip="Shapes (T)" Click="Tool_Click" ><Image Source="{StaticResource Icon3D_Shapes}" Width="44" Height="44"/></Button><Button x:Name="UndoBtn" Style="{StaticResource Dock3DButton}" ClickMode="Press" ToolTip="Undo (Ctrl+Z)" Click="Undo_Click" ><Image Source="{StaticResource Icon3D_Undo}" Width="44" Height="44"/></Button><Button x:Name="RedoBtn" Style="{StaticResource Dock3DButton}" ClickMode="Press" ToolTip="Redo (Ctrl+Y)" Click="Redo_Click" ><Image Source="{StaticResource Icon3D_Redo}" Width="44" Height="44"/></Button><Button x:Name="ZoomLockBtn" Style="{StaticResource Dock3DButton}" ClickMode="Press" Tag="Lock" ToolTip="Hand zoom: two fingers apart/together, tap to lock zoom (pan still works)" Click="ZoomLock_Click"/></StackPanel>
                     <Canvas x:Name="DockOverlay" IsHitTestVisible="False">
                         <Ellipse x:Name="DockGlow" Width="54" Height="20" Opacity="0"><Ellipse.Fill><RadialGradientBrush><GradientStop Color="#331A56DB" Offset="0"/><GradientStop Color="#00FFFFFF" Offset="1"/></RadialGradientBrush></Ellipse.Fill></Ellipse>
                         <Ellipse x:Name="DockActiveDot" Width="6" Height="6" Fill="{DynamicResource AccentBrush}" Opacity="0.95" Visibility="Collapsed"/>

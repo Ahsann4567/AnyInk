@@ -20,8 +20,8 @@
     <Color x:Key="SurfaceColor">#F6F7F9</Color>
     <Color x:Key="SurfaceMutedColor">#E9EDF2</Color>
     <Color x:Key="HairlineColor">#A8B2C2</Color>
-    <Color x:Key="AccentColor">#1A56DB</Color>
-    <Color x:Key="ActivePillColor">#D8E4F8</Color>
+    <Color x:Key="AccentColor">#06795A</Color>
+    <Color x:Key="ActivePillColor">#FFE7BF</Color>
     <Color x:Key="TextColor">#1B2430</Color>
     <Color x:Key="MutedColor">#3F4C61</Color>
     <!-- Legacy keys kept (same names, Gemini values) so every
@@ -30,7 +30,7 @@
     <Color x:Key="PanelColor">#F6F7F9</Color>
     <Color x:Key="PanelAltColor">#E9EDF2</Color>
     <Color x:Key="BorderColor">#A8B2C2</Color>
-    <Color x:Key="AccentSoftColor">#D8E4F8</Color>
+    <Color x:Key="AccentSoftColor">#FFE7BF</Color>
 
     <SolidColorBrush x:Key="CanvasBrush" Color="{StaticResource CanvasColor}"/>
     <SolidColorBrush x:Key="SurfaceBrush" Color="{StaticResource SurfaceColor}"/>
@@ -45,7 +45,7 @@
     <SolidColorBrush x:Key="MutedBrush" Color="{StaticResource MutedColor}"/>
     <SolidColorBrush x:Key="AccentBrush" Color="{StaticResource AccentColor}"/>
     <SolidColorBrush x:Key="AccentSoftBrush" Color="{StaticResource AccentSoftColor}"/>
-    <SolidColorBrush x:Key="HoverBrush" Color="#D8E4F8"/>
+    <SolidColorBrush x:Key="HoverBrush" Color="#D3F3E5"/>
     <SolidColorBrush x:Key="IconSurfaceBrush" Color="#E1E8F1"/>
     <SolidColorBrush x:Key="IconBorderBrush" Color="#5B6B82"/>
 

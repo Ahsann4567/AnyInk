@@ -13,7 +13,7 @@ namespace AhsAnnotate.Services;
 public readonly record struct RawPalmDecision(
     bool PalmActive, string BoardType,
     double Width, double Height, uint Contacts,
-    bool Heartbeat = false);
+    bool Heartbeat = false, bool PendingEnd = false);
 
 /// <summary>
 /// Own-code raw HID digitizer reader (PalmFormula,
@@ -90,6 +90,7 @@ public sealed class RawHidTouchInput
 
     private bool _sizeAvailableFired;
     private DateTime _lastPalmHeartbeatUtc = DateTime.MinValue;
+    private bool _lastHeartbeatPendingEnd;
 
     private void NoteSizeAvailable()
     {
@@ -114,14 +115,22 @@ public sealed class RawHidTouchInput
     {
         if (!caps.Tracker.PalmActive) return;
         var now = DateTime.UtcNow;
-        if ((now - _lastPalmHeartbeatUtc)
+        // Fix7: a pending-end change (lift evidence entering
+        // or leaving the flicker hold) publishes at once, not
+        // after the 250 ms heartbeat throttle — the canvas
+        // needs it before the returning pen lands.
+        bool pendingEnd = caps.Tracker.PendingEnd;
+        if (pendingEnd == _lastHeartbeatPendingEnd
+            && (now - _lastPalmHeartbeatUtc)
                 .TotalMilliseconds < 250)
             return;
         _lastPalmHeartbeatUtc = now;
+        _lastHeartbeatPendingEnd = pendingEnd;
         var decision = new RawPalmDecision(
             true,
             RawHidPalmLogic.BoardTypeName(caps.Kind),
-            width, height, contacts, Heartbeat: true);
+            width, height, contacts, Heartbeat: true,
+            PendingEnd: pendingEnd);
         try { PalmDecisionChanged?.Invoke(decision); }
         catch (Exception ex) { LogFailureOnce(ex); }
     }

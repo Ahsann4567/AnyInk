@@ -264,6 +264,12 @@ public sealed partial class PageCanvas
             _pointerOwner.Release();
         if (_drag == DragMode.Draw)
             FinishLiveStroke();
+        else if (_drag == DragMode.Shape)
+            // TS-07: a touch shape drag used to be dropped here
+            // with _drag None but _liveStroke orphaned (never
+            // committed, live visuals never cleared). Commit it
+            // as a shape, exactly like a Draw drag.
+            FinishLiveStroke();
         else if (_drag == DragMode.Erase)
         {
             CommitEraseSession();
@@ -303,6 +309,10 @@ public sealed partial class PageCanvas
                                double contactSize)
     {
         if (IsUnderToolbar(pos)) return;
+        // Fix7 pen return on the fastest flavour too: fresh
+        // small down after lift ends palm before the eraser
+        // feed can swallow the returning writer.
+        TryEndPalmForFreshDown(pos, contactSize, "rawDown");
         // Trial7: hand pointer feeds palm eraser position.
         if (FeedRawPalmPosition(pos, "rawDown")) return;
         NoteRawContactSize(pos, contactSize);
@@ -545,7 +555,31 @@ public sealed partial class PageCanvas
                                || (_touchWriting
                                    && _touchWritingId
                                       == e.TouchDevice.Id));
-        if (PinchDown("touch", e.TouchDevice.Id, pos)) return;
+        // Point 6 + Post16Fix6: sole side-of-hand/fist contact
+        // erases instantly in EVERY tool (stamp/sticker too);
+        // ordinary single finger falls through to the tool.
+        // Pen near/down: touch inert (resting hand must not
+        // stamp/write beside the pen either).
+        if (_contacts.Count == 1 && !rejected
+            && PalmLogic.PalmEraseAllowedInTool(Tool))
+        {
+            if (TryInstantHandErase(pos, touchBounds.Width,
+                                    touchBounds.Height))
+                return;
+            if (PenNearNow && !_touchWriting)
+            {
+                ClassifyHand(1, touchBounds.Width,
+                             touchBounds.Height, 0);
+                LogInput("touch inert: pen near", force: true);
+                return;
+            }
+        }
+        if (PinchDown("touch", e.TouchDevice.Id, pos,
+                touchBounds.Width, touchBounds.Height)) return;
+        // Alias flavour of a pair member / suppressed
+        // remainder: swallowed, never an ink pointer.
+        if (_pinchCandidate || _pinchActive
+            || _pinchSuppressRemaining) return;
         if (InkPointerDown("touch", e.TouchDevice.Id, pos,
                            contactSize)) return;
         // Third contact landing near the others is a palm,
@@ -704,6 +738,14 @@ public sealed partial class PageCanvas
             return;
         }
         if (Tool == ToolKind.Shapes && TryPolygonFillPress(pos))
+        {
+            _touchEditing = true;
+            _touchId = e.TouchDevice.Id;
+            return;
+        }
+        if (Tool == ToolKind.Shapes && _selected.Count > 0
+            && _selected.All(st => st.IsShape)
+            && TryGrabSelection(pos, handlesOnly: true))
         {
             _touchEditing = true;
             _touchId = e.TouchDevice.Id;
@@ -1008,7 +1050,8 @@ public sealed partial class PageCanvas
         // Remaining finger after a palm rub is inert until lift.
         if (_inkPalmSuppressed) return;
         if (_touches.Count != 1 || _palmActive || _touchWriting ||
-            _touchEditing || StylusWriting || PageSwapPending) return;
+            _touchEditing || StylusWriting || PageSwapPending
+            || PenNearNow) return;
         var (id, contact) = _touches.First();
         _palm.Reset();
         var action = FingerLogic.Decide(Tool, 1, StylusWriting,

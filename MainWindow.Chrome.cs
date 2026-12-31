@@ -158,7 +158,7 @@ public partial class MainWindow
         }
         Strip(ToolbarGlass); Strip(LeftDockGlass); Strip(RightDockGlass);
         foreach (var pop in new FrameworkElement?[]
-                 { PenPop, HighlighterPop, EraserPop, ShapesPop, GeometryPop,
+                 { PenPop, HighlighterPop, EraserPop, ShapesPop,
                    SelectPop, PageColourPop, ThumbsPanel,
                    GoToOverlay, AboutOverlay, SelectionBar, TableColBar, TableRowBar,
                    LibraryPanel, ToolbarPill, DockLabel, Grip,

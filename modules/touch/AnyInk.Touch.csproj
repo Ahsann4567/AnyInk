@@ -30,6 +30,9 @@
     <Compile Include="..\..\Models\NativeTouchEngine.cs" Link="NativeTouchEngine.cs" />
     <Compile Include="..\..\Models\PointerOwnership.cs" Link="PointerOwnership.cs" />
     <Compile Include="..\..\Models\PinchZoomLogic.cs" Link="PinchZoomLogic.cs" />
+    <Compile Include="..\..\Models\PinchPairLogic.cs" Link="PinchPairLogic.cs" />
+    <Compile Include="..\..\Models\HandClassifyLogic.cs" Link="HandClassifyLogic.cs" />
+    <Compile Include="..\..\Models\ZoomLockLogic.cs" Link="ZoomLockLogic.cs" />
     <Compile Include="..\..\Models\ThicknessGesture.cs" Link="ThicknessGesture.cs" />
   </ItemGroup>
   <ItemGroup>

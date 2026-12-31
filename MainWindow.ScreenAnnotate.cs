@@ -129,16 +129,20 @@ public partial class MainWindow
             _bubble!.Left = x;
             _bubble.Top = y;
 
-            // Straight to the overlay (Screen button in the same
-            // place with the same icon) instead of only the bubble:
-            // the teacher clicked Screen to write on the screen.
-            // Show overlay BEFORE hiding main: if showing fails,
-            // the teacher is never stranded with no window, and a
-            // visible overlay is verified before main disappears.
-            ShowOverlay();
-            if (_overlay is { IsVisible: true }) Hide();
+            // Points 4+5: Screen goes into the bubble only —
+            // no full toolbar/title bar along the bottom. The
+            // teacher taps the bubble for the panel (return,
+            // pen + options, eraser, screenshot, slide add).
+            // Show bubble BEFORE hiding main: if showing fails,
+            // the teacher is never stranded with no window.
+            _bubble!.SetMonitorRect(monitor);
+            _bubble.ResetPanelState();
+            _bubble.Show();
+            if (_bubble.IsVisible) Hide();
             else throw new InvalidOperationException(
-                "overlay window did not become visible");
+                "bubble window did not become visible");
+            DiagSvc.Log("screen",
+                "entered bubble mode (no bottom toolbar)");
         }
         catch (Exception ex)
         {
@@ -183,9 +187,20 @@ public partial class MainWindow
         if (_bubble == null)
         {
             _bubble = new BubbleWindow();
-            _bubble.Tapped += ShowOverlay;
             _bubble.BackToAppRequested += ExitScreenAnnotateMode;
             _bubble.ExitModeRequested += ExitScreenAnnotateMode;
+            _bubble.PanelAction += OnBubblePanelAction;
+            _bubble.ColourPicked += hex =>
+            {
+                EnsureOverlayForTool();
+                _overlay!.SetColourHex(hex);
+                _bubble.SetActiveTool(_overlay.CurrentToolName);
+            };
+            _bubble.ThicknessPicked += value =>
+            {
+                EnsureOverlayForTool();
+                _overlay!.SetThicknessValue(value);
+            };
             _bubble.LocationChanged += (_, _) =>
             {
                 if (_bubble is { IsVisible: true })
@@ -199,6 +214,14 @@ public partial class MainWindow
             _overlay.CloseToAppRequested += ExitScreenAnnotateMode;
             _overlay.AddToSlidesRequested += InsertScreenshotPage;
             _overlay.PasteToSlideRequested += PasteScreenshotOnSlide;
+            _overlay.FreeShotEnded += () =>
+            {
+                // Bubble hid for the capture; bring it back
+                // unless we already returned to AnyInk.
+                if (_screenAnnotateMode && _bubble != null
+                    && !_bubble.IsVisible)
+                    _bubble.Show();
+            };
         }
     }
 
@@ -241,7 +264,7 @@ public partial class MainWindow
         return FullMonitorRectDip();
     }
 
-    private void ShowOverlay()
+    private void ShowOverlay(bool showBubble = true)
     {
         if (!_screenAnnotateMode || _overlay == null || _bubble == null) return;
         _prevForeground = GetForegroundWindow();
@@ -254,7 +277,7 @@ public partial class MainWindow
             ? new Point(c.X - rect.Left, c.Y - rect.Top)
             : null;
         _overlay.ResetToolbarPosition(centre, _uiScale);
-        _bubble.Hide();
+        _overlay.SetToolbarVisible(false); // bubble panel is the toolbar
         if (!_overlayGestureHold)
         {
             _overlayGestureHold = true;
@@ -263,6 +286,76 @@ public partial class MainWindow
         _overlay.Show();
         _overlay.Activate();
         _overlay.Focus();
+        // Bubble + panel stay above the ink overlay (except
+        // during capture, when it must not appear in the shot).
+        if (showBubble && _bubble != null)
+        {
+            _bubble.Topmost = true;
+            if (!_bubble.IsVisible) _bubble.Show();
+        }
+    }
+
+    private void EnsureOverlayForTool(bool showBubble = true)
+    {
+        if (_overlay is not { IsVisible: true })
+            ShowOverlay(showBubble);
+    }
+
+    /// <summary>Bubble panel actions (points 4+5). Pen and
+    /// options keep the panel open; slide-add closes it (in
+    /// the bubble) and returns to the new slide selected.</summary>
+    private async void OnBubblePanelAction(string action)
+    {
+        try
+        {
+            DiagSvc.Log("screen", "bubble panel action=" + action);
+            switch (action)
+            {
+                case "return":
+                    ExitScreenAnnotateMode();
+                    break;
+                case "pen":
+                case "highlighter":
+                case "laser":
+                case "eraser":
+                    EnsureOverlayForTool();
+                    _overlay!.SelectToolByName(action);
+                    _bubble?.SetActiveTool(action);
+                    break;
+                case "pointer":
+                    // Use the app behind: ink overlay away,
+                    // bubble + panel stay.
+                    _overlay?.FinishActiveInput(); // PR3 TS-12
+                    _overlay?.Hide();
+                    ReleaseOverlayGestureHold();
+                    _bubble?.SetActiveTool("pointer");
+                    break;
+                case "undo":
+                    _overlay?.UndoInk();
+                    break;
+                case "clear":
+                    _overlay?.ClearInkPublic();
+                    break;
+                case "screenshot":
+                    // Bubble must not appear in the capture.
+                    _bubble?.Hide();
+                    EnsureOverlayForTool(showBubble: false);
+                    _overlay!.StartFreeScreenshot();
+                    break;
+                case "slide":
+                    _bubble?.Hide();
+                    EnsureOverlayForTool(showBubble: false);
+                    await _overlay!.AddSlideAsync();
+                    if (_screenAnnotateMode)
+                        ExitScreenAnnotateMode();
+                    break;
+            }
+        }
+        catch (Exception ex)
+        {
+            DiagSvc.AppendError(ex, "OnBubblePanelAction");
+            if (_screenAnnotateMode) _bubble?.Show();
+        }
     }
 
     /// <summary>
@@ -277,25 +370,50 @@ public partial class MainWindow
             return false;
         try
         {
-            // Pixel size comes with the capture: no PNG decode here
-            // (that decode + re-render was the ＋Slide freeze).
             int pxW = shot.PixelWidth, pxH = shot.PixelHeight;
             if (pxW <= 0 || pxH <= 0) return false;
-            byte[] pngBytes = shot.PngBytes;
             var current = CurrentEntry;
-            double widthPt = Math.Max(72, current.WidthPt);
-            double heightPt = Math.Clamp(widthPt * pxH / pxW, 72, 2000);
-            var entry = Models.PageEntry.Image(widthPt, heightPt, "pending.png");
-            entry.ImageFile = AutosaveSvc.SavePageImage(
-                _doc.SourcePath, entry.Id, pngBytes);
+            // New slide same size as current; the screen
+            // annotation lands fitted with a margin, aspect
+            // ratio preserved exactly, as a free image the
+            // teacher can move / corner-resize (ratio kept).
+            // Prior ink is never flattened into it.
+            var entry = Models.PageEntry.Blank(
+                current.WidthPt, current.HeightPt, "#FFFFFFFF");
+            string file = AutosaveSvc.SavePageImage(
+                _doc.SourcePath,
+                "img-" + Guid.NewGuid().ToString("N"),
+                shot.PngBytes);
+            Services.ImageAnnotationImage.Register(file, shot.Bitmap);
+            var (fx, fy, fw, fh) = Models.BubblePanelLogic
+                .FitWithMargin(current.WidthPt, current.HeightPt,
+                               pxW, pxH);
+            var stroke = new Stroke
+            {
+                Kind = ShapeKind.Image,
+                ImageFile = file,
+                PageId = entry.Id,
+                NoStroke = true,
+                Points = new List<InkPoint>
+                {
+                    new(fx, fy), new(fx + fw, fy),
+                    new(fx + fw, fy + fh), new(fx, fy + fh),
+                },
+            };
             int index = _page + 1;
+            stroke.Page = index;
             _pages.Insert(index, entry);
-            PushUndo(new UndoEntry(new(), new(),
-                Page: new PageOp(entry, index, true, new())));
-            // Seed the render cache with the captured bitmap so the
-            // new slide swaps in instantly, no decode/render wait.
-            AfterSequenceChanged(index, shot.Bitmap);
-            ScheduleAutosave(); // sequence + image ref survive a crash
+            _strokes.Add(stroke);
+            // One-step undo: page + image together.
+            PushUndo(new UndoEntry(new() { stroke }, new(),
+                Page: new PageOp(entry, index, true,
+                                 new List<Stroke> { stroke })));
+            AfterSequenceChanged(index);
+            RefreshCanvasStrokes();
+            Canvas?.SetSelection(new[] { stroke }, showBar: true);
+            ScheduleAutosave();
+            DiagSvc.Log("screen",
+                $"slideAdd marginFit {fw:0}x{fh:0}pt ratio={fw / fh:0.000} px={pxW}x{pxH}");
             return true;
         }
         catch (Exception ex)
@@ -350,6 +468,7 @@ public partial class MainWindow
     {
         if (!_screenAnnotateMode || _overlay == null || _bubble == null) return;
         ReleaseOverlayGestureHold();
+        _overlay.FinishActiveInput(); // PR3 TS-12
         _overlay.Hide(); // ink preserved inside the overlay window
         _bubble.Show();
         // Give focus back to the app the teacher was using, best effort.
@@ -362,7 +481,13 @@ public partial class MainWindow
         if (!_screenAnnotateMode) return;
         _screenAnnotateMode = false;
         ReleaseOverlayGestureHold();
+        _overlay?.FinishActiveInput(); // PR3 TS-12
+        // Tool sync: never return stuck in screen eraser;
+        // pen is the home tool again on the main toolbar.
+        if (_overlay?.CurrentToolName == "eraser")
+            SelectTool(ToolKind.Pen);
         _overlay?.Hide();
+        _bubble?.CollapsePanel();
         _bubble?.Hide();
         // Return exactly where the teacher was: the window was only
         // hidden, so fullscreen bounds, page, zoom/pan and the bottom

@@ -232,7 +232,7 @@ public sealed partial class PageCanvas
     /// Locked: no zoom. VerticalOnly: horizontal offset never changes.</summary>
     public void ZoomAt(Point screenPoint, double factor)
     {
-        if (LockMode == MoveLock.Locked) return;
+        if (LockMode == MoveLock.Locked || ZoomLocked) return;
         var pagePoint = ScreenToPage(screenPoint);
         double oldOffsetX = ViewOffset.X;
         ViewScale = ClampScale(ViewScale * factor);
@@ -273,10 +273,13 @@ public sealed partial class PageCanvas
 
     /// <summary>Pan honouring the movement lock and the no-blank clamp.
     /// Returns false when the page edge stopped the movement.</summary>
-    private bool ApplyPanDelta(double dx, double dy)
+    private bool ApplyPanDelta(double dx, double dy,
+                               bool force = false)
     {
-        if (LockMode == MoveLock.Locked) return false;
-        if (LockMode == MoveLock.VerticalOnly) dx = 0;
+        // force = zoom-locked two-finger pan: only zoom locks,
+        // pan always works (portrait + landscape, fullscreen).
+        if (!force && LockMode == MoveLock.Locked) return false;
+        if (!force && LockMode == MoveLock.VerticalOnly) dx = 0;
         if (dx == 0 && dy == 0) return false;
         var next = ClampedOffset(new Point(ViewOffset.X + dx, ViewOffset.Y + dy));
         if (next == ViewOffset) return false;

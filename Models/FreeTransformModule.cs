@@ -63,6 +63,33 @@ public static class FreeTransformModule
                 topY + (botY - topY) * v);
     }
 
+    /// <summary>Side-dot resize (teacher): dragging one side
+    /// dot resizes ONLY that side — left/right scale X anchored
+    /// at the opposite side, top/bottom scale Y anchored at the
+    /// opposite side. No distortion, opposite side fixed,
+    /// minimum size kept so a shape never flips/vanishes.
+    /// Edge: 0 top, 1 right, 2 bottom, 3 left.</summary>
+    public static (double Fx, double Fy, double AnchorX,
+                   double AnchorY) EdgeResize(
+        (double MinX, double MinY, double MaxX, double MaxY) box,
+        int edge, double pageX, double pageY)
+    {
+        double w = Math.Max(1e-9, box.MaxX - box.MinX);
+        double h = Math.Max(1e-9, box.MaxY - box.MinY);
+        const double minPt = 4.0;
+        return edge switch
+        {
+            0 => (1.0, Math.Max(minPt, box.MaxY - pageY) / h,
+                  box.MinX, box.MaxY),
+            2 => (1.0, Math.Max(minPt, pageY - box.MinY) / h,
+                  box.MinX, box.MinY),
+            1 => (Math.Max(minPt, pageX - box.MinX) / w, 1.0,
+                  box.MinX, box.MinY),
+            _ => (Math.Max(minPt, box.MaxX - pageX) / w, 1.0,
+                  box.MaxX, box.MinY),
+        };
+    }
+
     public static (double X, double Y)[] QuadOf(
         (double MinX, double MinY, double MaxX, double MaxY) box) =>
         new[]

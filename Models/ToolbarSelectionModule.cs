@@ -23,11 +23,23 @@ public static class ToolbarSelectionModule
         // popover ONLY when no modal instrument is trapping it;
         // with compass/divider out, the tap means "give me this
         // tool back" and must dismiss the instrument.
-        bool popoverOnly = !dismissGeo && tapped == current
-            && tapped is ToolKind.Pen or ToolKind.Highlighter
-                or ToolKind.Eraser or ToolKind.Shapes;
+        // Pen slot shows Highlighter/Laser/Stamp icon while those
+        // tools are active (they live in Pen options), so tapping
+        // the slot (Tag=Pen) is a re-tap of the CURRENT tool:
+        // open options, never switch to the last pen type
+        // (Chinese brush report, still after Fix3 icon fix).
+        bool penSlotRetap = tapped == ToolKind.Pen
+            && current is ToolKind.Highlighter or ToolKind.Laser
+                or ToolKind.Stamp;
+        bool hlSlotRetap = tapped == ToolKind.Highlighter
+            && current == ToolKind.Laser;
+        bool popoverOnly = !dismissGeo
+            && ((tapped == current
+                 && tapped is ToolKind.Pen or ToolKind.Highlighter
+                     or ToolKind.Eraser or ToolKind.Shapes)
+                || penSlotRetap || hlSlotRetap);
         bool noOp = !dismissGeo && uiSynced && !keepPopover
-            && tapped == current;
+            && (tapped == current || penSlotRetap || hlSlotRetap);
         // Pen tap with an active annotation selection keeps
         // it (copy recolour via pen picker); writing clears
         // it. Every other non-selection tool still clears.

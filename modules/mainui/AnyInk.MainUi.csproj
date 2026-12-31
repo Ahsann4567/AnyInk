@@ -24,6 +24,8 @@
     <Compile Include="..\..\MainWindow.CacheCleanup.cs" Link="MainWindow.CacheCleanup.cs" />
     <Compile Include="..\..\MainWindow.MemoryPressure.cs" Link="MainWindow.MemoryPressure.cs" />
     <Compile Include="..\..\MainWindow.Chrome.cs" Link="MainWindow.Chrome.cs" />
+    <Compile Include="..\..\MainWindow.ButtonPress.cs" Link="MainWindow.ButtonPress.cs" />
+    <Compile Include="..\..\MainWindow.BatchOpen.cs" Link="MainWindow.BatchOpen.cs" />
     <Compile Include="..\..\MainWindow.Dock.cs" Link="MainWindow.Dock.cs" />
     <Compile Include="..\..\MainWindow.FullscreenGuard.cs" Link="MainWindow.FullscreenGuard.cs" />
     <Compile Include="..\..\MainWindow.FullscreenTransition.cs" Link="MainWindow.FullscreenTransition.cs" />

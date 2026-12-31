@@ -84,6 +84,7 @@
     <Compile Remove="Models\PalmAreaModule.cs" />
     <Compile Remove="Models\PalmLogic.cs" />
     <Compile Remove="Models\PinchZoomLogic.cs" />
+    <Compile Remove="Models\PinchPairLogic.cs" />
     <Compile Remove="Models\PointerOwnership.cs" />
     <Compile Remove="Models\PolygonFillModule.cs" />
     <Compile Remove="Models\ProtractorModule.cs" />

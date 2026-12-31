@@ -87,6 +87,50 @@ public partial class ScreenAnnotateWindow : Window
     /// image annotation on the EXISTING slide. False when no
     /// document is open.</summary>
     public event Func<ScreenshotInsert, bool>? PasteToSlideRequested;
+    /// <summary>Free-screenshot mode ended (cancel/copy/slide):
+    /// the bubble may come back.</summary>
+    public event Action? FreeShotEnded;
+
+    // ----- Bubble panel API (points 4+5) -----
+    // The bubble panel is the screen toolbar now: the overlay's
+    // own bottom toolbar stays hidden in bubble mode, ink and
+    // tools are driven from the panel beside the bubble.
+    public string CurrentToolName => _tool.ToString().ToLowerInvariant();
+    public void SetToolbarVisible(bool visible) =>
+        OverlayToolbar.Visibility = visible
+            ? Visibility.Visible : Visibility.Collapsed;
+    public void SelectToolByName(string name)
+    {
+        SelectTool(name switch
+        {
+            "eraser" => OvTool.Eraser,
+            "highlighter" => OvTool.Highlighter,
+            "laser" => OvTool.Laser,
+            "pointer" => OvTool.Pointer,
+            _ => OvTool.Pen,
+        });
+    }
+    public void SetColourHex(string hex)
+    {
+        if (_tool == OvTool.Highlighter) _highlighterColor = hex;
+        else
+        {
+            _color = hex;
+            if (_tool is OvTool.Pointer or OvTool.Eraser or OvTool.Laser)
+                SelectTool(OvTool.Pen);
+        }
+        UpdateColorDots();
+    }
+    public void SetThicknessValue(double thickness)
+    {
+        _thickness = thickness;
+        UpdateThicknessButtons();
+    }
+    public void UndoInk() => Undo();
+    public void ClearInkPublic() => ClearInk();
+    public void StartFreeScreenshot() => BeginFreeShot();
+    public async Task AddSlideAsync() =>
+        await CaptureAndUseAsync(addToSlides: true);
 
     /// <summary>
     /// Toolbar home for this showing. When the main window passes
@@ -335,15 +379,22 @@ public partial class ScreenAnnotateWindow : Window
             ForceResetPalmState("suppressed remainder timeout");
             return;
         }
-        // Active palm with 2+ pointers still down is NOT timer-
-        // killed for holding still; missed lifts are caught by
-        // the fresh-down stale reset (<=80 ms silence). Timer
-        // only backstops a below-2/suppressed remainder.
+        // Post16Fix6 continuous palm: an ACTIVE palm with
+        // pointers still down is never timer-killed for a
+        // pause between samples. The old 80 ms kill hit the
+        // merged one-pointer hand (count 1 < 3) mid-rub: the
+        // eraser suddenly stopped, then restarted moments
+        // later on the next big-contact sample. Timer now
+        // backstops only all-lifted stuck state (80 ms) or a
+        // long phantom hold (2.5 s); missed lifts are still
+        // caught instantly by the fresh-down stale reset.
         if ((_inkPalmActive || _palmActive)
-            && _inkPointers.Count < InkPointerTracker.PalmPointerCount
             && _lastPalmActivityUtc != DateTime.MinValue
-            && (now - _lastPalmActivityUtc).TotalMilliseconds
-                >= InkPointerTracker.PalmStaleResetMs)
+            && ((_inkPointers.Count == 0
+                 && (now - _lastPalmActivityUtc).TotalMilliseconds
+                    >= InkPointerTracker.PalmStaleResetMs)
+                || (now - _lastPalmActivityUtc).TotalMilliseconds
+                    >= 2500))
         {
             ForceResetPalmState("palm activity timeout");
             return;
@@ -352,8 +403,10 @@ public partial class ScreenAnnotateWindow : Window
             && !_inkTwoFingerInert)
             _palmResetTimer.Stop();
     }
-    private bool InkToolActive =>
-        _tool is OvTool.Pen or OvTool.Highlighter;
+    // Palm tracking in every overlay tool (Post16Fix6,
+    // same rule as PageCanvas): Pointer/Eraser/Laser yield
+    // to a proven palm; a lone finger proceeds as before.
+    private bool InkToolActive => true;
     private static double NowMs => Environment.TickCount64;
 
     private void LogInkPointer(string what) =>
@@ -609,6 +662,7 @@ public partial class ScreenAnnotateWindow : Window
                                   OvFreeShotBtn, OvSlideBtn, OvBubbleBtn, OvCloseBtn })
             SetActive(b, false);
         BuildColorAndThickness();
+        Controls.PressOnce.Wire(OvUndoBtn); // one tap, one undo
         SelectTool(OvTool.Pen);
         Ink.EraseQueueDrained += () =>
         {
@@ -1143,6 +1197,12 @@ public partial class ScreenAnnotateWindow : Window
         }
     }
 
+    /// <summary>TS-12: end/commit any active stroke/erase
+    /// before the overlay hides (minimise/exit), so no stroke
+    /// resumes stale on re-show. Safe when idle (EndInput is
+    /// a no-op then, apart from a repaint).</summary>
+    public void FinishActiveInput() => EndInput();
+
     private void EndInput()
     {
         Ink.Cursor = Cursors.Arrow;
@@ -1294,7 +1354,17 @@ public partial class ScreenAnnotateWindow : Window
         _inkPalmSuppressed = false;
         _inkTwoFingerInert = false;
         _inkPalmSuppressedSinceUtc = DateTime.MinValue;
-        if (_touchDrawing) EndInput();
+        // TS-12: tool switch / deactivation must end the MOUSE
+        // stroke/erase too, not only the touch one — otherwise a
+        // pen stroke started before the switch keeps inking (and
+        // an erase keeps erasing) under the new tool, and the
+        // laser trail keeps growing. EndInput commits the stroke
+        // / erase exactly as lift would; the trail itself is
+        // cleared so it does not linger under the new tool.
+        if (_touchDrawing || _drawing || _erasing || _laserActive)
+            EndInput();
+        Ink.LaserTrail.Clear();
+        _laserTimer.Stop();
         _touchDrawing = false;
         _touchDrawingId = null;
         _touchResumeGap = false;
@@ -1738,11 +1808,15 @@ public partial class ScreenAnnotateWindow : Window
                 foreach (var stroke in strokes)
                     ExportSvc.DrawStrokeWpf(dc, stroke, 1.0);
             }
-            var target = new RenderTargetBitmap(w, h,
-                96 * dpi.DpiScaleX, 96 * dpi.DpiScaleY, PixelFormats.Pbgra32);
+            // Weak-PC cap: longest side bounded, ratio kept.
+            var (capW, capH) = BubblePanelLogic.CapCapture(w, h);
+            var target = new RenderTargetBitmap(capW, capH,
+                96.0 * capW / Math.Max(1, dipW),
+                96.0 * capH / Math.Max(1, dipH),
+                PixelFormats.Pbgra32);
             target.Render(visual);
             target.Freeze();
-            return (target, w, h);
+            return (target, capW, capH);
         }
         finally
         {
@@ -1785,10 +1859,12 @@ public partial class ScreenAnnotateWindow : Window
 
     private void EndFreeShot()
     {
+        bool wasActive = _freeShotActive;
         _freeShotActive = false;
         _freeDragging = false;
         FreeShotLayer.Visibility = Visibility.Collapsed;
         SetActive(OvFreeShotBtn, false);
+        if (wasActive) FreeShotEnded?.Invoke();
     }
 
     private void WireFreeShotInput()

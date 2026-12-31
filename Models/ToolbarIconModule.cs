@@ -30,6 +30,12 @@ public static class ToolbarIconModule
         PenType.Brush => new(13, 0.5, 20, 39.5),
         // Chisel tip (4-18) + neck + accent band (30-40).
         PenType.Marker => new(10.5, 2, 25, 39),
+        // Hard tip cone (1-22) + black body top.
+        PenType.Hard => new(12, 0.5, 22, 34),
+        // Bamboo bristle (1-30) + handle top.
+        PenType.Bamboo => new(11, 0.5, 24, 38),
+        // Texture/Magic wood cone (1-20) + patterned barrel top.
+        PenType.Texture or PenType.Magic => new(12, 0.5, 22, 36),
         // Fountain nib (2-37) + accent band (37-43).
         _ => new(11.5, 0.5, 23, 43.5),
     };
@@ -42,11 +48,24 @@ public static class ToolbarIconModule
         PenType.Pencil => "PenVisual:Pencil",
         PenType.Brush => "PenVisual:Brush",
         PenType.Marker => "PenVisual:Marker",
+        PenType.Hard => "PenVisual:Hard",
+        PenType.Bamboo => "PenVisual:Bamboo",
+        PenType.Texture => "PenVisual:Texture",
+        PenType.Magic => "PenVisual:Magic",
         _ => "PenVisual:Fountain",
     };
 
+    // Laser/Highlighter picked in the pen tray must SHOW as
+    // laser/highlighter, never as the last pen type (Chinese
+    // brush report: selection looked switched to Bamboo).
     public static string PenSlotIcon(ToolKind tool, PenType type) =>
-        tool == ToolKind.Stamp ? "StampIcon" : PenIcon(type);
+        tool switch
+        {
+            ToolKind.Stamp => "StampIcon",
+            ToolKind.Laser => "IconLaser",
+            ToolKind.Highlighter => "HighlighterVisual",
+            _ => PenIcon(type),
+        };
 
     public static string EraserIcon(EraserMode mode) => mode switch
     {

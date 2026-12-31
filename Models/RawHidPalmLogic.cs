@@ -79,13 +79,36 @@ public static class RawHidPalmLogic
 
     /// <summary>No raw report for longer than this while
     /// palm is active = lifted (boards do not always send a
-    /// final contacts=0 report).</summary>
-    public const long LiftTimeoutMs = 300;
+    /// final contacts=0 report). Post16Fix6: 300 ms was a
+    /// dropout source — a rubbing hand that pauses or whose
+    /// reports gap (1301x409 trigger session: eraser working,
+    /// suddenly stopped, working again moments later) ended
+    /// palm mode and the next report restarted it with a new
+    /// rub proof. 800 ms holds through report gaps; a real
+    /// missed lift only arms the eraser that much longer.</summary>
+    public const long LiftTimeoutMs = 800;
 
     /// <summary>Consecutive below-threshold reports needed
     /// to end palm mode: one flickering report while the
     /// palm is still down must not toggle the eraser off.</summary>
     public const int BelowThresholdReportsToEnd = 2;
+
+    /// <summary>Post16Fix6 continuous palm: below-threshold
+    /// reports (hand splitting into fingers / size dipping
+    /// while rubbing) must also persist this long before
+    /// palm ends. Two fast reports a few ms apart used to
+    /// kill the eraser mid-rub; it then restarted moments
+    /// later when size recovered. A palm-size report inside
+    /// the window cancels the pending end, session and rub
+    /// proof untouched.</summary>
+    public const long BelowThresholdHoldMs = 450;
+
+    /// <summary>Contacts=0 / size=0 lift reports get a
+    /// shorter hold: one flicker zero while the hand is
+    /// still down must not end the rub, but a real lift
+    /// (sustained zeros, or one zero then silence past the
+    /// hold, checked in Tick) returns the pen promptly.</summary>
+    public const long LiftReportHoldMs = 180;
 
     /// <summary>
     /// Decide the board kind. Order, strongest first:
@@ -402,14 +425,15 @@ public static class HidReportSizeLogic
 /// <summary>
 /// Stateful per-device palm tracker with lift hysteresis.
 /// Palm turns ON the first report that crosses the board's
-/// threshold. It ends on lift: contactCount 0, or width and
-/// height both dropping to 0, or
-/// <see cref="RawHidPalmLogic.BelowThresholdReportsToEnd"/>
-/// consecutive below-threshold reports, or no report for
-/// &gt; <see cref="RawHidPalmLogic.LiftTimeoutMs"/> ms
-/// (checked via <see cref="Tick"/>). One below-threshold
-/// flicker between palm reports changes nothing. Times are
-/// caller-supplied monotonic milliseconds (TickCount64).
+/// threshold. It ends only on SUSTAINED lift evidence
+/// (Post16Fix6 continuous palm): zero-contact/size reports
+/// held past LiftReportHoldMs, below-threshold reports
+/// (count + BelowThresholdHoldMs), or report silence past
+/// LiftTimeoutMs (checked via <see cref="Tick"/>). Brief
+/// size dips, flicker zeros and report gaps while the hand
+/// rubs change nothing — the eraser session, rub proof and
+/// undo unit stay continuous. Times are caller-supplied
+/// monotonic milliseconds (TickCount64).
 /// </summary>
 public sealed class RawPalmTracker
 {
@@ -420,11 +444,23 @@ public sealed class RawPalmTracker
     public const long NoteReportMaxExtensionMs = 2000;
 
     private int _belowThresholdReports;
+    private long _belowSinceMs = -1;
+    private long _liftSinceMs = -1;
     private long _lastReportMs;
     private long _lastSizedReportMs;
     private bool _hasReport;
 
     public bool PalmActive { get; private set; }
+
+    /// <summary>Lift evidence is being held (zero reports
+    /// inside LiftReportHoldMs, or below-threshold reports
+    /// inside BelowThresholdHoldMs): the hand may already be
+    /// gone, palm is only waiting out the flicker hold. A
+    /// fresh pen/finger down in this state is the writer
+    /// returning, never a reason to keep erasing
+    /// (Post16Fix7 pen-return delay).</summary>
+    public bool PendingEnd =>
+        PalmActive && (_liftSinceMs >= 0 || _belowSinceMs >= 0);
 
     /// <summary>
     /// Feed one raw report. contactCount is the board's
@@ -446,22 +482,20 @@ public sealed class RawPalmTracker
 
         bool lifted = contactCount == 0
                       || (width <= 0 && height <= 0);
-        if (lifted) return End();
+        if (lifted) return NoteLiftReport(nowMs);
 
         if (RawHidPalmLogic.IsPalm(kind, width, height))
         {
             _belowThresholdReports = 0;
+            _belowSinceMs = -1;
+            _liftSinceMs = -1;
             bool changed = !PalmActive;
             PalmActive = true;
             return (PalmActive, changed);
         }
 
         if (!PalmActive) return (false, false);
-        _belowThresholdReports++;
-        return _belowThresholdReports
-                   >= RawHidPalmLogic.BelowThresholdReportsToEnd
-            ? End()
-            : (true, false);
+        return NoteBelowThreshold(nowMs);
     }
 
     /// <summary>Trial6: feed a size decision already made by
@@ -479,16 +513,14 @@ public sealed class RawPalmTracker
         if (isPalmSize)
         {
             _belowThresholdReports = 0;
+            _belowSinceMs = -1;
+            _liftSinceMs = -1;
             bool changed = !PalmActive;
             PalmActive = true;
             return (PalmActive, changed);
         }
         if (!PalmActive) return (false, false);
-        _belowThresholdReports++;
-        return _belowThresholdReports
-                   >= RawHidPalmLogic.BelowThresholdReportsToEnd
-            ? End()
-            : (true, false);
+        return NoteBelowThreshold(nowMs);
     }
 
     /// <summary>A report arrived but carried no usable size
@@ -510,11 +542,62 @@ public sealed class RawPalmTracker
     public (bool PalmActive, bool Changed) Tick(long nowMs)
     {
         if (!PalmActive || !_hasReport) return (PalmActive, false);
+        // Pending end whose hold expired in silence: a real
+        // lift sends one zero then nothing; a hand that
+        // shrank below threshold then went quiet is gone.
+        if (_liftSinceMs >= 0
+            && nowMs - _liftSinceMs
+               >= RawHidPalmLogic.LiftReportHoldMs)
+            return End();
+        if (_belowSinceMs >= 0
+            && _belowThresholdReports
+               >= RawHidPalmLogic.BelowThresholdReportsToEnd
+            && nowMs - _belowSinceMs
+               >= RawHidPalmLogic.BelowThresholdHoldMs)
+            return End();
         return nowMs - _lastReportMs
                    > RawHidPalmLogic.LiftTimeoutMs
             ? End()
             : (true, false);
     }
+
+    /// <summary>Below-threshold report while palm is active:
+    /// count + hold window; palm-size recovery cancels.</summary>
+    private (bool PalmActive, bool Changed) NoteBelowThreshold(
+        long nowMs)
+    {
+        _liftSinceMs = -1; // contacts present, just small
+        if (_belowSinceMs < 0) _belowSinceMs = nowMs;
+        _belowThresholdReports++;
+        return _belowThresholdReports
+                   >= RawHidPalmLogic.BelowThresholdReportsToEnd
+               && nowMs - _belowSinceMs
+                   >= RawHidPalmLogic.BelowThresholdHoldMs
+            ? End()
+            : (true, false);
+    }
+
+    /// <summary>Zero-contact / zero-size report while palm is
+    /// active: hold briefly against flicker, then end.</summary>
+    private (bool PalmActive, bool Changed) NoteLiftReport(
+        long nowMs)
+    {
+        if (!PalmActive) return (false, false);
+        if (_liftSinceMs < 0) _liftSinceMs = nowMs;
+        return nowMs - _liftSinceMs
+                   >= RawHidPalmLogic.LiftReportHoldMs
+            ? End()
+            : (true, false);
+    }
+
+    /// <summary>Real pen down ends the palm session NOW
+    /// (Post16Fix7): the 180/450/800 ms holds exist to keep
+    /// a rubbing hand continuous through dips/flicker/gaps,
+    /// never to delay the pen. Clears every hold; a later
+    /// small/zero report cannot resurrect palm, only a new
+    /// palm-size report (hand landing again) can.</summary>
+    public (bool PalmActive, bool Changed) EndForPenDown() =>
+        PalmActive ? End() : (false, false);
 
     /// <summary>Forget all state (mode changed, device
     /// gone). Returns whether palm was active, so the
@@ -524,6 +607,8 @@ public sealed class RawPalmTracker
         bool wasActive = PalmActive;
         PalmActive = false;
         _belowThresholdReports = 0;
+        _belowSinceMs = -1;
+        _liftSinceMs = -1;
         _hasReport = false;
         _lastSizedReportMs = 0;
         return wasActive;
@@ -534,6 +619,47 @@ public sealed class RawPalmTracker
         bool changed = PalmActive;
         PalmActive = false;
         _belowThresholdReports = 0;
+        _belowSinceMs = -1;
+        _liftSinceMs = -1;
         return (false, changed);
+    }
+}
+
+/// <summary>
+/// Pen return after palm erase (Post16Fix7, board report
+/// "after palm erasing pen return delay"). The Fix6 holds
+/// (450 ms size-dip, 180 ms zero, 800 ms silence) keep a
+/// rubbing hand continuous, but they also kept the canvas
+/// in palm mode after the hand lifted: the returning
+/// pen/finger down was fed to the eraser
+/// (FeedRawPalmPosition / BeginTouchInk gate, fresh-down
+/// reset explicitly exempting raw palm) until the tracker
+/// expired, so the first stroke started late or not at
+/// all. Rule: a REAL pen down always ends palm at once,
+/// whatever hold is running. A fresh small-contact down
+/// (finger / passive pen) ends palm when lift evidence is
+/// already pending, or palm activity has gone stale — the
+/// hand is gone and this is the writer returning. A fresh
+/// down while the hand is actively rubbing (recent palm
+/// activity, no lift evidence), or a big contact landing
+/// again, never ends palm: wipe continuity and stamp/all-
+/// tool palm are preserved. Pure/WPF-free for LogicTests.
+/// </summary>
+public static class PalmReturnLogic
+{
+    /// <summary>Palm activity older than this with a fresh
+    /// small down = hand gone (mirrors the ink-pointer
+    /// stale reset the cluster path already used).</summary>
+    public const double FreshDownStaleMs = 80.0;
+
+    public static bool FreshDownEndsPalm(
+        bool palmActive, bool realPen, bool bigContact,
+        bool pendingEndEvidence, double msSincePalmActivity)
+    {
+        if (!palmActive) return false;
+        if (realPen) return true;
+        if (bigContact) return false; // hand landing again
+        return pendingEndEvidence
+            || msSincePalmActivity >= FreshDownStaleMs;
     }
 }

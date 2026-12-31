@@ -29,6 +29,16 @@ public sealed partial class PageCanvas
             && MultiMove("mouse", e.GetPosition(this), 0,
                          PressureOf(e)))
         { e.Handled = true; return; }
+        // Hand pinch (Post16Fix6): promoted-mouse moves of a
+        // pair member drive zoom / locked pan; any other press
+        // move during a pair is swallowed before ink pointers.
+        if (!penMouseMove && e.StylusDevice != null
+            && e.LeftButton == MouseButtonState.Pressed
+            && PinchMove("mouse", 0, e.GetPosition(this)))
+        { e.Handled = true; return; }
+        if (!penMouseMove && (_pinchCandidate || _pinchActive
+                || _pinchSuppressRemaining))
+        { e.Handled = true; return; }
         if (!penMouseMove
             && e.LeftButton == MouseButtonState.Pressed
             && InkPointerMove("mouse", 0, e.GetPosition(this)))
@@ -155,6 +165,17 @@ public sealed partial class PageCanvas
                     ShapeDragTo(pos, PressureOf(e));
                 return;
             case DragMode.Draw:
+                // TS-04: hover must never extend a live stroke.
+                // After a deactivation (or any lost lift) the
+                // drag can outlive the button: only feed points
+                // while the button — or a real pen tip — is
+                // actually down. Genuine stylus strokes are
+                // unaffected: in-contact promoted moves carry
+                // LeftButton pressed, and the direct stylus path
+                // (OnStylusMove → MoveTouchInk) never comes here.
+                if (e.LeftButton != MouseButtonState.Pressed
+                    && !_realPenDown)
+                    return;
                 // Single-owner feed: promoted mouse duplicates of a
                 // stylus/touch/raw-fed stroke drop out here, before
                 // pressure/time (silence takeover inside).
@@ -434,6 +455,15 @@ public sealed partial class PageCanvas
         }
         if (MultiUp("mouse", e.GetPosition(this), 0,
                 PressureOf(e)))
+        { ReleaseCapture(); e.Handled = true; return; }
+        // Hand pinch lift (Post16Fix6): promoted-mouse alias
+        // lift keeps the pair (stylus/touch key still down);
+        // a mouse-only member lift ends/suppresses cleanly.
+        if (!penMouseUp && e.StylusDevice != null
+            && PinchUp("mouse", 0))
+        { ReleaseCapture(); e.Handled = true; return; }
+        if (!penMouseUp && (_pinchCandidate || _pinchActive
+                || _pinchSuppressRemaining))
         { ReleaseCapture(); e.Handled = true; return; }
         if (!penMouseUp && InkPointerUp("mouse", 0,
                 e.GetPosition(this)))

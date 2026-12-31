@@ -284,7 +284,12 @@ public sealed class Stroke
     /// <summary>Highlighter is the ONLY translucent ink. Legacy
     /// files have no IsHighlighter flag: their highlighter strokes
     /// are the freehand, non-pressure, ~0.45-opacity ones (marker
-    /// is non-pressure too but stored opaque, so it stays opaque).</summary>
+    /// is non-pressure too but stored opaque, so it stays opaque).
+    /// TS-11: the stored opacity is preserved as-is — the old
+    /// floor (Math.Max(Opacity, HighlighterModule.Opacity)) silently
+    /// raised legacy 0.45 strokes to 0.55 on every load/render/
+    /// export. New strokes are created with Opacity =
+    /// HighlighterModule.Opacity (0.55), so they are unaffected.</summary>
     [JsonIgnore]
     public bool IsHighlighterInk => IsHighlighter ||
         (Kind == ShapeKind.Freehand && !PressureSensitive &&
@@ -292,7 +297,7 @@ public sealed class Stroke
 
     [JsonIgnore]
     public double EffectiveOpacity => IsHighlighterInk
-        ? Math.Clamp(Math.Max(Opacity, HighlighterModule.Opacity), 0.05, 1.0)
+        ? Math.Clamp(Opacity, 0.05, 1.0)
         : 1.0;
 
     [JsonIgnore]

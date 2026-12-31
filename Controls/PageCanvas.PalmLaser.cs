@@ -113,6 +113,7 @@ public sealed partial class PageCanvas
             _drag = DragMode.None;
             _touchEditing = false;
         }
+        EndToolDragForPalm();
         _inkTwoFingerInert = false;
         _touchId = null; // panning stops, duster takes over
         _touchVelocity = new Vector(0, 0);
@@ -147,6 +148,12 @@ public sealed partial class PageCanvas
     // and retry on the next heartbeat while size holds.
     private (string BoardType, double Width, double Height)?
         _pendingRawPalm;
+    // Fix7: raw tracker is holding lift evidence (zero/dip
+    // reports inside the flicker hold). The hand may already
+    // be gone; a fresh writer down now ends palm at once
+    // instead of waiting out the hold. Cleared by the next
+    // palm-size report (hand still rubbing) or palm end.
+    private bool _rawPalmPendingEnd;
 
     // Trial7: HID contact size proven to drive the eraser
     // on this board (reader fires once). Cluster trigger
@@ -209,14 +216,79 @@ public sealed partial class PageCanvas
         return true;
     }
 
+    /// <summary>Real pen down: palm session ends now, whole
+    /// state reset, pending decision dropped so no heartbeat
+    /// can resurrect the eraser under the pen (Fix7). The
+    /// rub commits as its one undo unit; the pen tool was
+    /// never switched, so this same press writes.</summary>
+    private void EndPalmForPenDown(string source)
+    {
+        bool anyPalm = _rawPalmActive || _palmActive
+            || _inkPalmActive || _inkPalmSuppressed
+            || _inkTwoFingerInert || _pendingRawPalm != null;
+        _pendingRawPalm = null;
+        _rawPalmPendingEnd = false;
+        if (!anyPalm) return;
+        DiagSvc.Log("palm",
+            $"pen return: palm ended at once source={source} " +
+            $"raw={_rawPalmActive} ink={_inkPalmActive}");
+        ForceResetPalmState("real pen down");
+        // ForceReset early-outs when only raw/pending state
+        // existed; make the end unconditional here.
+        if (_rawPalmActive || _palmActive)
+            EndPalmErase(force: true);
+        _rawPalmActive = false;
+        _inkPalmActive = false;
+        _inkPalmSuppressed = false;
+        _inkTwoFingerInert = false;
+        _inkPointers.Clear();
+        ResetPinch();
+    }
+
+    /// <summary>Fresh finger/passive-pen down while palm is
+    /// (still) active: ends palm only when the hand is gone
+    /// — lift evidence pending in the raw hold, or palm
+    /// activity stale — and this contact is not itself a
+    /// big hand landing again (Fix7). Mid-rub downs and big
+    /// contacts change nothing: wipe continuity, stamp and
+    /// all-tool palm preserved. True = palm ended, caller
+    /// proceeds to write with this same down.</summary>
+    private bool TryEndPalmForFreshDown(Point pos,
+        double contactSize, string source)
+    {
+        bool palmActive = _rawPalmActive || _palmActive
+            || _inkPalmActive;
+        if (!palmActive) return false;
+        var (axesW, axesH) = AdoptRawAxes(pos);
+        bool big = HandClassifyLogic.IsBigContact(axesW, axesH)
+            || (contactSize > 0 && axesW <= 0 && axesH <= 0
+                && HandClassifyLogic.IsBigContact(
+                       contactSize, contactSize));
+        double staleMs = _lastPalmActivityUtc == DateTime.MinValue
+            ? double.MaxValue
+            : (DateTime.UtcNow - _lastPalmActivityUtc)
+                .TotalMilliseconds;
+        if (!PalmReturnLogic.FreshDownEndsPalm(
+                palmActive, realPen: false, big,
+                _rawPalmPendingEnd, staleMs))
+            return false;
+        DiagSvc.Log("palm",
+            $"pen return: fresh down ended palm source={source} " +
+            $"pendingEnd={_rawPalmPendingEnd} staleMs={staleMs:0} " +
+            $"axes={axesW:0}x{axesH:0}");
+        EndPalmForPenDown(source);
+        return true;
+    }
+
     public void SetRawPalmDecision(
         bool palmActive, string boardType,
         double width, double height,
-        bool heartbeat = false)
+        bool heartbeat = false, bool pendingEnd = false)
     {
         if (!palmActive)
         {
             _pendingRawPalm = null;
+            _rawPalmPendingEnd = false;
             if (!_rawPalmActive) return;
             _rawPalmActive = false;
             DiagSvc.Log("raw-palm",
@@ -229,8 +301,14 @@ public sealed partial class PageCanvas
         {
             // Heartbeat / repeat decision: HID reports own
             // lift, refresh activity so no canvas timer
-            // kills a palm the aggregate still holds.
-            _lastPalmActivityUtc = DateTime.UtcNow;
+            // kills a palm the aggregate still holds. Fix7:
+            // while lift evidence is pending the hand may be
+            // gone — record it and do NOT refresh activity,
+            // so a returning writer down ends palm at once
+            // instead of waiting out the hold.
+            _rawPalmPendingEnd = pendingEnd;
+            if (!pendingEnd)
+                _lastPalmActivityUtc = DateTime.UtcNow;
             return;
         }
         // A heartbeat never STARTS palm on its own (only a
@@ -240,9 +318,14 @@ public sealed partial class PageCanvas
         // that was blocked when it arrived is pending and
         // the heartbeat retries exactly that decision.
         if (heartbeat && _pendingRawPalm == null) return;
+        // Every tool (Post16Fix6): stamp/sticker, Pointer,
+        // Select, Shapes, Laser, Lasso, Text included. Only
+        // state guards block: page swap, real stylus writing,
+        // modal geometry drag live.
         if (!PalmEraseEnabled
             || PageSwapPending || StylusWriting
-            || !PalmLogic.IsInkTool(Tool))
+            || _geoDrag != GeoDrag.None
+            || !PalmLogic.PalmEraseAllowedInTool(Tool))
         {
             if (!heartbeat)
             {
@@ -255,6 +338,7 @@ public sealed partial class PageCanvas
             return;
         }
         _pendingRawPalm = null;
+        _rawPalmPendingEnd = false;
         // Trial7: a young landing stroke is the hand's own
         // scribble — discard it; established ink commits.
         double strokeAgeMs = (_touchWriting
@@ -321,6 +405,7 @@ public sealed partial class PageCanvas
         _palm.ObserveSinglePalm(Tool, qualified: true,
                                 StylusWriting);
         if (!_palmActive) return;
+        EndToolDragForPalm();
         _rawPalmActive = true;
         _inkTwoFingerInert = false;
         _touchId = null;
@@ -507,7 +592,10 @@ public sealed partial class PageCanvas
             && !force)
             return;
         bool wasErasing = _palmActive;
+        if (wasErasing) ReleasePan(null);
         _rawPalmActive = false;
+        _rawPalmPendingEnd = false;
+        if (force) _pendingRawPalm = null;
         _palmCentreEma = null;
         _palmLandingPos = null;
         _palmPosFedAtMs = double.MinValue;

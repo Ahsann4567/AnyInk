@@ -61,6 +61,14 @@ public sealed partial class PageCanvas
             == TabletDeviceType.Stylus;
         LogInput($"stylusDown pen={isPen} id={e.StylusDevice?.Id} " +
                  $"pos={e.GetPosition(this)}", force: true);
+        // Fix7 pen return: a real pen down ends any palm
+        // session IMMEDIATELY, before geometry/multi/overlay
+        // early returns can swallow it and before the raw
+        // tracker's 180/450/800 ms holds can delay writing.
+        // Multitouch writers live = palm may erase beside
+        // them, so only then is the session left alone.
+        if (isPen && !(MultiTouchEnabled && MultiTouchActive))
+            EndPalmForPenDown("stylus");
         // Eyedropper: a finger reported as stylus picks exactly
         // like touch/mouse. This check was missing, so the finger
         // started ink (pen/highlighter/eraser) or a pinch instead
@@ -109,6 +117,20 @@ public sealed partial class PageCanvas
         if (MultiDown($"stylus:{e.StylusDevice?.Id ?? 0}",
                 e.GetPosition(this), 0, isPen, 0.5))
         { _stylusDown = true; e.Handled = true; return; }
+        // Hand pinch (Post16Fix6): this board's fingers arrive
+        // as stylusDown pen=False with distinct ids, so a
+        // non-pen stylus finger registers for pinch BEFORE the
+        // ink-pointer path can make it two-finger inert.
+        // Multitouch ON writers already returned via MultiDown
+        // above and are never stolen. Alias flavours of the
+        // same finger dedupe inside PinchDown; a formed pair
+        // swallows every later flavour of its fingers.
+        if (!isPen && PinchDown("stylus",
+                e.StylusDevice?.Id ?? 0, e.GetPosition(this)))
+        { _stylusDown = true; e.Handled = true; return; }
+        if (!isPen && (_pinchCandidate || _pinchActive
+                || _pinchSuppressRemaining))
+        { e.Handled = true; return; }
         // Finger-as-stylus: track every device id. A second
         // distinct finger while the first writes is palm erase,
         // not a second line in the same stroke (v0.7.9). The
@@ -116,9 +138,10 @@ public sealed partial class PageCanvas
         if (!isPen && InkPointerDown("stylus",
                 e.StylusDevice?.Id ?? 0, e.GetPosition(this)))
         { e.Handled = true; return; }
-        // Pinch is real-touch only; a finger-as-stylus press
-        // during any pan (touch or promoted-mouse) is a duplicate
-        // flavour or a second finger: single pan owner wins.
+        // A finger-as-stylus press during any pan (touch or
+        // promoted-mouse) that did not form a pinch pair is a
+        // duplicate flavour or a guarded second finger:
+        // single pan owner wins.
         if (!isPen && _panOwner != null && _panOwner != "inertia")
         { e.Handled = true; return; }
         if (_touchWriting && !isPen) { e.Handled = true; return; }
@@ -144,6 +167,11 @@ public sealed partial class PageCanvas
             !PageSwapPending && GeometryAllowsInkAt(e.GetPosition(this)) &&
             Tool is ToolKind.Pen or ToolKind.Highlighter or ToolKind.Eraser)
         {
+            // Side of hand reported as one stylus point: raw
+            // axes decide instantly, else finger writes.
+            var (rawW, rawH) = AdoptRawAxes(e.GetPosition(this));
+            if (TryInstantHandErase(e.GetPosition(this), rawW, rawH))
+            { _stylusDown = true; e.Handled = true; return; }
             _stylusDown = true;
             BeginTouchInk(e.GetPosition(this), 40, PromotedFingerId,
                           flavour: "stylus");
@@ -154,6 +182,12 @@ public sealed partial class PageCanvas
             && BeginPointerPan(e.GetPosition(this), "mouse"))
         { _stylusDown = true; e.Handled = true; return; }
         _stylusDown = true;
+        if (isPen && (_pinchCandidate || _pinchActive))
+        {
+            // Real pen wins over a held hand pair at once.
+            LogPinch("reject reason=real-pen-down pair reset");
+            ResetPinch();
+        }
         if (isPen) _realPenDown = true;
         if (_touchWriting)
         {
@@ -180,6 +214,7 @@ public sealed partial class PageCanvas
         // moves must never feed the live stroke (v0.7.9).
         bool isPenMove = e.StylusDevice?.TabletDevice?.Type
             == TabletDeviceType.Stylus;
+        if (isPenMove) NotePenHover(); // pen near: touch inert
         if (_geoDrag != GeoDrag.None
             && _geoStylusId != (e.StylusDevice?.Id ?? 0)
             && GeometryHardeningModule.MoveMayFeed(true))
@@ -238,11 +273,18 @@ public sealed partial class PageCanvas
             e.Handled = true;
             return;
         }
+        // Hand pinch moves (Post16Fix6): pair members drive
+        // zoom / locked pan here, before ink-pointer inert or
+        // the writing feed can claim the sample. A lone first
+        // finger returns false and writes/pans as before.
+        if (!isPenMove && PinchMove("stylus",
+                e.StylusDevice?.Id ?? 0, e.GetPosition(this)))
+        { e.Handled = true; return; }
         if (!isPenMove && InkPointerMove("stylus",
                 e.StylusDevice?.Id ?? 0, e.GetPosition(this)))
         { e.Handled = true; return; }
-        // No stylus pinch: during a touch pan / pinch, promoted
-        // stylus moves must not promote into a competing mouse pan.
+        // During a touch pan / pinch, promoted stylus moves
+        // must not promote into a competing mouse pan.
         if (!isPenMove && (_pinchCandidate || _pinchActive
                 || (_panOwner?.StartsWith("touch:") ?? false)))
         { e.Handled = true; return; }
@@ -339,6 +381,11 @@ public sealed partial class PageCanvas
         if (MultiUp($"stylus:{e.StylusDevice?.Id ?? 0}",
                 e.GetPosition(this), 0, 0.5))
         { e.Handled = true; return; }
+        // Hand pinch lift (Post16Fix6): pair member / suppressed
+        // remainder lifts are consumed here, never ink lifts.
+        if (!isPenUp && PinchUp("stylus",
+                e.StylusDevice?.Id ?? 0))
+        { e.Handled = true; return; }
         // Palm lift: ends below 3 pointers, one undo (v0.7.9).
         if (!isPenUp && InkPointerUp("stylus",
                 e.StylusDevice?.Id ?? 0,
@@ -378,6 +425,10 @@ public sealed partial class PageCanvas
         _realPenDown = false;
         if (MultiUp($"stylus:{e.StylusDevice?.Id ?? 0}",
                 e.GetPosition(this), 0, 0.5))
+        { base.OnStylusLeave(e); return; }
+        if (e.StylusDevice?.TabletDevice?.Type
+                != TabletDeviceType.Stylus
+            && PinchUp("stylus", e.StylusDevice?.Id ?? 0))
         { base.OnStylusLeave(e); return; }
         if ((_inkPalmActive || _inkPalmSuppressed || _inkTwoFingerInert
                 || _rawPalmActive)
@@ -488,6 +539,18 @@ public sealed partial class PageCanvas
         if (!penMouse && e.StylusDevice != null
             && IsEyedropperDuplicate(e.GetPosition(this)))
         { e.Handled = true; return; }
+        // Hand pinch alias (Post16Fix6): a PROMOTED mouse press
+        // (StylusDevice present, not a real pen, never a real
+        // mouse) registers as its finger's flavour so the same
+        // finger's stylus/touch down dedupes against it, and a
+        // mouse-first finger can pair with a stylus second
+        // finger. A formed pair swallows this flavour whole.
+        if (!penMouse && e.StylusDevice != null
+            && PinchDown("mouse", 0, e.GetPosition(this)))
+        { CaptureCanvasMouse(); e.Handled = true; return; }
+        if (!penMouse && (_pinchCandidate || _pinchActive
+                || _pinchSuppressRemaining))
+        { e.Handled = true; return; }
         if (!penMouse && InkPointerDown("mouse", 0,
                 e.GetPosition(this)))
         { e.Handled = true; return; }
@@ -503,9 +566,10 @@ public sealed partial class PageCanvas
             e.Handled = true;
             return;
         }
-        // No mouse pinch, and no competing pan: a press during a
-        // touch pan / pinch / existing mouse pan is a duplicate
-        // flavour or second finger (single pan owner).
+        // No competing pan: a press during a touch pan / pinch
+        // / existing mouse pan is a duplicate flavour or second
+        // finger (single pan owner). Pinch itself is handled
+        // above for promoted flavours only.
         if (_pinchCandidate || _pinchActive
             || (_panOwner != null && _panOwner != "mouse"
                 && _panOwner != "inertia")
@@ -687,6 +751,13 @@ public sealed partial class PageCanvas
                     // existing shape. A tap (not drag) on an
                     // existing shape still arms double-tap
                     // options via the tap candidate.
+                    // Dotted-boundary dots grab from Shape tool
+                    // itself, Move mode or not; body drag still
+                    // draws a new shape unless Move is armed.
+                    if (_selected.Count > 0
+                        && _selected.All(st => st.IsShape)
+                        && TryGrabSelection(pos, handlesOnly: true))
+                        break;
                     if (_shapeMoveArmed
                         && TryBeginShapeEdit(pos, shapesOnly: true))
                         break;

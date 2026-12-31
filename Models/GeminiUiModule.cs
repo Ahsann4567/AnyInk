@@ -43,9 +43,10 @@ public static class GeminiUiModule
     public const bool FullscreenOnlyInDock = true;
     public const bool TopBarFullscreenDuplicate = false;
 
-    /// <summary>Geometry and Shapes are separate dock sections;
-    /// neither hides inside the other.</summary>
-    public const bool GeometrySeparateFromShapes = true;
+    /// <summary>Geometry box sits at the bottom of the Shapes
+    /// panel (old placement restored 2026-12-31); it never
+    /// opens as a separate popover elsewhere.</summary>
+    public const bool GeometrySeparateFromShapes = false;
 
     /// <summary>Every feature that must survive the Gemini reskin.
     /// LogicTests asserts this list is complete; the board report
@@ -58,7 +59,7 @@ public static class GeminiUiModule
         "Fit Width", "Fit Page", "Free Zoom",
         "Fullscreen bottom dock only", "Exit fullscreen in dock",
         "Fullscreen slide swipe", "Tabs", "Tab switch in fullscreen",
-        "Geometry separate", "Compass", "Divider", "Divider lock",
+        "Geometry under Shapes", "Compass", "Divider", "Divider lock",
         "Set square 45", "Set square 60", "Drafter", "Roller ruler",
         "Protractor", "Shapes separate", "Intelligent shapes",
         "Shape stroke colour", "Shape fill colour", "Table +/-",

@@ -58,8 +58,7 @@ public partial class MainWindow
     // touch/mouse press + release-Click, or a click landing
     // as the highlighting stroke lifts, must not re-pick the
     // neighbouring pen (Highlighter -> Chinese brush report).
-    private Button? _lastTrayButton;
-    private DateTime _lastTrayPickAt = DateTime.MinValue;
+    private readonly TrayPickGate _trayPickGate = new();
     private DateTime _lastStrokeEndAt = DateTime.MinValue;
     private bool TrayPickAllowed(Button button)
     {
@@ -67,12 +66,37 @@ public partial class MainWindow
         if (Canvas?.IsInkActive == true) return false;
         if ((now - _lastStrokeEndAt).TotalMilliseconds < 350)
             return false; // stroke-lift landing click
-        if (button == _lastTrayButton
-            && (now - _lastTrayPickAt).TotalMilliseconds < 500)
-            return false; // twin flavour of same pick
-        _lastTrayButton = button;
-        _lastTrayPickAt = now;
+        // First pick wins the contact cycle: a twin flavour
+        // landing on the neighbouring tray button (laser/
+        // highlighter -> Chinese brush) is blocked until lift.
+        if (!_trayPickGate.TryPick(button, now))
+        {
+            DiagSvc.Log("tool",
+                "tray pick blocked: neighbour twin of winning pick");
+            return false;
+        }
         return true;
+    }
+    private bool _trayLiftWired;
+    /// <summary>Any contact lift ends the tray-pick cycle.
+    /// Deferred to Background so queued twin input of the same
+    /// tap is judged before the lock clears.</summary>
+    private void WireTrayPickLift()
+    {
+        if (_trayLiftWired) return;
+        _trayLiftWired = true;
+        void Lift() => Dispatcher.BeginInvoke(
+            System.Windows.Threading.DispatcherPriority.Background,
+            () => _trayPickGate.ReleaseAll());
+        AddHandler(UIElement.PreviewTouchUpEvent,
+            new EventHandler<TouchEventArgs>((_, _) => Lift()),
+            handledEventsToo: true);
+        AddHandler(UIElement.PreviewStylusUpEvent,
+            new StylusEventHandler((_, _) => Lift()),
+            handledEventsToo: true);
+        AddHandler(UIElement.PreviewMouseLeftButtonUpEvent,
+            new MouseButtonEventHandler((_, _) => Lift()),
+            handledEventsToo: true);
     }
     private bool _toolUiSynced; // first SelectTool always syncs
     // Flip toolbar (teacher request): physical reorder of the
@@ -289,6 +313,7 @@ public partial class MainWindow
 
     private void BuildToolbar()
     {
+        WireTrayPickLift();
         var settings = SettingsSvc.LoadInkSettings();
         _palette = settings.Palette;
         _penSlot = settings.PenSlot;
@@ -704,43 +729,16 @@ public partial class MainWindow
     }
 
     // ----- Tool buttons apply on PRESS (weak-PC tap report) -----
-    // Tool buttons acted only on Click (release): a board tap
-    // that moves a hair, or whose release lands off the button
-    // while the weak PC is busy, never raises Click — first tap
-    // dead, second tap works, exactly as reported (thickness
-    // circles were press-applied earlier for this same reason).
-    // Press-apply with PerfPolicy dedupe: one physical tap
-    // arrives as touch/stylus press + promoted mouse press +
-    // Click; only the first applies, so selecting a tool never
-    // instantly re-taps it open. Same-flavour double-tap still
-    // opens the popover; keyboard Click still works.
-    private Button? _lastToolPressButton;
-    private PerfPolicy.ToolPressSource? _lastToolPressSource;
-    private DateTime _lastToolPressAt = DateTime.MinValue;
-    private bool _toolPressApplying;
+    // Press-apply with identity dedupe (ButtonPressGate, point
+    // 1): one physical tap arrives as touch/stylus press +
+    // promoted mouse press + Click; only the genuine press
+    // applies. No time window, so a deliberate fast second tap
+    // still opens the popover and keyboard Click still works.
     // Colour popover context: pen picker recolours ink/text,
     // Shapes picker recolours shapes, whatever tool holds
     // the selection (copy colour change).
     private ToolKind _colourContext = ToolKind.Pen;
     private bool _pendingColourCoalesce;
-
-    /// <summary>True when a Click event is just the release of a
-    /// press that already applied on this button (applying again
-    /// would re-tap the tool and open its popover). Keyboard /
-    /// accessibility Click has no recent press and applies. The
-    /// guard lives in the handlers because the XAML Click handler
-    /// was registered before any guard handler could be.</summary>
-    private bool ToolClickIsPressRelease(object sender)
-    {
-        if (_toolPressApplying) return false;
-        bool same = sender is Button b && b == _lastToolPressButton;
-        double ms = (DateTime.UtcNow - _lastToolPressAt).TotalMilliseconds;
-        // The deduped promoted twin must not re-arm this
-        // Click (trial fix): every board tap has a twin, so
-        // re-arming applied each tap twice and popovers
-        // opened then instantly closed.
-        return !PerfPolicy.ToolClickShouldApply(same, ms);
-    }
 
     private void WireToolPressButtons()
     {
@@ -756,22 +754,8 @@ public partial class MainWindow
             if (button == null) continue;
             var captured = button;
             var apply = handler;
-            void Press(PerfPolicy.ToolPressSource source)
+            PressGateFor(captured, flavour =>
             {
-                var now = DateTime.UtcNow;
-                bool same = captured == _lastToolPressButton;
-                double ms = (now - _lastToolPressAt).TotalMilliseconds;
-                if (!PerfPolicy.ToolPressShouldApply(
-                        source, _lastToolPressSource, same, ms))
-                {
-                    DiagSvc.ToolPress(
-                        captured.Name, source.ToString(), 0,
-                        applied: false);
-                    return; // promoted twin of the press that applied
-                }
-                _lastToolPressButton = captured;
-                _lastToolPressSource = source;
-                _lastToolPressAt = now;
                 _toolPressApplying = true;
                 var pressSw = System.Diagnostics.Stopwatch.StartNew();
                 try { apply(captured, new RoutedEventArgs()); }
@@ -779,36 +763,13 @@ public partial class MainWindow
                 {
                     _toolPressApplying = false;
                     DiagSvc.ToolPress(
-                        captured.Name, source.ToString(),
+                        captured.Name, flavour.ToString(),
                         pressSw.Elapsed.TotalMilliseconds,
                         applied: true);
                 }
-            }
-            // Not marked handled: dock label/press feedback and
-            // button focus keep working exactly as before; the
-            // dedupe rule + click guard in the handlers stop the
-            // promoted twin / release Click applying twice.
-            captured.AddHandler(UIElement.PreviewMouseLeftButtonDownEvent,
-                new MouseButtonEventHandler((_, e) =>
-                {
-                    // Promoted mouse twin of a pen/finger press:
-                    // PreviewStylusDown/PreviewTouchDown already
-                    // applied for this contact — never apply again
-                    // (that re-tap would open/close the popover).
-                    if (e.StylusDevice != null) return;
-                    Press(PerfPolicy.ToolPressSource.Mouse);
-                }), handledEventsToo: true);
-            captured.AddHandler(UIElement.PreviewTouchDownEvent,
-                new EventHandler<TouchEventArgs>((_, e) =>
-                {
-                    Press(PerfPolicy.ToolPressSource.Touch);
-                }), handledEventsToo: true);
-            captured.AddHandler(UIElement.PreviewStylusDownEvent,
-                new StylusDownEventHandler((_, e) =>
-                {
-                    Press(PerfPolicy.ToolPressSource.Stylus);
-                }), handledEventsToo: true);
+            });
         }
+        WireDockPressOnce();
     }
 
     // ----- Settings panel (teacher/PC toggles, all persisted) -----
@@ -1201,42 +1162,20 @@ public partial class MainWindow
         int captured = slot;
         // Press-apply like tool buttons: colour + Pen load on
         // touch-down, not on release Click (board felt a long
-        // load between colour tap and pen ready).
-        void Press(PerfPolicy.ToolPressSource source)
+        // load between colour tap and pen ready). Identity gate:
+        // twin suppressed, fast re-tap counts.
+        PressGateFor(button, flavour =>
         {
-            var now = DateTime.UtcNow;
-            bool same = button == _lastToolPressButton;
-            double ms = (now - _lastToolPressAt).TotalMilliseconds;
-            if (!PerfPolicy.ToolPressShouldApply(
-                    source, _lastToolPressSource, same, ms))
-            { return; }
-            _lastToolPressButton = button;
-            _lastToolPressSource = source;
-            _lastToolPressAt = now;
             _toolPressApplying = true;
             var sw = System.Diagnostics.Stopwatch.StartNew();
             try { SelectSlot(captured, forcePen: true); }
             finally
             {
                 _toolPressApplying = false;
-                DiagSvc.ToolPress(button.Name, source.ToString(),
+                DiagSvc.ToolPress(button.Name, flavour.ToString(),
                     sw.Elapsed.TotalMilliseconds, applied: true);
             }
-        }
-        button.AddHandler(UIElement.PreviewMouseLeftButtonDownEvent,
-            new MouseButtonEventHandler((_, e) =>
-            {
-                if (e.StylusDevice != null) return;
-                Press(PerfPolicy.ToolPressSource.Mouse);
-            }), handledEventsToo: true);
-        button.AddHandler(UIElement.PreviewTouchDownEvent,
-            new EventHandler<TouchEventArgs>((_, _) =>
-                Press(PerfPolicy.ToolPressSource.Touch)),
-            handledEventsToo: true);
-        button.AddHandler(UIElement.PreviewStylusDownEvent,
-            new StylusDownEventHandler((_, _) =>
-                Press(PerfPolicy.ToolPressSource.Stylus)),
-            handledEventsToo: true);
+        });
         button.Click += (sender, _) =>
         {
             if (ToolClickIsPressRelease(sender)) return;
@@ -1269,6 +1208,7 @@ public partial class MainWindow
                 ToolTip = $"Front colour slot {slot + 1} ({_palette[slot]}) — tap to select, then edit with wheel / hex / eyedropper"
             };
             int captured = slot;
+            PressGateFor(button);
             button.Click += (_, _) => SelectSlot(captured);
             button.ToolTip = $"Front colour {slot + 1} ({_palette[slot]}) — tap to use it";
             _slotButtons.Add((button, swatch, slot));
@@ -1315,6 +1255,7 @@ public partial class MainWindow
             Content = customSwatch,
             ToolTip = "Custom colour — any colour from wheel / hex / eyedropper, front five stay untouched"
         };
+        PressGateFor(custom);
         custom.Click += (_, _) => SelectCustom();
         _customButtons.Add((custom, customSwatch));
         panel.Children.Add(custom);
@@ -1365,11 +1306,15 @@ public partial class MainWindow
                 ToolTip = "Colour " + hex
             };
             string captured = hex;
+            PressGateFor(button);
             button.Click += (_, _) =>
             {
                 _editingSlot = null;
                 ActiveCustom = true;
-                _customColor = captured;
+                _colourContext = _tool;
+                if (_tool == ToolKind.Highlighter)
+                    _customHighlighterColor = captured;
+                else _customColor = captured;
                 ApplyInkColor(captured, pushRecent: true,
                               editSlot: false);
                 ScheduleInkSave();
@@ -1640,15 +1585,16 @@ public partial class MainWindow
             else
                 SetPenThickness(value);
         }
-        // Apply on PRESS (mouse, stylus, touch), not only on Click:
+        // Apply on PRESS once per genuine tap (identity gate):
         // on the smartboard a tap that moves a hair never raises
-        // Click, which made the circles feel dead. Click stays as
-        // keyboard/accessibility path; applying twice is idempotent.
-        button.PreviewMouseLeftButtonDown += (_, e) =>
-        { Apply(); e.Handled = true; };
-        button.PreviewTouchDown += (_, e) =>
-        { Apply(); e.Handled = true; };
-        button.Click += (_, _) => Apply();
+        // Click, which made the circles feel dead. Click stays
+        // as the keyboard/accessibility path.
+        PressGateFor(button, _ => Apply());
+        button.Click += (sender, _) =>
+        {
+            if (ToolClickIsPressRelease(sender)) return;
+            Apply();
+        };
         _thicknessButtons.Add((button, circle, index));
         return button;
     }
@@ -1933,6 +1879,7 @@ public partial class MainWindow
             ToolTip = tip,
             ClickMode = ClickMode.Press,
         };
+        PressGateFor(button); // twin dedupe, point 1
         button.Click += (_, _) =>
         {
             if (!TrayPickAllowed(button)) return;
@@ -2126,6 +2073,7 @@ public partial class MainWindow
             ToolTip = "Stamp pen — choose a sticker, then move the pen: the sticker draws",
             ClickMode = ClickMode.Press,
         };
+        PressGateFor(button); // twin dedupe, point 1
         button.Click += (_, _) =>
         {
             if (!TrayPickAllowed(button)) return;
@@ -2257,6 +2205,7 @@ public partial class MainWindow
             ToolTip = "Highlighter — translucent, wide (the separate highlighter tool)",
             ClickMode = ClickMode.Press,
         };
+        PressGateFor(button); // twin dedupe, point 1
         button.Click += (_, _) =>
         {
             if (!TrayPickAllowed(button)) return;
@@ -2310,11 +2259,18 @@ public partial class MainWindow
             ToolTip = "Laser Pen (L) — fading trail, never saved",
             ClickMode = ClickMode.Press,
         };
+        PressGateFor(button); // twin dedupe, point 1
         button.Click += (_, _) =>
         {
             if (!TrayPickAllowed(button)) return;
             if (PenPopTitle != null) PenPopTitle.Text = "Laser Pen";
-            Laser_Click(button, new RoutedEventArgs());
+            // Keep popover open: closing it hid the laser
+            // selection and the Pen icon (last pen type, e.g.
+            // Chinese brush) looked like the selection.
+            SelectTool(ToolKind.Laser, keepPopover: true);
+            ShowPenRightPanel("colour");
+            UpdatePenTypeButtons();
+            SyncThicknessUi();
         };
         return button;
     }
@@ -2473,6 +2429,7 @@ public partial class MainWindow
         if (ScreenToolbarBtn != null)
             ScreenToolbarBtn.Content = MakeScreenIcon();
         if (UndoBtn != null) UndoBtn.Content = MakeGlossyToolIcon("Undo");
+        UpdateZoomLockUi();
         if (RedoBtn != null)
         {
             var c = IconCanvas();
@@ -2672,10 +2629,14 @@ public partial class MainWindow
         {
             _penSubtypeSig = penSig;
 PenBtn.Content = MakeExactPickerIcon(penKey);
-            PenBtn.ToolTip = _tool == ToolKind.Stamp
-                ? PenSubtypeName() + " — in Pen options (P)"
-                : "Pen: " + PenSubtypeName() +
-                  " (P) — click again for pen options";
+            PenBtn.ToolTip = _tool switch
+            {
+                ToolKind.Stamp => PenSubtypeName() + " — in Pen options (P)",
+                ToolKind.Laser => "Laser Pen — in Pen options (P)",
+                ToolKind.Highlighter => "Highlighter — in Pen options (P)",
+                _ => "Pen: " + PenSubtypeName() +
+                     " (P) — click again for pen options",
+            };
             DiagSvc.Artefact(
                 ToolArtefact.ToolbarIconSubtype, "pen=" + penSig);
         }
@@ -2807,7 +2768,19 @@ PenBtn.Content = MakeExactPickerIcon(penKey);
             bool wasOpen = pop?.Visibility == Visibility.Visible;
             if (!wasOpen && pop is not null)
             {
-                _colourContext = tool;
+                // Pen-slot re-tap while Highlighter/Laser/Stamp is
+                // active: colour panels belong to the CURRENT
+                // tool, not Pen (highlighter colour must change).
+                _colourContext = _tool is ToolKind.Highlighter
+                    or ToolKind.Laser ? _tool : tool;
+                if (pop == PenPop)
+                    PenPopTitle.Text = _tool switch
+                    {
+                        ToolKind.Highlighter => "Highlighter",
+                        ToolKind.Laser => "Laser Pen",
+                        ToolKind.Stamp => "Stamp",
+                        _ => "Pen",
+                    };
                 // Sync only what this popover shows, and never on
                 // close (closing paid the full sync before).
                 if (pop == PenPop || pop == HighlighterPop)
@@ -3087,7 +3060,6 @@ PenBtn.Content = MakeExactPickerIcon(penKey);
         if (EraserPop is { Visibility: Visibility.Visible }) EraserPop.Visibility = Visibility.Collapsed;
         if (SelectPop is { Visibility: Visibility.Visible }) SelectPop.Visibility = Visibility.Collapsed;
         if (ShapesPop is { Visibility: Visibility.Visible }) ShapesPop.Visibility = Visibility.Collapsed;
-        if (GeometryPop is { Visibility: Visibility.Visible }) GeometryPop.Visibility = Visibility.Collapsed;
         if (FillPop is { Visibility: Visibility.Visible }) FillPop.Visibility = Visibility.Collapsed;
         if (RadialCanvas is { Visibility: Visibility.Visible }) RadialCanvas.Visibility = Visibility.Collapsed;
         if (PageColourPop is { Visibility: Visibility.Visible }) PageColourPop.Visibility = Visibility.Collapsed;
@@ -3342,6 +3314,7 @@ PenBtn.Content = MakeExactPickerIcon(penKey);
                     capturedWheel == ShapeColorWheelControl
                         ? ToolKind.Shapes
                         : capturedWheel == HlColorWheelControl
+                            || _tool == ToolKind.Highlighter
                             ? ToolKind.Highlighter : ToolKind.Pen;
                 ApplyInkColor(hex, pushRecent: false,
                               editSlot: true, liveGesture: true);
@@ -3395,8 +3368,12 @@ PenBtn.Content = MakeExactPickerIcon(penKey);
                 else _customColor = parsed;
             }
         }
-        if (_colourContext == ToolKind.Highlighter)
+        // Highlighter picked inside Pen popover: colour panels
+        // there must recolour the highlighter, never stale Pen.
+        if (_colourContext == ToolKind.Highlighter
+            || _tool == ToolKind.Highlighter)
         {
+            _colourContext = ToolKind.Highlighter;
             _highlighterColor = parsed;
             if (Canvas != null) Canvas.HighlighterColor = parsed;
         }
@@ -3412,7 +3389,8 @@ PenBtn.Content = MakeExactPickerIcon(penKey);
         {
             Canvas.PreviewSelectionStyle(
                 Canvas.PenModule.ColourGesture, parsed, null,
-                colourContext: _colourContext);
+                colourContext: _tool == ToolKind.Highlighter
+                    ? ToolKind.Highlighter : _colourContext);
             _pendingColourCommit = true;
             _pendingColourCoalesce = liveGesture;
             if (liveGesture) ScheduleThicknessCommit();
@@ -3426,6 +3404,7 @@ PenBtn.Content = MakeExactPickerIcon(penKey);
         }
         UpdateColorDots();
         SyncColorUi();
+        UpdateToolbarSubtypeIcons();
         ScheduleInkSave();
     }
 
@@ -3477,6 +3456,7 @@ PenBtn.Content = MakeExactPickerIcon(penKey);
                     ToolTip = "Recent colour " + color + " (custom colour)"
                 };
                 string captured = color;
+                PressGateFor(button);
                 button.Click += (_, _) =>
                     ApplyInkColor(captured, pushRecent: true, editSlot: true);
                 panel.Children.Add(button);
@@ -3594,7 +3574,7 @@ PenBtn.Content = MakeExactPickerIcon(penKey);
                 or "PageSlider" or "ThumbsPanel" or "ThumbsList")
                 return GeometryPressTarget.PageControls;
             if (name is "Toolbar" or "ToolbarGlass" or "ToolbarContent"
-                or "ToolbarPill" or "ShapesPop" or "GeometryPop" or "PenPop"
+                or "ToolbarPill" or "ShapesPop" or "PenPop"
                 or "HighlighterPop" or "EraserPop" or "SelectPop"
                 or "TopBarContent")
                 return GeometryPressTarget.ToolbarOrPopover;

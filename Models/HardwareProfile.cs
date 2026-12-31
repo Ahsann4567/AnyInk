@@ -129,7 +129,7 @@ public sealed record HardwareProfile
     public bool PrefetchNextPreviewOnly { get; init; }
     /// <summary>Byte budget for retained thumbnail bitmaps (LRU
     /// eviction beyond this; visible/current pinned).</summary>
-    public long ThumbnailByteBudget { get; init; } = 64L * 1024 * 1024;
+    public long ThumbnailByteBudget { get; init; } = 24L * 1024 * 1024;
 
     // ----- Thumbnails -----
     public required double ThumbnailTargetWidthPx { get; init; }
@@ -251,9 +251,9 @@ public sealed record HardwareProfile
             PrefetchNeighbors = true,
             PrefetchNextPreviewOnly =
                 IsRamWeak(tier, ramBytes),
-            ThumbnailByteBudget = 48L * 1024 * 1024,
+            ThumbnailByteBudget = 24L * 1024 * 1024,
             ThumbnailTargetWidthPx = 200,
-            ThumbnailMaxPerLoad = 300,
+            ThumbnailMaxPerLoad = 150,
             ThumbnailBatchYieldEvery = 12,
             ThumbnailBatchYieldMs = 25,
             SupersampleUpgradeDelayMs = 250,

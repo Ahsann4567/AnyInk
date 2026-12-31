@@ -111,6 +111,17 @@ public static class PalmLogic
     public static bool IsInkTool(ToolKind tool) =>
         tool is ToolKind.Pen or ToolKind.Highlighter;
 
+    /// <summary>Post16Fix6: palm erase works in EVERY tool
+    /// (owner: stamp/sticker selected, palm did nothing).
+    /// The hand is a view/ink gesture, not a pen-tool feature:
+    /// Pointer, Pen, Highlighter, Eraser, Select, Shapes,
+    /// Laser, Lasso, Stamp and Text all yield to a proven
+    /// palm, and the selected tool is unchanged after lift.
+    /// Guards that still apply are state, not tool: real pen
+    /// down/writing, page swap, modal geometry drag live.</summary>
+    public static bool PalmEraseAllowedInTool(ToolKind tool) =>
+        Enum.IsDefined(tool);
+
     /// <summary>Could these contacts become a duster (before rub travel)?
     /// One contact is never a candidate here, however large: the
     /// single-palm path needs SinglePalmClassifier's averaged-size
@@ -378,15 +389,15 @@ public sealed class PalmGestureMachine
 
     /// <summary>Proven single large-contact palm (see
     /// SinglePalmClassifier: averaged size + rub, writer locked
-    /// out). Only a qualified observation with an ink tool and no
-    /// stylus writing starts/continues the session; anything else
+    /// out). Only a qualified observation (any tool, Post16Fix6)
+    /// with no stylus writing starts/continues the session; anything else
     /// leaves the phase untouched so multi-contact state is never
     /// disturbed by an unqualified single contact.</summary>
     public PalmPhase ObserveSinglePalm(ToolKind tool, bool qualified,
                                        bool stylusWriting)
     {
         if (!qualified || stylusWriting
-            || !PalmLogic.IsInkTool(tool))
+            || !PalmLogic.PalmEraseAllowedInTool(tool))
             return Phase;
         if (Phase == PalmPhase.Idle) ToolBefore = tool;
         IsSinglePalm = true;

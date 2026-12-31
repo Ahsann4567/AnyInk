@@ -438,9 +438,12 @@ public sealed partial class PageCanvas
         var fromPage = _eraseLastPage ?? pagePos;
         _eraseLastPage = pagePos;
         double scale = Math.Max(0.05, ViewScale);
+        // Eraser hit radius in PAGE units: same wipe erases
+        // the same ink at any zoom+pan (annotation page coords).
         double radiusPage = partial
-            ? radiusDip / scale
-            : 12.0 / Math.Max(0.2, ViewScale);
+            ? ZoomLockLogic.PageRadius(radiusDip, scale)
+            : ZoomLockLogic.PageRadius(12.0,
+                  Math.Max(0.2, ViewScale));
         double maxChunk = EraseWorkQueue.MaxChunkLength / scale;
         double mergeTol = EraseWorkQueue.MergeDeviationTolerance / scale;
         // UI staging chunks mirror the worker's chunking for

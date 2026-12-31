@@ -46,6 +46,11 @@ public partial class MainWindow
         /// autosave (changed-only close: clean tabs are not
         /// rewritten at close).</summary>
         public bool AutosaveDirty { get; set; }
+        /// <summary>Batch-open lazy tab: document bytes not
+        /// loaded yet (weak-PC memory); materializes on first
+        /// show. Doc is a placeholder until then.</summary>
+        public string? LazyPath { get; set; }
+        public bool IsLazy => LazyPath != null;
 
         public string Key => TabLogic.KeyFor(
             ProjectPath != null && Entry == null
@@ -119,11 +124,18 @@ public partial class MainWindow
         // the canvas (low-end compass/divider trap).
         Canvas?.ForceReleaseGeometryCapture("ActivateTab");
         if (_closing) return;
-        if (ReferenceEquals(tab, _activeTab) && _doc != null)
+        if (ReferenceEquals(tab, _activeTab) && _doc != null
+            && !tab.IsLazy)
         {
             RefreshTabBar(revealOpen: true);
             return;
         }
+        if (tab.IsLazy && !await MaterializeLazyTabAsync(tab))
+            return; // stay on the current tab, order unchanged
+        // PR3 TS-02/03/06 (safe subset): commit live stroke to
+        // outgoing tab and clear selection before swap.
+        Canvas?.FinishLiveDragForSwitch();
+        Canvas?.ClearSelection();
         SaveCurrentSync(); // outgoing ink is safe before the switch
         CaptureActiveTab();
         _activeTab = tab;
@@ -300,6 +312,7 @@ public partial class MainWindow
         // them. The prompt is only about an explicit .ink file.
         if (wasActive)
         {
+            Canvas?.ResetTouchInput(commitLive: true); // PR3 TS-03 + touch/palm/pinch
             SaveCurrentSync();
             CaptureActiveTab();
         }
@@ -526,7 +539,8 @@ public partial class MainWindow
             // only the export/project carrier.
             Pages = new List<PageEntry>
             {
-                PageEntry.Blank(960, 540, "#FFFFFFFF")
+                PageEntry.Blank(960, 540,
+                    PageSequence.NewBlankFill(_stickyPageColor))
             },
             Strokes = new List<Stroke>(),
             Page = 0,
@@ -697,11 +711,14 @@ public partial class MainWindow
     {
         var dialog = new OpenFileDialog
         {
-            Title = "Open AnyInk project (.ink)",
+            Title = "Open AnyInk projects (.ink) — select many",
+            Multiselect = true,
             Filter = "AnyInk project|*.ink;*.AhsAn;*.anyink;*.ahsa|All files|*.*",
         };
-        if (dialog.ShowDialog(this) == true)
-            _ = OpenProjectAsync(dialog.FileName);
+        if (dialog.ShowDialog(this) == true
+            && dialog.FileNames.Length > 0)
+            _ = AddPathsAsync(dialog.FileNames,
+                              recursiveFolders: false, activate: true);
     }
 
     /// <summary>
@@ -875,7 +892,8 @@ public partial class MainWindow
         });
         var pages = hasAutosave && loaded.Pages.Count > 0
             ? loaded.Pages
-            : new List<PageEntry> { PageEntry.Blank(960, 540, "#FFFFFFFF") };
+            : new List<PageEntry> { PageEntry.Blank(960, 540,
+                    PageSequence.NewBlankFill(_stickyPageColor)) };
         var tab = new DocumentTab
         {
             Doc = doc,

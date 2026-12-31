@@ -37,6 +37,57 @@ public sealed partial class PageCanvas
             _lastPagePos = page;
             return true;
         }
+        // Shape dotted-boundary handles (teacher, from Shape
+        // tool itself): corner dot scales the WHOLE shape
+        // small/big anchored opposite; side dot resizes only
+        // that side. Before free-transform distort.
+        if (_selected.Count > 0 && _selected.All(st => st.IsShape))
+        {
+            var quad = new[]
+            {
+                rect.TopLeft, rect.TopRight,
+                rect.BottomRight, rect.BottomLeft
+            };
+            for (int i = 0; i < 4; i++)
+            {
+                var mid = new Point(
+                    (quad[i].X + quad[(i + 1) % 4].X) / 2,
+                    (quad[i].Y + quad[(i + 1) % 4].Y) / 2);
+                if (Math.Abs(pos.X - mid.X) <= 24 &&
+                    Math.Abs(pos.Y - mid.Y) <= 24)
+                {
+                    _transformBefore = SnapshotSelection();
+                    _freeBox = b; _freeCorner = -1; _freeEdge = i;
+                    _freeStartPage = page; _edgeResize = true;
+                    _freeQuad = FreeTransformModule.QuadOf(b);
+                    _freeSnapshot = _selected.Select(st => (st,
+                        st.Points.Select(p => p.Clone()).ToList()))
+                        .ToList();
+                    _drag = DragMode.SelectFree;
+                    _lastPagePos = page;
+                    return true;
+                }
+            }
+            var shapeCorners = new[]
+            {
+                (Screen: rect.TopLeft, Anchor: new Point(b.MaxX, b.MaxY)),
+                (Screen: rect.TopRight, Anchor: new Point(b.MinX, b.MaxY)),
+                (Screen: rect.BottomLeft, Anchor: new Point(b.MaxX, b.MinY)),
+                (Screen: rect.BottomRight, Anchor: new Point(b.MinX, b.MinY)),
+            };
+            foreach (var (screen, anchor) in shapeCorners)
+                if (Math.Abs(pos.X - screen.X) <= 24 &&
+                    Math.Abs(pos.Y - screen.Y) <= 24)
+                {
+                    _drag = DragMode.SelectScale;
+                    _scaleAnchor = anchor;
+                    _scaleStartDist = Math.Max(1,
+                        (page - _scaleAnchor).Length);
+                    _transformBefore = SnapshotSelection();
+                    _lastPagePos = page;
+                    return true;
+                }
+        }
         // Free transform first (2026-12-26): corner drag moves
         // only that corner, edge-midpoint drag moves that edge;
         // the shape distorts hand-like, not fixed scale.
@@ -99,6 +150,7 @@ public sealed partial class PageCanvas
         foreach (var stroke in _selected)
             FreeTransformModule.ConvertToPolygon(stroke);
         _freeBox = box;
+        _edgeResize = false;
         _freeCorner = corner;
         _freeEdge = edge;
         _freeStartPage = page;
@@ -479,6 +531,24 @@ public sealed partial class PageCanvas
             case DragMode.SelectFree:
             {
                 if (_freeSnapshot == null) return;
+                if (_edgeResize)
+                {
+                    var (fx, fy, ax, ay) =
+                        FreeTransformModule.EdgeResize(
+                            _freeBox, _freeEdge, page.X, page.Y);
+                    foreach (var (stroke, points) in _freeSnapshot)
+                        for (int i = 0; i < points.Count &&
+                             i < stroke.Points.Count; i++)
+                            stroke.Points[i] = new InkPoint(
+                                ax + (points[i].X - ax) * fx,
+                                ay + (points[i].Y - ay) * fy,
+                                points[i].P);
+                    _lastPagePos = page;
+                    _transformBoundsStale = true;
+                    RequestTransformPaint(visuals: true,
+                                          selectionChanged: true);
+                    return;
+                }
                 double fdx = page.X - _freeStartPage.X;
                 double fdy = page.Y - _freeStartPage.Y;
                 _freeQuad = FreeTransformModule.DragQuad(

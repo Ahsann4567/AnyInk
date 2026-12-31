@@ -35,6 +35,7 @@
     <Compile Include="..\..\Controls\PageCanvas.MultiTouch.cs" Link="PageCanvas.MultiTouch.cs" />
     <Compile Include="..\..\Controls\PageCanvas.PageNavTouch.cs" Link="PageCanvas.PageNavTouch.cs" />
     <Compile Include="..\..\Controls\PageCanvas.PalmLaser.cs" Link="PageCanvas.PalmLaser.cs" />
+    <Compile Include="..\..\Controls\PageCanvas.HandClassify.cs" Link="PageCanvas.HandClassify.cs" />
     <Compile Include="..\..\Controls\PageCanvas.PolygonFill.cs" Link="PageCanvas.PolygonFill.cs" />
     <Compile Include="..\..\Controls\PageCanvas.SelectOverlays.cs" Link="PageCanvas.SelectOverlays.cs" />
     <Compile Include="..\..\Controls\PageCanvas.SelectShapeEdit.cs" Link="PageCanvas.SelectShapeEdit.cs" />
@@ -44,6 +45,7 @@
     <Compile Include="..\..\Controls\ScreenInkCanvas.cs" Link="ScreenInkCanvas.cs" />
     <Compile Include="..\..\Controls\SupersampledInk.cs" Link="SupersampledInk.cs" />
     <Compile Include="..\..\Controls\ToolIconFactory.cs" Link="ToolIconFactory.cs" />
+    <Compile Include="..\..\Controls\PressOnce.cs" Link="PressOnce.cs" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\core\AnyInk.Core.csproj" />

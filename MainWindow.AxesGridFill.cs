@@ -188,8 +188,14 @@ public partial class MainWindow
     {
         if (_doc == null || CurrentEntry == null) return;
         var current = CurrentEntry;
+        // In a blank board the grid page matches the board
+        // colour (dark green default); on a slide it stays
+        // white unless the teacher picked a sticky colour.
         string fill = ColorMath.ResolvePageFill(
-            _stickyPageColor, "#FFFFFFFF");
+            _stickyPageColor,
+            current.IsBlank
+                ? current.FillColor ?? PageSequence.DefaultBlankFillColor
+                : "#FFFFFFFF");
         var grid = PageEntry.MathGridPage(
             current.WidthPt, current.HeightPt, fill, _mathGridAxes);
         int index = _page + 1;
