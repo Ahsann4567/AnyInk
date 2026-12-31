@@ -25,6 +25,26 @@ public sealed class StampLaserToolModule
         return true;
     }
 
+    /// <summary>Stamp-pen trail spacing (trial21): stickers sit
+    /// about one sticker-width apart along the pen path, never
+    /// closer than the twin-dedupe radius, never absurdly far.</summary>
+    public static double TrailSpacingDip(double stampHalfPage,
+                                         double viewScale)
+    {
+        double half = InkPalette.ClampStampSize(stampHalfPage);
+        double scale = double.IsFinite(viewScale) && viewScale > 0
+            ? viewScale : 1.0;
+        return Math.Clamp(half * scale * 1.8, 18.0, 96.0);
+    }
+
+    public static bool ShouldTrailPlace(double lastX, double lastY,
+                                        double x, double y,
+                                        double spacingDip)
+    {
+        double dx = x - lastX, dy = y - lastY;
+        return dx * dx + dy * dy >= spacingDip * spacingDip;
+    }
+
     public ToolPressOutcome Press(InputFlavour f, int id) =>
         Session.Press(f, id);
     public bool Release(InputFlavour f, int id) => Session.Release(f, id);

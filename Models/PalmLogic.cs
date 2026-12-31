@@ -142,8 +142,8 @@ public static class PalmLogic
     public static bool IsPalm(int contactCount, double maxContactSize,
                               bool stylusDown)
     {
-        _ = maxContactSize;
-        return !stylusDown && contactCount >= PalmContactCount;
+        _ = maxContactSize; _ = stylusDown; _ = contactCount;
+        return false; // count alone is never palm (trial2)
     }
 
     /// <summary>Hard cap on duster radius (DIP). Two fingers far
@@ -162,6 +162,26 @@ public static class PalmLogic
         return Math.Clamp(radius, 52, MaxEraseRadiusDip);
     }
 
+    /// <summary>Trial7: EMA weight for the palm-erase
+    /// centroid. Raw centroid samples jitter between the
+    /// merged hand point and stale cluster entries; the
+    /// duster (and its erase capsule) follows the smoothed
+    /// centre so the rub feels like Note's, not a jumpy
+    /// average. Trial9: single merged hand pointer is stable
+    /// (palm proven on board), so 0.75 tracks the hand
+    /// tighter; 0.55 lagged visibly behind the rub.</summary>
+    public const double CentroidEmaAlpha = 0.75;
+
+    /// <summary>One EMA step toward the raw centroid.</summary>
+    public static (double X, double Y) SmoothCentroid(
+        double prevX, double prevY, double x, double y,
+        double alpha = CentroidEmaAlpha)
+    {
+        double a = Math.Clamp(alpha, 0.0, 1.0);
+        return (prevX + (x - prevX) * a,
+                prevY + (y - prevY) * a);
+    }
+
     /// <summary>Centroid + spread of contact points (screen DIP).</summary>
     public static (double Cx, double Cy, double Spread) Centroid(
         IReadOnlyList<(double X, double Y)> points)
@@ -172,6 +192,56 @@ public static class PalmLogic
         double spread = points.Max(p =>
             Math.Sqrt((p.X - cx) * (p.X - cx) + (p.Y - cy) * (p.Y - cy)));
         return (cx, cy, spread);
+    }
+    /// <summary>User's area/gap rule (trial2): a palm is a
+    /// LARGE, DENSE, GAP-LESS cluster. One finger is small;
+    /// several fingers have gaps between them; the palm /
+    /// side of hand covers a much larger area with no gaps.
+    /// Finger COUNT alone never erases: 2 or 3 fingers, however
+    /// they move, are fingers. Thresholds in physical mm
+    /// (dipPerMm converts; default ~65in 4K board at 300%).
+    /// A whole side-of-hand (elongated, gap-less) qualifies;
+    /// three fingertips in a row do not (too small / gapped).</summary>
+    public static bool ClusterIsPalm(
+        IReadOnlyList<(double X, double Y)> pointsDip,
+        double dipPerMm = 0.9)
+    {
+        if (pointsDip.Count < 3) return false;
+        double dpm = PalmAreaModule.SanitizeDipPerMm(dipPerMm);
+        var pts = pointsDip
+            .Select(p => (X: p.X / dpm, Y: p.Y / dpm)).ToList();
+        double w = pts.Max(p => p.X) - pts.Min(p => p.X);
+        double h = pts.Max(p => p.Y) - pts.Min(p => p.Y);
+        double diag = Math.Sqrt(w * w + h * h);
+        // Trial3, tuned to the board's real points (trial2 log:
+        // held hand = 5 points, span 89-104 x 55-90 DIP, diag
+        // 93-126 DIP ~= 103-140 mm at 0.9 dip/mm; side-of-hand
+        // gives fewer points). 4+ dense points are a hand at a
+        // smaller span; exactly 3 stays strict so three spread
+        // fingertips (gapped row) never erase.
+        bool many = pts.Count >= 4;
+        if (diag < (many ? 80.0 : 95.0)) return false;
+        if (Math.Max(w, h) < (many ? 55.0 : 68.0)) return false;
+        if (!many && w * h < 2700.0 && diag < 145.0) return false;
+        // Gap test: every point must have a near neighbour
+        // (gap-less chain), and neighbours are close on average.
+        double maxNn = 0, sumNn = 0;
+        for (int i = 0; i < pts.Count; i++)
+        {
+            double nn = double.MaxValue;
+            for (int j = 0; j < pts.Count; j++)
+            {
+                if (i == j) continue;
+                double dx = pts[i].X - pts[j].X;
+                double dy = pts[i].Y - pts[j].Y;
+                nn = Math.Min(nn, Math.Sqrt(dx * dx + dy * dy));
+            }
+            maxNn = Math.Max(maxNn, nn);
+            sumNn += nn;
+        }
+        if (maxNn > 62.0) return false;  // a real gap: fingers
+        if (sumNn / pts.Count > (many ? 48.0 : 40.0)) return false;
+        return true;
     }
 }
 
@@ -209,7 +279,7 @@ public sealed class PalmGestureMachine
     public PalmPhase Observe(ToolKind tool, int contactCount,
                              double maxContactSize, bool stylusWriting,
                              double centroidX, double centroidY,
-                             bool twoContactRubQualified = false)
+                             bool clusterQualified = false)
     {
         if (contactCount <= 0)
         {
@@ -242,8 +312,9 @@ public sealed class PalmGestureMachine
             // A proven single-palm session continues at 1 contact
             // (its contact IS the duster) until it lifts.
             // The caller commits the erase session as one undo.
-            if (contactCount < PalmLogic.RubContactCount
-                && !IsSinglePalm)
+            // Hysteresis: once palm, stays palm until the
+            // hand lifts to at most one contact.
+            if (contactCount < 2 && !IsSinglePalm)
             {
                 Phase = PalmPhase.Idle;
                 _travel = 0;
@@ -298,8 +369,9 @@ public sealed class PalmGestureMachine
         // cannot prove BOTH fingers moved — ObserveContacts (or
         // the ink-pointer tracker) supplies that proof and the
         // qualified flag. Legacy gate parameter is that proof.
-        _ = twoContactRubQualified; // legacy proof, ignored
-        if (contactCount >= PalmLogic.PalmContactCount)
+        // Count alone NEVER erases (trial2): only a proven
+        // large/dense/gap-less cluster (ClusterIsPalm) does.
+        if (clusterQualified)
             Phase = PalmPhase.Erasing;
         return Phase;
     }
@@ -342,11 +414,14 @@ public sealed class PalmGestureMachine
         double maxSize = contacts.Max(c => c.Size);
         var (cx, cy, _) = PalmLogic.Centroid(
             contacts.Select(c => (c.X, c.Y)).ToList());
-        // 3+ cluster erases; 1-2 never do (two-finger erase
-        // removed). Single large palm uses ObserveSinglePalm.
+        // Area/gap decision only; 1-2 contacts and gapped
+        // finger rows never erase. Single large palm uses
+        // ObserveSinglePalm.
+        bool qualified = PalmLogic.ClusterIsPalm(
+            contacts.Select(c => (c.X, c.Y)).ToList());
         return Observe(tool, contacts.Count, maxSize,
                        stylusWriting, cx, cy,
-                       twoContactRubQualified: false);
+                       clusterQualified: qualified);
     }
 
     /// <summary>Hand lifted: back to idle; the selected tool (pen) is

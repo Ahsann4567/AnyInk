@@ -139,6 +139,16 @@ public sealed class D3DInkSurface : IDisposable
     public D3DImage SegmentsImage { get; }
     public D3DImage TipImage { get; }
 
+    /// <summary>Trial7: fires on the UI thread (Render
+    /// priority) with the generation of a completed clear.
+    /// The presenter hides the D3D container synchronously
+    /// at commit (async ClearJob otherwise double-draws
+    /// live ink over committed) and restores opacity only
+    /// on this ack.</summary>
+    public event Action<int>? ClearCompleted;
+
+    private int _clearGen; // guarded by _gate
+
     /// <summary>False after any device failure (and after
     /// Dispose). Starts true while the device is created
     /// asynchronously; onFailure is the authoritative signal.</summary>
@@ -186,11 +196,15 @@ public sealed class D3DInkSurface : IDisposable
         }
     }
 
-    /// <summary>Clear both surfaces transparent (new stroke).</summary>
-    public void BeginStroke() => EnqueueClear();
+    /// <summary>Clear both surfaces transparent (new
+    /// stroke). Returns the clear generation to await via
+    /// <see cref="ClearCompleted"/>, or -1 when the surface
+    /// is failed/disposed (no ack will fire).</summary>
+    public int BeginStroke() => EnqueueClear();
 
-    /// <summary>Clear both surfaces transparent.</summary>
-    public void Clear() => EnqueueClear();
+    /// <summary>Clear both surfaces transparent. See
+    /// <see cref="BeginStroke"/> for the generation.</summary>
+    public int Clear() => EnqueueClear();
 
     /// <summary>Draw one accumulated wet segment (ribbon strip
     /// plus optional round start cap) into the segments surface.
@@ -200,7 +214,9 @@ public sealed class D3DInkSurface : IDisposable
         IReadOnlyList<(double X, double Y)> leftsDip,
         IReadOnlyList<(double X, double Y)> rightsDip,
         byte r, byte g, byte b,
-        (double X, double Y, double R)? startCapDip)
+        (double X, double Y, double R)? startCapDip,
+        double toleranceDip = InkGeometry
+            .EdgeSimplifyTolerancePt)
     {
         try
         {
@@ -214,7 +230,7 @@ public sealed class D3DInkSurface : IDisposable
                 return;
             }
             var job = new SegmentJob(lefts, rights, r, g, b,
-                                     startCapDip);
+                                     startCapDip, toleranceDip);
             bool overflow;
             lock (_gate)
             {
@@ -244,14 +260,17 @@ public sealed class D3DInkSurface : IDisposable
         IReadOnlyList<(double X, double Y)> rightsDip,
         byte r, byte g, byte b,
         (double X, double Y, double R)? startCapDip,
-        (double X, double Y, double R)? endCapDip)
+        (double X, double Y, double R)? endCapDip,
+        double toleranceDip = InkGeometry
+            .EdgeSimplifyTolerancePt)
     {
         try
         {
             if (_disposed || _failed != 0) return;
             var job = new TipJob(CopyPoints(leftsDip),
                                  CopyPoints(rightsDip), r, g, b,
-                                 startCapDip, endCapDip);
+                                 startCapDip, endCapDip,
+                                 toleranceDip);
             EnqueueTip(job);
         }
         catch (Exception ex)
@@ -330,24 +349,36 @@ public sealed class D3DInkSurface : IDisposable
 
     // ---- enqueue helpers -------------------------------------
 
-    private void EnqueueClear()
+    private int EnqueueClear()
     {
         try
         {
-            if (_disposed || _failed != 0) return;
+            if (_disposed || _failed != 0) return -1;
             lock (_gate)
             {
-                // Consecutive clears are one clear; this also
-                // bounds clear/begin floods between segments.
-                if (_lastEnqueued is ClearJob) return;
-                EnqueueLocked(new ClearJob());
+                // Trial7: every clear enqueues with its own
+                // generation (no coalescing): a coalesced
+                // clear whose ack already fired would leave
+                // the presenter hidden forever. Clears are
+                // cheap and bounded by stroke commits.
+                int gen = ++_clearGen;
+                EnqueueLocked(new ClearJob(gen));
+                return gen;
             }
         }
         catch (Exception ex)
         {
             Fail("clear-exception " + ex.GetType().Name);
+            return -1;
         }
     }
+
+    private void AckClear(int generation) =>
+        BeginInvokeRender(() =>
+        {
+            try { ClearCompleted?.Invoke(generation); }
+            catch { /* presenter gone */ }
+        });
 
     private void EnqueueTip(TipJob job)
     {
@@ -672,6 +703,11 @@ public sealed class D3DInkSurface : IDisposable
             }
             catch (Exception ex)
             {
+                // Presenter hidden awaiting ack must not
+                // strand even when the clear itself failed
+                // (failure callback hides it permanently).
+                if (job is ClearJob failedClear)
+                    AckClear(failedClear.Generation);
                 Fail(ReasonOf(ex, "ink-thread"));
             }
 
@@ -735,14 +771,21 @@ public sealed class D3DInkSurface : IDisposable
                 return;
         }
         if (_failed != 0 || _disposed ||
-            _device == IntPtr.Zero) return;
+            _device == IntPtr.Zero)
+        {
+            // Nothing to clear, but the presenter is hidden
+            // awaiting this ack: always ack a clear.
+            if (job is ClearJob earlyClear)
+                AckClear(earlyClear.Generation);
+            return;
+        }
 
         switch (job)
         {
             case ResizeJob resize:
                 ProcessResize(resize);
                 break;
-            case ClearJob:
+            case ClearJob clear:
                 if (_segments != null && _tip != null)
                 {
                     CheckDeviceState();
@@ -750,6 +793,7 @@ public sealed class D3DInkSurface : IDisposable
                     ClearSurface(_tip);
                     MarkFullDirty();
                 }
+                AckClear(clear.Generation);
                 break;
             case SegmentJob segment:
                 ProcessSegment(segment);
@@ -811,7 +855,8 @@ public sealed class D3DInkSurface : IDisposable
             SafeLog("d3d surface resize " + _pixelWidth + "x" +
                     _pixelHeight + " scale=" +
                     _scale.ToString("0.###") + " msaa=" +
-                    MsaaText(_msaaLevel) + " device=" +
+                    MsaaText(_segments?.MsaaLevel ?? 0) +
+                    " feather=1px device=" +
                     _deviceDescription);
         }
     }
@@ -836,7 +881,7 @@ public sealed class D3DInkSurface : IDisposable
         CheckDeviceState();
         var primitives = BuildPrimitives(
             job.Lefts, job.Rights, job.StartCap, null,
-            Colour(job.R, job.G, job.B));
+            Colour(job.R, job.G, job.B), job.ToleranceDip);
         if (primitives.Count == 0) return;
         DrawInto(_segments, clearFirst: false, primitives);
         MarkDirty(segments: true,
@@ -863,10 +908,13 @@ public sealed class D3DInkSurface : IDisposable
                       (D3DPT_TRIANGLEFAN, CapVertices(
                           job.DotCx, job.DotCy, job.DotRadius,
                           colour)),
+                      (D3DPT_TRIANGLESTRIP, CapRingVertices(
+                          job.DotCx, job.DotCy, job.DotRadius,
+                          colour)),
                   }
                 : BuildPrimitives(job.Lefts, job.Rights,
                                   job.StartCap, job.EndCap,
-                                  colour);
+                                  colour, job.ToleranceDip);
         DrawInto(_tip, clearFirst: true, primitives);
         // The tip surface was cleared: everything previously
         // shown must be presented again, not just the new tip.
@@ -881,39 +929,77 @@ public sealed class D3DInkSurface : IDisposable
         (double X, double Y)[] rights,
         (double X, double Y, double R)? startCap,
         (double X, double Y, double R)? endCap,
-        uint colour)
+        uint colour,
+        double toleranceDip = InkGeometry
+            .EdgeSimplifyTolerancePt)
     {
         var primitives = new List<(int, Vertex[])>();
         if (startCap is { } start && start.R > 0)
+        {
             primitives.Add((D3DPT_TRIANGLEFAN, CapVertices(
                 start.X, start.Y, start.R, colour)));
-        var strip = D3DInkLogic.RibbonStrip(lefts, rights);
-        if (strip.Count >= 3)
+            primitives.Add((D3DPT_TRIANGLESTRIP,
+                CapRingVertices(start.X, start.Y, start.R,
+                                colour)));
+        }
+        // Trial4 feather AA: live edge coverage at full
+        // resolution with no MSAA surface (dropped above
+        // ~2Mpx, which every 4K board exceeds).
+        foreach (var strip in D3DInkLogic.FeatheredRibbon(
+                     lefts, rights, _scale, toleranceDip))
         {
+            if (strip.Count < 3) continue;
             var vertices = new Vertex[strip.Count];
             for (int i = 0; i < strip.Count; i++)
                 vertices[i] = MakeVertex(
                     strip[i].X * _scale, strip[i].Y * _scale,
-                    colour);
+                    ColourWithAlpha(colour, strip[i].Alpha));
             primitives.Add((D3DPT_TRIANGLESTRIP, vertices));
         }
         if (endCap is { } end && end.R > 0)
+        {
             primitives.Add((D3DPT_TRIANGLEFAN, CapVertices(
                 end.X, end.Y, end.R, colour)));
+            primitives.Add((D3DPT_TRIANGLESTRIP,
+                CapRingVertices(end.X, end.Y, end.R, colour)));
+        }
         return primitives;
     }
 
     private Vertex[] CapVertices(double cxDip, double cyDip,
                                  double radiusDip, uint colour)
     {
+        // Trial7 centre ramp: opaque core fan shrunk
+        // 0.5px inside the edge; FeatheredCapRing ramps
+        // 255@-0.5px -> 0@+0.5px around it.
         var fan = D3DInkLogic.CapFan(cxDip * _scale,
                                      cyDip * _scale,
-                                     radiusDip * _scale);
+                                     Math.Max(0,
+                                         radiusDip * _scale
+                                         - D3DInkLogic
+                                             .FeatherPx / 2));
         var vertices = new Vertex[fan.Count];
         for (int i = 0; i < fan.Count; i++)
             vertices[i] = MakeVertex(fan[i].X, fan[i].Y, colour);
         return vertices;
     }
+
+    private Vertex[] CapRingVertices(
+        double cxDip, double cyDip, double radiusDip,
+        uint colour)
+    {
+        var ring = D3DInkLogic.FeatheredCapRing(
+            cxDip * _scale, cyDip * _scale,
+            radiusDip * _scale);
+        var vertices = new Vertex[ring.Count];
+        for (int i = 0; i < ring.Count; i++)
+            vertices[i] = MakeVertex(ring[i].X, ring[i].Y,
+                ColourWithAlpha(colour, ring[i].Alpha));
+        return vertices;
+    }
+
+    private static uint ColourWithAlpha(uint colour, byte alpha) =>
+        (colour & 0x00FFFFFFu) | ((uint)alpha << 24);
 
     private static Vertex MakeVertex(double pixelX, double pixelY,
                                      uint colour) => new()
@@ -1317,6 +1403,7 @@ public sealed class D3DInkSurface : IDisposable
                 MsaaTarget = msaa,
                 PixelWidth = pixelWidth,
                 PixelHeight = pixelHeight,
+                MsaaLevel = level,
             };
             texture = surface = msaa = IntPtr.Zero;
             return set;
@@ -1796,14 +1883,20 @@ public sealed class D3DInkSurface : IDisposable
         public double Scale;
     }
 
-    private sealed class ClearJob : Job { }
+    private sealed class ClearJob : Job
+    {
+        public ClearJob(int generation) =>
+            Generation = generation;
+        public int Generation { get; }
+    }
 
     private sealed class SegmentJob : Job
     {
         public SegmentJob((double X, double Y)[] lefts,
                           (double X, double Y)[] rights,
                           byte r, byte g, byte b,
-                          (double X, double Y, double R)? startCap)
+                          (double X, double Y, double R)? startCap,
+                          double toleranceDip)
         {
             Lefts = lefts;
             Rights = rights;
@@ -1811,6 +1904,7 @@ public sealed class D3DInkSurface : IDisposable
             G = g;
             B = b;
             StartCap = startCap;
+            ToleranceDip = toleranceDip;
         }
         public (double X, double Y)[] Lefts { get; }
         public (double X, double Y)[] Rights { get; }
@@ -1818,6 +1912,7 @@ public sealed class D3DInkSurface : IDisposable
         public byte G { get; }
         public byte B { get; }
         public (double X, double Y, double R)? StartCap { get; }
+        public double ToleranceDip { get; }
     }
 
     private sealed class TipJob : Job
@@ -1826,7 +1921,9 @@ public sealed class D3DInkSurface : IDisposable
                       (double X, double Y)[] rights,
                       byte r, byte g, byte b,
                       (double X, double Y, double R)? startCap,
-                      (double X, double Y, double R)? endCap)
+                      (double X, double Y, double R)? endCap,
+                      double toleranceDip = InkGeometry
+                          .EdgeSimplifyTolerancePt)
         {
             Lefts = lefts;
             Rights = rights;
@@ -1835,6 +1932,7 @@ public sealed class D3DInkSurface : IDisposable
             B = b;
             StartCap = startCap;
             EndCap = endCap;
+            ToleranceDip = toleranceDip;
         }
 
         public static TipJob Dot(double cx, double cy,
@@ -1863,6 +1961,7 @@ public sealed class D3DInkSurface : IDisposable
             DotCx = other.DotCx;
             DotCy = other.DotCy;
             DotRadius = other.DotRadius;
+            ToleranceDip = other.ToleranceDip;
         }
 
         public (double X, double Y)[] Lefts { get; private set; }
@@ -1878,6 +1977,7 @@ public sealed class D3DInkSurface : IDisposable
         public double DotCx { get; private set; }
         public double DotCy { get; private set; }
         public double DotRadius { get; private set; }
+        public double ToleranceDip { get; private set; }
     }
 
     private sealed class ReleaseRetiredJob : Job
@@ -1899,6 +1999,7 @@ public sealed class D3DInkSurface : IDisposable
         public int PixelWidth;
         public int PixelHeight;
         public int Generation;
+        public int MsaaLevel; // actually used (budget may drop)
     }
 
     private readonly struct RectI

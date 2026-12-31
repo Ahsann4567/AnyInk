@@ -118,6 +118,10 @@ public sealed partial class PageCanvas
         var metrics = metrics0;
         double rawSize = size <= 0 ? AdoptRawSize(pos) : 0;
         if (rawSize > 0) size = rawSize;
+        // Native axes adopted when the flavour reported none
+        // (stylus/mouse hardcode 0): Note-method big touch.
+        if (contactWidth <= 0 && contactHeight <= 0)
+            (contactWidth, contactHeight) = AdoptRawAxes(pos);
         var role = MultiTouchModule.Classify(
             isPen, size, Tool == ToolKind.Eraser,
             metrics.DipPerMm);
@@ -125,8 +129,11 @@ public sealed partial class PageCanvas
         // height>81 DIP) is palm at landing, whatever the
         // mm zone said; thresholds only in their own path.
         bool wpfBig = !isPen && Tool != ToolKind.Eraser
-            && PalmSvc.IsBigTouch(
-                PalmFormulaPath.Wpf, contactWidth, contactHeight);
+            && (PalmSvc.IsBigTouch(
+                    PalmFormulaPath.Wpf, contactWidth,
+                    contactHeight)
+                || ContactSizeLogic.IsBigSingleContact(
+                    contactWidth, contactHeight));
         if (wpfBig)
         {
             role = MultiTouchRole.PalmEraser;
@@ -225,31 +232,45 @@ public sealed partial class PageCanvas
     }
 
     private int _nextClusterId = 1;
-    // Raw WM_POINTER contact sizes (rcContact): stylus/mouse
-    // multitouch downs hardcode size 0, discarding the real
-    // board size. Cache raw sizes; MultiDown adopts nearest.
-    private readonly List<(Point Pos, double Size, DateTime At)>
-        _rawSizes = new();
-    public void NoteRawContactSize(Point pos, double size)
+    // Native-layer contact sizes (trial4, Note method): the
+    // board merges a palm into ONE stylus point with size=0
+    // at the WPF layer, so the real width/height is read
+    // below WPF (WM_TOUCH cxContact/cyContact, WM_POINTER
+    // rcContact) and cached here; stylus/mouse/touch downs
+    // adopt the nearest fresh axes. Width/Height are DIP;
+    // a scalar-only reading stores Height=0 (unknown axis).
+    private readonly List<(Point Pos, double Width,
+        double Height, DateTime At)> _rawSizes = new();
+    public void NoteRawContactSize(Point pos, double size) =>
+        NoteRawContactAxes(pos, size, 0);
+    public void NoteRawContactAxes(
+        Point pos, double widthDip, double heightDip)
     {
-        if (size <= 0) return;
+        if (widthDip <= 0 && heightDip <= 0) return;
         var now = DateTime.UtcNow;
         _rawSizes.RemoveAll(r =>
             (now - r.At).TotalMilliseconds > 300);
-        _rawSizes.Add((pos, size, now));
-        if (_rawSizes.Count > 16) _rawSizes.RemoveAt(0);
+        _rawSizes.Add((pos, Math.Max(0, widthDip),
+                       Math.Max(0, heightDip), now));
+        if (_rawSizes.Count > 32) _rawSizes.RemoveAt(0);
     }
-    private double AdoptRawSize(Point pos)
+    private (double Width, double Height) AdoptRawAxes(Point pos)
     {
         var now = DateTime.UtcNow;
-        double best = 0, bestDist = 30; // DIP
+        double bestW = 0, bestH = 0, bestDist = 40; // DIP
         foreach (var r in _rawSizes)
         {
             if ((now - r.At).TotalMilliseconds > 300) continue;
             double d = (r.Pos - pos).Length;
-            if (d < bestDist) { bestDist = d; best = r.Size; }
+            if (d < bestDist)
+            { bestDist = d; bestW = r.Width; bestH = r.Height; }
         }
-        return best;
+        return (bestW, bestH);
+    }
+    private double AdoptRawSize(Point pos)
+    {
+        var (w, h) = AdoptRawAxes(pos);
+        return Math.Max(w, h);
     }
 
     /// <summary>Size-less board palm: 3+ young finger contacts

@@ -24,9 +24,7 @@ public sealed partial class PageCanvas
             .Select(t => (t.X, t.Y)).ToList();
         if (pts.Count < PalmLogic.PalmContactCount) return false;
         var metrics = PhysicalDisplayMetrics.For(this);
-        return MultiTouchModule.PalmClusterIndices(
-            pts, metrics.DipPerMm).Length
-            >= PalmLogic.PalmContactCount;
+        return PalmLogic.ClusterIsPalm(pts, metrics.DipPerMm);
     }
 
     /// <summary>Starts palm erase if the current contacts look like a
@@ -35,6 +33,13 @@ public sealed partial class PageCanvas
     {
         if (!PalmEraseEnabled) return false;
         if (_palmActive) return true;
+        // Trial7: HID size drives the eraser on this board
+        // = single big contact only. The contact-cluster /
+        // single-palm classifier path is the no-size
+        // fallback and stays inert (no five-finger eraser).
+        if (!RawHidPalmLogic.ClusterTriggerAllowed(
+                _hidSizeDrivesEraser))
+            return false;
         // One contact writes, always — unless the classifier has
         // proven a rubbing palm (averaged size + travel, writer
         // locked out). Resting/flat single contacts never erase.
@@ -43,6 +48,9 @@ public sealed partial class PageCanvas
             return false;
         if (PageSwapPending) return false; // never erase the wrong page
         if (_contacts.Count == 0) return false;
+        // Area/gap gate: 3+ gapped fingers are not a palm.
+        if (_contacts.Count >= 3 && !PalmContactsClustered())
+            return false;
         // ALL contacts, rejected-for-writing included: first
         // finger wins protects the stroke, it must not hide a
         // deliberate rub or a hand from the duster (v0.7.7).
@@ -112,9 +120,7 @@ public sealed partial class PageCanvas
         ArmPalmResetTimer(); // missed lifts reset by timeout
         BeginEraseSession(partialOnly: true);
         _lastPalmActivityUtc = DateTime.UtcNow;
-        _palmPos = new Point(cx, cy); // rub path starts at the hand
-        _palmRub.Reset(cx, cy, NowMs);
-        _palmRubLogged = false;
+        BeginPalmRub(new Point(cx, cy), "cluster");
         DiagSvc.Log("palm",
             $"palmCluster contacts={_contacts.Count} " +
             $"tool={Tool} proofMm={TesterFixModule.PalmRubProofMm}");
@@ -132,13 +138,85 @@ public sealed partial class PageCanvas
     // Rub proof still applies: a resting palm never
     // erases, the first rub erases from landing.
     private bool _rawPalmActive;
+    // Trial11: a palm decision that arrives while blocked
+    // (stylus-writing flag up because the board reports the
+    // hand as a stylus, page swap, non-ink tool) must not
+    // be dropped forever — heartbeats never START palm, so
+    // a dropped first decision meant the hand wrote until
+    // lift (left hand left-to-right report). Remember it
+    // and retry on the next heartbeat while size holds.
+    private (string BoardType, double Width, double Height)?
+        _pendingRawPalm;
+
+    // Trial7: HID contact size proven to drive the eraser
+    // on this board (reader fires once). Cluster trigger
+    // inert from then on; palm = single big contact only.
+    private bool _hidSizeDrivesEraser;
+    // Where _palmPos last came from + when a real pointer
+    // position fed it (diagnostics + PalmEraseStep source
+    // choice). The HID decision itself carries no X/Y.
+    private string _palmPosSource = "none";
+    private double _palmPosFedAtMs = double.MinValue;
+    private Point? _palmCentreEma;
+    private Point? _palmLandingPos;
+    private DateTime _lastPalmStepLogUtc = DateTime.MinValue;
+
+    public void SetHidSizeDrivesEraser()
+    {
+        if (_hidSizeDrivesEraser) return;
+        _hidSizeDrivesEraser = true;
+        DiagSvc.Log("raw-palm",
+            "hid size drives eraser: cluster inert, " +
+            "palm=single big contact only");
+    }
+
+    /// <summary>Seed a rub: landing point known (capsule
+    /// starts there) or unknown (first PalmEraseStep centre
+    /// becomes the landing — never seed rub proof at a
+    /// stale/(0,0) _palmPos, trial6 root cause).</summary>
+    private void BeginPalmRub(Point? seed, string source)
+    {
+        _palmRubLogged = false;
+        _palmPosSource = source;
+        if (seed is { } p)
+        {
+            _palmPos = p;
+            _palmLandingPos = p;
+            _palmCentreEma = p;
+            _palmRub.Reset(p.X, p.Y, NowMs);
+        }
+        else
+        {
+            _palmLandingPos = null;
+            _palmCentreEma = null;
+            _palmRub.Clear();
+        }
+    }
+
+    /// <summary>Trial7 root-cause fix: the board reports
+    /// the hand as ONE stylus/mouse/touch pointer with no
+    /// touch contacts, and the HID decision has no X/Y —
+    /// so the pointer events themselves feed the eraser
+    /// position. True = handled, caller must not write.</summary>
+    private bool FeedRawPalmPosition(Point pos, string source)
+    {
+        if (!_rawPalmActive) return false;
+        _palmPos = pos;
+        _palmPosSource = source;
+        _palmPosFedAtMs = NowMs;
+        _lastPalmActivityUtc = DateTime.UtcNow;
+        PalmEraseStep();
+        return true;
+    }
 
     public void SetRawPalmDecision(
         bool palmActive, string boardType,
-        double width, double height)
+        double width, double height,
+        bool heartbeat = false)
     {
         if (!palmActive)
         {
+            _pendingRawPalm = null;
             if (!_rawPalmActive) return;
             _rawPalmActive = false;
             DiagSvc.Log("raw-palm",
@@ -147,28 +225,83 @@ public sealed partial class PageCanvas
             EndPalmErase(force: true);
             return;
         }
-        // Audit fix: raw palm never drives erasing while
-        // multitouch is on (two writers own the contacts).
-        if (_rawPalmActive || !PalmEraseEnabled
-            || MultiTouchEnabled
-            || PageSwapPending || StylusWriting)
+        if (_rawPalmActive)
+        {
+            // Heartbeat / repeat decision: HID reports own
+            // lift, refresh activity so no canvas timer
+            // kills a palm the aggregate still holds.
+            _lastPalmActivityUtc = DateTime.UtcNow;
             return;
-        if (!PalmLogic.IsInkTool(Tool)) return;
-        // Audit fix: raw width alone never cancels ink. A
-        // young stroke is COMMITTED, not discarded — the
-        // rub can erase it, cancelled ink is simply lost.
-        // (Cluster palm keeps its proven-rub discard rule;
-        // this path is a single width reading.)
+        }
+        // A heartbeat never STARTS palm on its own (only a
+        // change does): after a pen takeover / reset the
+        // hand must lift and land again, not resurrect
+        // mid-ink. Trial11 exception: a change decision
+        // that was blocked when it arrived is pending and
+        // the heartbeat retries exactly that decision.
+        if (heartbeat && _pendingRawPalm == null) return;
+        if (!PalmEraseEnabled
+            || PageSwapPending || StylusWriting
+            || !PalmLogic.IsInkTool(Tool))
+        {
+            if (!heartbeat)
+            {
+                _pendingRawPalm = (boardType, width, height);
+                DiagSvc.Log("raw-palm",
+                    $"decision pending (blocked) w={width:0} " +
+                    $"h={height:0} stylusWriting={StylusWriting} " +
+                    $"tool={Tool} pageSwap={PageSwapPending}");
+            }
+            return;
+        }
+        _pendingRawPalm = null;
+        // Trial7: a young landing stroke is the hand's own
+        // scribble — discard it; established ink commits.
+        double strokeAgeMs = (_touchWriting
+                || _drag == DragMode.Draw)
+            ? (DateTime.UtcNow - _liveStrokeStartedUtc)
+                .TotalMilliseconds
+            : double.MaxValue;
+        double startDistanceDip = double.MaxValue;
+        if (_liveStroke is { Points.Count: > 0 })
+        {
+            var fresh0 = _inkPointers.FreshPositions(NowMs);
+            if (fresh0.Count > 0)
+            {
+                var (fcx, fcy, _) =
+                    PalmLogic.Centroid(fresh0);
+                double ddx = _liveStroke.Points[0].X - fcx;
+                double ddy = _liveStroke.Points[0].Y - fcy;
+                startDistanceDip =
+                    Math.Sqrt(ddx * ddx + ddy * ddy);
+            }
+        }
+        DiagSvc.Log("raw-palm",
+            $"decision w={width:0} h={height:0} " +
+            $"strokeAgeMs={strokeAgeMs:0} " +
+            $"startDistDip={startDistanceDip:0}");
         switch (RawHidPalmLogic.StrokeActionOnRawPalm(
-                    _touchWriting, _drag == DragMode.Draw))
+                    _touchWriting, _drag == DragMode.Draw,
+                    strokeAgeMs, startDistanceDip))
         {
             case RawHidPalmLogic.RawPalmStrokeAction
                      .CommitTouchStroke:
                 EndTouchInk();
                 break;
             case RawHidPalmLogic.RawPalmStrokeAction
+                     .DiscardTouchStroke:
+                CancelTouchInk();
+                break;
+            case RawHidPalmLogic.RawPalmStrokeAction
                      .CommitDragStroke:
                 FinishLiveStroke();
+                _drag = DragMode.None;
+                _pointerOwner.Release();
+                break;
+            case RawHidPalmLogic.RawPalmStrokeAction
+                     .DiscardDragStroke:
+                _liveStroke = null;
+                ClearLiveInk();
                 _drag = DragMode.None;
                 _pointerOwner.Release();
                 break;
@@ -196,21 +329,41 @@ public sealed partial class PageCanvas
         ArmPalmResetTimer();
         BeginEraseSession(partialOnly: true);
         _lastPalmActivityUtc = DateTime.UtcNow;
+        // Seed from wherever the hand actually is: touch
+        // contacts, else the ink pointers (the board's one
+        // merged hand pointer), else unknown — first fed
+        // pointer position becomes the landing. Seeding
+        // rub proof at stale/(0,0) _palmPos was trial6's
+        // never-erases root cause.
+        Point? seed = null;
+        string seedSource = "awaiting-pointer";
         var all = _contacts.AllContacts;
         if (all.Count > 0)
         {
             var (cx, cy, _) = PalmLogic.Centroid(
                 all.Select(t => (t.X, t.Y)).ToList());
-            _palmPos = new Point(cx, cy);
+            seed = new Point(cx, cy);
+            seedSource = "contacts";
+        }
+        else
+        {
+            var fresh = _inkPointers.FreshPositions(NowMs);
+            if (fresh.Count > 0)
+            {
+                var (cx, cy, _) = PalmLogic.Centroid(fresh);
+                seed = new Point(cx, cy);
+                seedSource = "inkPointers";
+            }
         }
         _palmRadius = (PalmFormulaModule.EraserCursorWidth
                        + PalmFormulaModule.EraserCursorHeight)
                       / 4.0; // 90x135 cursor, mean radius
-        _palmRub.Reset(_palmPos.X, _palmPos.Y, NowMs);
-        _palmRubLogged = false;
+        BeginPalmRub(seed, seedSource);
         DiagSvc.Log("raw-palm",
             $"palm boardType={boardType} width={width:0} " +
-            $"height={height:0} cursor=90x135 mode=on");
+            $"height={height:0} cursor=90x135 mode=on " +
+            $"seed={seedSource} " +
+            $"pos={(seed is { } sp ? sp.ToString() : "unknown")}");
         WritingStarted?.Invoke(this, EventArgs.Empty);
         PalmEraseStep();
     }
@@ -218,35 +371,64 @@ public sealed partial class PageCanvas
     private void PalmEraseStep()
     {
         if (!_palmActive) return;
-        // Multi-pointer palm erases at the ink pointers' centroid
-        // (fingers may have arrived as stylus/mouse, with no touch
-        // contacts at all); touch palm uses the contacts.
+        // Centre source, best first (trial7): a pointer
+        // position fed just now (the board's one merged
+        // hand pointer — HID decision has no X/Y and touch
+        // contacts are empty on this board), then touch
+        // contacts, then fresh ink pointers. Never a stale
+        // or (0,0) _palmPos: with no real centre there is
+        // no step, rub proof simply waits for the hand.
         List<(double X, double Y)> points;
         double maxSize;
-        if (_rawPalmActive)
+        string source;
+        bool fedFresh = _rawPalmActive
+            && NowMs - _palmPosFedAtMs <= 150;
+        if (fedFresh)
         {
-            var allRaw = _contacts.AllContacts;
-            points = allRaw.Count > 0
-                ? allRaw.Select(t => (t.X, t.Y)).ToList()
-                : new List<(double, double)>
-                    { (_palmPos.X, _palmPos.Y) };
+            points = new List<(double, double)>
+                { (_palmPos.X, _palmPos.Y) };
             maxSize = PalmFormulaModule.EraserCursorHeight;
+            source = _palmPosSource;
         }
-        else if (_inkPalmActive && _inkPointers.Count > 0)
+        else if (_contacts.Count > 0)
         {
-            points = _inkPointers.Positions.ToList();
-            maxSize = 40;
-        }
-        else
-        {
-            if (_contacts.Count == 0) return;
             var all = _contacts.AllContacts;
             points = all.Select(t => (t.X, t.Y)).ToList();
-            maxSize = all.Max(t => t.Size);
+            maxSize = _rawPalmActive
+                ? PalmFormulaModule.EraserCursorHeight
+                : all.Max(t => t.Size);
+            source = "contacts";
         }
+        else if (_inkPointers.Count > 0)
+        {
+            points = _inkPointers.FreshPositions(NowMs)
+                .ToList();
+            maxSize = _rawPalmActive
+                ? PalmFormulaModule.EraserCursorHeight
+                : Math.Max(40,
+                    _inkPointers.MaxContactSizeDip);
+            source = "inkPointers";
+        }
+        else return; // no real centre yet: wait for hand
+        if (points.Count == 0) return;
         _lastPalmActivityUtc = DateTime.UtcNow;
-        var (cx, cy, spread) = PalmLogic.Centroid(points);
+        var (rawCx, rawCy, spread) =
+            PalmLogic.Centroid(points);
+        // EMA-smoothed centre: duster + capsule follow the
+        // hand without single-sample centroid jumps.
+        double cx = rawCx, cy = rawCy;
+        if (_palmCentreEma is { } ema)
+            (cx, cy) = PalmLogic.SmoothCentroid(
+                ema.X, ema.Y, rawCx, rawCy);
+        _palmCentreEma = new Point(cx, cy);
         var centre = new Point(cx, cy);
+        if (_palmLandingPos == null)
+        {
+            // First real centre is the landing: rub proof
+            // starts here, not at a stale seed.
+            _palmLandingPos = centre;
+            _palmRub.Reset(cx, cy, NowMs);
+        }
         _palmRadius = _rawPalmActive
             ? (PalmFormulaModule.EraserCursorWidth
                + PalmFormulaModule.EraserCursorHeight) / 4.0
@@ -255,31 +437,56 @@ public sealed partial class PageCanvas
         // instant on landing, erase steps start on the first
         // real rub movement. Resting palm never erases; a
         // rub erases from its landing point (capsule seeded
-        // at _palmPos) so no white scribble / unerased start.
+        // there) so no white scribble / unerased start.
         var metrics = PhysicalDisplayMetrics.For(this);
         bool wasQualified = _palmRub.Qualified;
+        bool queued = false;
         if (_palmRub.Observe(cx, cy, NowMs, metrics.DipPerMm))
         {
             if (!wasQualified && !_palmRubLogged)
             {
                 _palmRubLogged = true;
                 DiagSvc.Log("palm",
-                    $"palmCluster erase latencyMs=" +
-                    $"{_palmRub.QualifiedAfterMs:0} " +
+                    $"palm erase qualified raw={_rawPalmActive} " +
+                    $"latencyMs={_palmRub.QualifiedAfterMs:0} " +
                     $"travelDip={_palmRub.CumulativeDip:0.0} " +
-                    $"contacts={points.Count}");
+                    $"points={points.Count} source={source}");
                 // Seed capsule at landing centroid.
-                QueueErase(_palmPos, _palmRadius, partial: true,
+                QueueErase(_palmLandingPos.Value,
+                           _palmRadius, partial: true,
                            newPath: true);
+                queued = true;
             }
             // Hand rub is always partial (Note duster). The
             // capsule cut interpolates the rub path, so fast
             // rubs leave no gaps.
             if (!IsUnderToolbar(centre))
-                QueueErase(centre, _palmRadius, partial: true);
+            {
+                QueueErase(centre, _palmRadius,
+                           partial: true);
+                queued = true;
+            }
         }
         _palmPos = centre;
-        InvalidateVisual(); // duster feedback follows the hand
+        _palmPosSource = source;
+        if (_rawPalmActive
+            && (DateTime.UtcNow - _lastPalmStepLogUtc)
+                .TotalMilliseconds >= 500)
+        {
+            _lastPalmStepLogUtc = DateTime.UtcNow;
+            DiagSvc.Log("raw-palm",
+                $"step pos={centre} source={source} " +
+                $"dir={( _palmLandingPos is { } lp ? (centre.X >= lp.X ? "L2R" : "R2L") : "?")} " +
+                $"points={points.Count} " +
+                $"qualified={_palmRub.Qualified} " +
+                $"queueErase={queued} " +
+                $"radius={_palmRadius:0}");
+        }
+        // Overlay-only refresh: whole-canvas InvalidateVisual
+        // per rub sample re-rasterised page+ink on the weak
+        // board (lag). Erase visuals/mask invalidate their
+        // own bounds via the erase frame handler.
+        RefreshEraseOverlay();
     }
 
     /// <summary>Ends the rub: everything erased becomes one undoable
@@ -289,12 +496,21 @@ public sealed partial class PageCanvas
     /// or an explicit force (reset / real pen) ends it.</summary>
     private void EndPalmErase(bool force = false)
     {
+        // Trial7: raw palm lift is owned by RawHid (HID
+        // lift/timeout/device removal) or an explicit force
+        // (real pen, reset, heartbeat-timeout backstop).
+        // A stray touch-up flavour must never end it and
+        // desync the aggregate, which would not re-fire.
+        if (_rawPalmActive && !force) return;
         if (_inkPalmActive
-            && _inkPointers.Count >= InkPointerTracker.PalmPointerCount
+            && _inkPointers.Count >= 2
             && !force)
             return;
         bool wasErasing = _palmActive;
         _rawPalmActive = false;
+        _palmCentreEma = null;
+        _palmLandingPos = null;
+        _palmPosFedAtMs = double.MinValue;
         _palmRub.Clear();
         _inkPalmActive = false;
         _palmFingerLast = new();
@@ -357,6 +573,7 @@ public sealed partial class PageCanvas
             Opacity = 1,
             PressureSensitive = pressureSensitive,
             Pen = CurrentPenType,
+            Texture = CurrentTextureKind,
             Points = { new InkPoint(p.X, p.Y, pressure) }
         };
     }

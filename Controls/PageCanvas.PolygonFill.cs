@@ -18,8 +18,55 @@ public sealed partial class PageCanvas
     private double _lastPolygonTapMs;
     private Point _lastPolygonTapPos;
 
-    private bool PolygonDraftActive =>
-        _liveStroke is { Kind: ShapeKind.Polygon } && _drag == DragMode.None;
+    private bool _rubberDraggingVertex;
+    internal bool RubberDraftActive =>
+        _liveStroke is { Kind: ShapeKind.Polygon
+            or ShapeKind.Polyline or ShapeKind.DottedRubberBand }
+        && _drag == DragMode.None;
+    private bool PolygonDraftActive => RubberDraftActive;
+    internal static bool IsRubberKind(ShapeKind k) => k is
+        ShapeKind.Polygon or ShapeKind.Polyline
+        or ShapeKind.DottedRubberBand;
+    internal static bool RubberClosed(ShapeKind k) =>
+        k is ShapeKind.Polygon or ShapeKind.DottedRubberBand;
+    /// <summary>Tick button centre (screen) near last vertex.</summary>
+    internal Point RubberTickCentre()
+    {
+        var last = _liveStroke!.Points[^1];
+        var at = PageToScreen(last.X, last.Y);
+        return new Point(at.X + 34, at.Y - 34);
+    }
+    internal bool RubberCanFinish => RubberDraftActive &&
+        _liveStroke!.Points.Count >=
+            (RubberClosed(_liveStroke.Kind) ? 3 : 2);
+    internal void RubberDragTo(Point pos)
+    {
+        if (!RubberDraftActive || _liveStroke!.Points.Count == 0)
+            return;
+        _rubberDraggingVertex = true;
+        var page = ScreenToPage(pos);
+        var last = _liveStroke.Points[^1];
+        last.X = page.X; last.Y = page.Y;
+        _polygonHoverPage = page; _polygonHoverValid = true;
+        DrawLiveLayer();
+    }
+    internal void RubberDragEnd() => _rubberDraggingVertex = false;
+    internal bool RubberDraggingVertex => _rubberDraggingVertex;
+    private bool FinishRubberDraft()
+    {
+        if (!RubberCanFinish) return false;
+        var draft = _liveStroke!;
+        _liveStroke = null;
+        _polygonHoverValid = false;
+        _rubberDraggingVertex = false;
+        DrawLiveLayer();
+        DiagSvc.Artefact(ToolArtefact.PolygonCreated,
+            $"kind={draft.Kind} vertices={draft.Points.Count}");
+        StrokeCompleted?.Invoke(draft);
+        SetSelection(new[] { draft });
+        InvalidateVisual();
+        return true;
+    }
 
     /// <summary>Shapes press routing for Polygon / Fill bucket.
     /// Returns true when consumed. Duplicate touch+mouse twin
@@ -29,7 +76,7 @@ public sealed partial class PageCanvas
         if (Tool != ToolKind.Shapes || IntelligentShapes) return false;
         if (CurrentShape == ShapeKind.FillRegion)
             return TryFillBucket(pos);
-        if (CurrentShape != ShapeKind.Polygon) return false;
+        if (!IsRubberKind(CurrentShape)) return false;
         double now = NowMs;
         if (now - _lastPolygonTapMs < 300 &&
             (pos - _lastPolygonTapPos).Length < 6)
@@ -41,12 +88,12 @@ public sealed partial class PageCanvas
         {
             _liveStroke = new Stroke
             {
-                Kind = ShapeKind.Polygon,
+                Kind = CurrentShape,
                 Color = CurrentColor,
                 FillColor = AxesGridFillModule.FillForNew(
-                    ShapeKind.Polygon, ShapeFillColor),
+                    CurrentShape, ShapeFillColor),
                 NoStroke = LineToolModule.NoStrokeForNew(
-                    ShapeKind.Polygon, ShapeStrokeEnabled, false),
+                    CurrentShape, ShapeStrokeEnabled, false),
                 Width = ShapeThickness,
                 Opacity = 1,
                 PressureSensitive = false,
@@ -57,22 +104,16 @@ public sealed partial class PageCanvas
             return true;
         }
         var draft = _liveStroke!;
-        // Tap first vertex dot: close + commit.
-        if (draft.Points.Count >= 3)
+        // Checkmark tick finishes the segment/shape (Note).
+        if (RubberCanFinish
+            && (pos - RubberTickCentre()).Length <= 24)
+            return FinishRubberDraft();
+        // Tap first vertex dot: close + commit (closed kinds).
+        if (RubberClosed(draft.Kind) && draft.Points.Count >= 3)
         {
             var first = PageToScreen(draft.Points[0].X, draft.Points[0].Y);
             if ((pos - first).Length <= 24)
-            {
-                _liveStroke = null;
-                _polygonHoverValid = false;
-                DrawLiveLayer();
-                DiagSvc.Artefact(ToolArtefact.PolygonCreated,
-                    $"vertices={draft.Points.Count}");
-                StrokeCompleted?.Invoke(draft);
-                SetSelection(new[] { draft });
-                InvalidateVisual();
-                return true;
-            }
+                return FinishRubberDraft();
         }
         var last = draft.Points[^1];
         if (Math.Abs(page.X - last.X) + Math.Abs(page.Y - last.Y) > 0.5)
@@ -163,6 +204,7 @@ public sealed partial class PageCanvas
     {
         if (!PolygonDraftActive) return;
         _liveStroke = null;
+        _rubberDraggingVertex = false;
         _polygonHoverValid = false;
         DrawLiveLayer();
         InvalidateVisual();

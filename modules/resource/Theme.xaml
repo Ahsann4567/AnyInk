@@ -203,13 +203,13 @@
         <Setter Property="Background">
             <Setter.Value>
                 <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
-                    <GradientStop Color="#8A64748B" Offset="0"/>
-                    <GradientStop Color="#66334155" Offset="1"/>
+                    <GradientStop Color="#FFF7FAFD" Offset="0"/>
+                    <GradientStop Color="#FFE7EEF6" Offset="1"/>
                 </LinearGradientBrush>
             </Setter.Value>
         </Setter>
-        <Setter Property="Foreground" Value="White"/>
-        <Setter Property="BorderBrush" Value="#B3FFFFFF"/>
+        <Setter Property="Foreground" Value="#24344A"/>
+        <Setter Property="BorderBrush" Value="#C9D4E2"/>
         <Setter Property="BorderThickness" Value="1"/>
         <Setter Property="Cursor" Value="Hand"/>
         <Setter Property="FocusVisualStyle" Value="{StaticResource AppFocusVisual}"/>
@@ -299,8 +299,8 @@
 
     <!-- Segmented control button (Fit Width / Fit Page / Free Zoom) -->
     <Style x:Key="SegButton" TargetType="Button">
-        <Setter Property="Padding" Value="11,4"/>
-        <Setter Property="MinHeight" Value="32"/>
+        <Setter Property="Padding" Value="10,2"/>
+        <Setter Property="MinHeight" Value="25"/>
         <Setter Property="Margin" Value="1"/>
         <Setter Property="Background" Value="Transparent"/>
         <Setter Property="Foreground" Value="{DynamicResource TextBrush}"/>
@@ -378,8 +378,8 @@
     </Style>
 
     <Style x:Key="TopBarButton" TargetType="Button" BasedOn="{StaticResource LabelButton}">
-        <Setter Property="MinHeight" Value="34"/>
-        <Setter Property="Padding" Value="11,4"/>
+        <Setter Property="MinHeight" Value="27"/>
+        <Setter Property="Padding" Value="10,2"/>
         <Setter Property="FontSize" Value="12.5"/>
     </Style>
 
@@ -429,8 +429,8 @@
     </Style>
 
     <Style x:Key="FileMenuTopItem" TargetType="MenuItem">
-        <Setter Property="MinHeight" Value="34"/>
-        <Setter Property="Padding" Value="13,4"/>
+        <Setter Property="MinHeight" Value="27"/>
+        <Setter Property="Padding" Value="12,2"/>
         <Setter Property="Background" Value="{DynamicResource PanelAltBrush}"/>
         <Setter Property="Foreground" Value="{DynamicResource TextBrush}"/>
         <Setter Property="FontSize" Value="14"/>

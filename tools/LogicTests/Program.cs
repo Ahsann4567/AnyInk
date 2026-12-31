@@ -111,6 +111,21 @@ Check(InkPalette.PenThicknessDefault == 2.0,
 Check(Enum.GetValues<PenType>().All(t =>
         PenTypeInfo.Of(t).WidthFactor == 1.0),
       "no pen-type thickness multiplier");
+Check(Enum.GetValues<PenType>().Length == 8,
+      "pen set: Fountain/Brush/Pencil/Marker + Hard/Bamboo/Texture/Magic");
+Check(!PenTypeInfo.Of(PenType.Hard).PressureSensitive,
+      "hard pen uniform, no pressure");
+Check(InkGeometry.WidthScale(0.2, InkProfile.Hard) ==
+      InkGeometry.WidthScale(0.9, InkProfile.Hard),
+      "hard width ignores pressure");
+Check(InkGeometry.HalfWidthAt(3, 0.7, InkProfile.Texture, 10, 50) ==
+      InkGeometry.HalfWidthAt(3, 0.7, InkProfile.Texture, 10, 50),
+      "texture grain deterministic in arc");
+Check(InkGeometry.HalfWidthAt(3, 0.7, InkProfile.Magic, 5, 50) !=
+      InkGeometry.HalfWidthAt(3, 0.7, InkProfile.Magic, 8, 50),
+      "magic width pulses along arc");
+Check(new Stroke { Pen = PenType.Bamboo }.Profile == InkProfile.Bamboo,
+      "bamboo stroke maps to bamboo profile");
 Check(InkPalette.HighlighterThicknessPresets.SequenceEqual(
         new[] { 20.0, 36.0, 54.0 }), "highlighter presets unchanged");
 Check(InkPalette.MatchingPresetIndex(InkPalette.PenThicknessPresets, 1.0) == 0,
@@ -575,11 +590,11 @@ Check(FingerLogic.Decide(ToolKind.Laser, 1, false, false) ==
     // Third finger: hand erase at once.
     Check(palm.ObserveContacts(ToolKind.Pen,
               new List<(int, double, double, double)>{(1,130,100,36),(2,250,100,36),(3,190,180,36)}, false) ==
-          PalmPhase.Erasing, "v0.7.12: third finger erases immediately");
+          PalmPhase.Candidate, "trial2: 3 gapped fingers never erase");
     Check(palm.Observe(ToolKind.Pen, 2, 36, false, 190, 100) ==
-          PalmPhase.Idle, "palm-cluster: dropping to two keeps rub erase -> never");
-    Check(palm.Observe(ToolKind.Pen, 3, 36, false, 190, 100) ==
-          PalmPhase.Erasing, "v0.7.12: hand again erases again");
+          PalmPhase.Idle, "trial2: two fingers idle");
+    Check(palm.Observe(ToolKind.Pen, 3, 36, false, 190, 100, true) ==
+          PalmPhase.Erasing, "trial2: proven palm cluster erases");
     Check(palm.Observe(ToolKind.Pen, 1, 36, false, 190, 100) ==
           PalmPhase.Idle, "v0.7.12: one finger never erases");
     Check(palm.Lift() == ToolKind.Pen && !palm.IsErasing,
@@ -588,8 +603,8 @@ Check(FingerLogic.Decide(ToolKind.Laser, 1, false, false) ==
     var palm2 = new PalmGestureMachine();
     Check(palm2.Observe(ToolKind.Pen, 3, 80, true, 100, 100) ==
           PalmPhase.Idle, "palm suppressed while stylus writes");
-    Check(palm2.Observe(ToolKind.Pen, 3, 80, false, 100, 100) ==
-          PalmPhase.Erasing, "whole hand erases at once once stylus lifts");
+    Check(palm2.Observe(ToolKind.Pen, 3, 80, false, 100, 100, true) ==
+          PalmPhase.Erasing, "trial2: palm erases once stylus lifts");
 }
 
 // Tabs: dedupe, close neighbour, titles.
@@ -1037,8 +1052,8 @@ Check(ChromeLogic.ShouldHideCursor(false, false, 0, sliding: true),
           "stale palm timeout");
     var hand = new PalmGestureMachine();
     Check(hand.Observe(ToolKind.Pen, 3, 40, false, 0, 0)
-              == PalmPhase.Erasing,
-          "whole hand erases immediately on landing (v0.7.7)");
+              == PalmPhase.Candidate,
+          "trial2: count alone candidate, never erase");
     rub.Reset();
     Check(rub.Phase == PalmPhase.Idle
           && rub.Observe(ToolKind.Pen, 2, 40, false, 100, 0)
@@ -1156,11 +1171,10 @@ Check(ChromeLogic.ShouldHideCursor(false, false, 0, sliding: true),
               twoContactRubQualified: true) == PalmPhase.Idle,
           "palm-cluster: both fingers rub together = erase -> never");
     var handGated = new PalmGestureMachine();
-    handGated.Observe(ToolKind.Pen, 3, 40, false, 0, 0,
-                      twoContactRubQualified: false);
-    Check(handGated.Observe(ToolKind.Pen, 3, 40, false, 2, 0,
-              twoContactRubQualified: false) == PalmPhase.Erasing,
-          "palm gate: whole hand never gated");
+    handGated.Observe(ToolKind.Pen, 3, 40, false, 0, 0);
+    Check(handGated.Observe(ToolKind.Pen, 3, 40, false, 2, 0)
+              == PalmPhase.Candidate,
+          "trial2 palm: 3 count alone never erases");
 }
 
 // v0.7.7 palm restore: board verdict was 2 fingers write and
@@ -1227,8 +1241,8 @@ Check(ChromeLogic.ShouldHideCursor(false, false, 0, sliding: true),
     Check(trC.Count == 3 && trC.ActiveCount == 3
           && palmC.ObserveContacts(ToolKind.Pen, All(trC), false,
                  trC.TwoContactRubQualified(),
-                 trC.StrongRubRequired) == PalmPhase.Erasing,
-          "v0.7.7: 3 fingers erase immediately, never write");
+                 trC.StrongRubRequired) == PalmPhase.Candidate,
+          "trial2 palm: 3 gapped fingers never erase");
 
     // Blob-split pair moving together is one fingertip: no erase.
     var palmD = new PalmGestureMachine();
@@ -1816,14 +1830,14 @@ Check(RenderPolicy.Label(2) == "Graphics: GPU accelerated (Tier 2)" &&
       RenderPolicy.Label(1) == "Graphics: Partial GPU acceleration (Tier 1)" &&
       RenderPolicy.Label(0) == "Graphics: Software rendering (Tier 0)",
       "about graphics label per tier");
-Check(RenderPolicy.ScalingFor(2, interacting: true) == PageScaling.Linear &&
+Check(RenderPolicy.ScalingFor(2, interacting: true) == PageScaling.HighQuality &&
       RenderPolicy.ScalingFor(2, interacting: false) == PageScaling.HighQuality &&
-      RenderPolicy.ScalingFor(1, interacting: true) == PageScaling.Linear &&
+      RenderPolicy.ScalingFor(1, interacting: true) == PageScaling.HighQuality &&
       RenderPolicy.ScalingFor(1, interacting: false) == PageScaling.HighQuality,
-      "GPU tiers: Linear while interacting, HighQuality settled");
-Check(RenderPolicy.ScalingFor(0, interacting: true) == PageScaling.Linear &&
+      "trial9: fixed HighQuality scaling, no settle swap (blink)");
+Check(RenderPolicy.ScalingFor(0, interacting: true) == PageScaling.HighQuality &&
       RenderPolicy.ScalingFor(0, interacting: false) == PageScaling.HighQuality,
-      "onepath: Tier 0 same Linear-interacting/HighQuality-settled");
+      "onepath: Tier 0 same fixed HighQuality");
 Check(!RenderPolicy.ToolbarShadowEnabled(2) &&
       !RenderPolicy.ToolbarShadowEnabled(1) &&
       !RenderPolicy.ToolbarShadowEnabled(0),
@@ -1835,22 +1849,21 @@ Eq(RenderPolicy.CacheRenderAtScale(double.NaN), 1, "cache scale NaN-safe");
 Eq(RenderPolicy.CacheRenderAtScale(0), 1, "cache scale zero-safe");
 
 // ----- v0.7.16 supersampled ink rasterisation -----
-Check(InkSupersample.FactorForTier(2) == 2 && InkSupersample.FactorForTier(3) == 2,
-      "onepath supersample: every GPU rasterises ink at 2x");
-Check(InkSupersample.FactorForTier(1) == 2,
-      "supersample: partial GPU rasterises ink at 2x");
-Check(InkSupersample.FactorForTier(0) == 2,
-      "onepath supersample: Tier 0 same 2x policy");
+Check(InkSupersample.FactorForTier(2) == 3 && InkSupersample.FactorForTier(3) == 3,
+      "trial supersample: Tier 2 back to 3x");
+Check(InkSupersample.FactorForTier(1) == 3
+      && InkSupersample.FactorForTier(0) == 3,
+      "trial3 supersample: fixed 3x every PC, no tier scaling");
 {
     // Typical board stroke: 200x40 pt at Fit-Width scale ~3.2, DPI 1.
     var plan = InkSupersample.PlanFor(200, 40, 3.2, tier: 2);
-    Check(plan.UseBitmap && plan.PixelWidth == 1280 && plan.PixelHeight == 256,
+    Check(plan.UseBitmap && plan.PixelWidth == 1920 && plan.PixelHeight == 384,
           "supersample: bitmap is exactly factor x display size");
-    Check(Math.Abs(plan.EffectiveFactor - 2.0) < 0.01,
-          "onepath supersample: effective factor 2 at board scale");
+    Check(Math.Abs(plan.EffectiveFactor - 3.0) < 0.01,
+          "trial supersample: effective factor 3 at board scale");
     var plan1 = InkSupersample.PlanFor(200, 40, 3.2, tier: 1);
-    Check(plan1.UseBitmap && Math.Abs(plan1.EffectiveFactor - 2.0) < 0.01,
-          "supersample: effective factor 2 on partial GPU");
+    Check(plan1.UseBitmap && Math.Abs(plan1.EffectiveFactor - 3.0) < 0.01,
+          "trial3 supersample: fixed 3x on partial GPU too");
     Check(InkSupersample.PlanFor(200, 40, 3.2, tier: 0).UseBitmap,
           "onepath supersample: Tier 0 same bitmap plan");
     // Page-spanning stroke at high zoom: caps bound the bitmap.
@@ -1963,13 +1976,13 @@ Check(InkDynamics.FingerPressure(0) == 0.5 &&
               == PalmPhase.Idle,
           "v0.7.15: highlighter + 2 contacts candidate");
     Check(new PalmGestureMachine().Observe(ToolKind.Pen, 3, 40, false, 0, 0)
-              == PalmPhase.Erasing,
-          "v0.7.8: pen + 3 contacts erase immediately");
+              == PalmPhase.Candidate,
+          "trial2: pen + 3 contacts candidate only");
     Check(new PalmGestureMachine().ObserveContacts(ToolKind.Highlighter,
               new List<(int, double, double, double)>{(1,0,0,40),(2,50,0,40),(3,100,0,40)},
               false, twoContactRubQualified: false, strongRubRequired: true)
-              == PalmPhase.Erasing,
-          "v0.7.8: highlighter + 3 contacts erase, gates ignored");
+              == PalmPhase.Candidate,
+          "trial2: highlighter + 3 gapped fingers candidate");
     Check(new PalmGestureMachine().Observe(ToolKind.Pen, 1, 40, false, 0, 0)
               == PalmPhase.Idle,
           "v0.7.8: pen + 1 contact writes, no palm");
@@ -1997,10 +2010,10 @@ Check(InkDynamics.FingerPressure(0) == 0.5 &&
           && dup.Down("mouse", 0, 102, 101, 9) == InkPointerEvent.Duplicate
           && dup.Count == 1 && !dup.IsMulti,
           "v0.7.9: same finger touch+stylus+mouse aliases to one pointer");
-    // Entry survives until every flavour lifts.
-    Check(dup.Up("touch", 1) == 1 && dup.Up("stylus", 7) == 1
-          && dup.Up("mouse", 0) == 0,
-          "v0.7.9: aliased pointer lifts only when all flavours lift");
+    // Trial fix: any flavour lift ends the finger (boards
+    // miss alias lifts; waiting left phantom pointers).
+    Check(dup.Up("touch", 1) == 0 && dup.Count == 0,
+          "trial: any flavour lift removes aliased pointer");
 
     // Second finger as distinct stylus id while first writes.
     var two = new InkPointerTracker();
@@ -2086,10 +2099,10 @@ Check(InkDynamics.FingerPressure(0) == 0.5 &&
           "v0.7.15 cycle: second finger candidate, landing no erase");
     // Third finger: hand erase.
     cycle.Down("touch", 9, 300, 160, 350);
-    Check(cycle.IsPalm
+    Check(!cycle.IsPalm
           && palm.Observe(ToolKind.Pen, cycle.Count, 40, false, 200, 120)
-             == PalmPhase.Erasing,
-          "v0.7.12 cycle: third finger palm-erases");
+             == PalmPhase.Candidate,
+          "trial2 cycle: gapped fingers never palm-erase");
     cycle.Move("stylus", 8, 260, 120, 400);
     cycle.Move("touch", 1, 140, 105, 400);
     // One finger lifts (below 3): erase ends instantly; alias
@@ -2100,15 +2113,13 @@ Check(InkDynamics.FingerPressure(0) == 0.5 &&
     palm.Lift();
     Check(!palm.IsErasing && palm.Phase == PalmPhase.Idle,
           "v0.7.10 cycle: palm phase idle after rub");
-    cycle.Up("touch", 1); // phantom alias keys remain
-    Check(cycle.Count == 1,
-          "v0.7.10 cycle: phantom alias remainder reproduced");
+    cycle.Up("touch", 1); // trial: whole finger gone at once
+    Check(cycle.Count == 0,
+          "trial cycle: no phantom alias remainder");
     // A fresh finger far from the phantom is a new writer, not
     // a second finger joining an erase.
-    Check(cycle.IsNewFinger("touch", 2, 500, 400)
-          && !cycle.IsNewFinger("stylus", 7, 103, 100)
-          && !cycle.IsNewFinger("touch", 3, 146, 108),
-          "v0.7.10 cycle: fresh finger detected, alias is not new");
+    Check(cycle.IsNewFinger("touch", 2, 500, 400),
+          "trial cycle: fresh finger detected after lift");
     // Canvas force-reset on that fresh down: tracker empty,
     // then the finger registers as the single writer.
     cycle.Clear();
@@ -2182,10 +2193,10 @@ Check(InkDynamics.FingerPressure(0) == 0.5 &&
              == PalmPhase.Idle,
           "v0.7.15 immediate: two fingers candidate, no erase");
     imm.Down("touch", 9, 300, 160, 220); // third finger: erase
-    Check(imm.IsPalm
+    Check(!imm.IsPalm
           && palm2.Observe(ToolKind.Pen, imm.Count, 40, false, 200, 120)
-             == PalmPhase.Erasing,
-          "v0.7.12 immediate: three fingers erase");
+             == PalmPhase.Candidate,
+          "trial2 immediate: three gapped fingers no erase");
     imm.Move("touch", 1, 140, 105, 260);
     imm.Move("stylus", 8, 260, 120, 260);
     imm.Up("touch", 9); // below 3: erase ends, canvas resets
@@ -2239,10 +2250,10 @@ Check(InkDynamics.FingerPressure(0) == 0.5 &&
           && !PalmLogic.IsPalm(2, 90, false),
           "v0.7.15: 2 fingers both rub = qualified erase");
     t12.Down("touch", 3, 260, 220, 200);
-    Check(t12.IsPalm
+    Check(!t12.IsPalm
           && p12.Observe(ToolKind.Pen, t12.Count, 40, false, 240, 160)
-             == PalmPhase.Erasing,
-          "v0.7.12: 3rd finger upgrades inert pair to erase");
+             == PalmPhase.Candidate,
+          "trial2: 3rd gapped finger never upgrades to erase");
     Check(t12.Up("touch", 3) == 2
           && p12.Observe(ToolKind.Pen, t12.Count, 40, false, 240, 135)
              == PalmPhase.Idle,
@@ -2260,6 +2271,29 @@ Check(InkDynamics.FingerPressure(0) == 0.5 &&
              == InkPointerEvent.Split
           && sh12.IsTwoFinger && !sh12.IsPalm,
           "v0.7.12: shared-id two fingers inert, not palm");
+    // Trial cluster rules: bunched/stale contacts are not palm.
+    var bunch = new InkPointerTracker();
+    bunch.Down("touch", 1, 100, 100, 0);
+    bunch.Down("touch", 2, 130, 100, 50);
+    bunch.Down("touch", 3, 115, 125, 90);
+    Check(bunch.Count == 3 && !bunch.ClusterQualified(100),
+          "trial cluster: bunched 3 fingertips not palm");
+    var stalePalm = new InkPointerTracker();
+    stalePalm.Down("stylus", 21, 100, 100, 0);
+    stalePalm.Down("stylus", 25, 300, 120, 5000);
+    stalePalm.Down("stylus", 26, 200, 260, 5050);
+    Check(!stalePalm.ClusterQualified(5100),
+          "trial cluster: stale pointer + 2 fingers not palm");
+    Check(stalePalm.Count == 2,
+          "trial cluster: stale pointer pruned on next down");
+    var palmOk = new InkPointerTracker();
+    palmOk.Down("touch", 1, 100, 100, 0);
+    palmOk.Down("touch", 2, 140, 105, 30);
+    palmOk.Down("touch", 3, 180, 100, 60);
+    palmOk.Down("touch", 4, 140, 140, 90);
+    palmOk.Down("touch", 5, 185, 145, 110);
+    Check(palmOk.ClusterQualified(120),
+          "trial cluster: spread fresh palm qualifies");
     // Close prompt audit: recoloured blank slide is a change.
     var recoloured = new List<PageEntry>
         { PageEntry.Blank(960, 540, "#FF112233") };
@@ -2446,8 +2480,8 @@ Check(InkDynamics.FingerPressure(0) == 0.5 &&
           "gestures: permanent target folded into hold journal");
     // 3+ erase rule unchanged by gesture work.
     Check(!PalmLogic.IsPalm(2, 40, false)
-          && PalmLogic.IsPalm(3, 40, false),
-          "gestures: 2 landing no erase, 3 erases at once");
+          && !PalmLogic.IsPalm(3, 40, false),
+          "trial2 gestures: count alone never erases");
 }
 
 // ----- v0.7.15 pen fringe + 2-finger rub -----
@@ -3259,16 +3293,16 @@ Check(CompassGesture.DecideRelease(
           && HardwareProfile.IsWeakHardware(0, 0, 0),
           "profile: unknown RAM/cores fail open to strong");
     // Weak: vector-only ink, Linear page, no shadow/animation.
-    Check(weak.InkSupersampleFactor(2) == 2.0
-          && weak.InkBitmapBudgetPixels == 6_000_000
+    Check(weak.InkSupersampleFactor(2) == 3.0
+          && weak.InkBitmapBudgetPixels == 12_000_000
           && InkSupersample.PlanFor(200, 40, 3.2, 2,
                  weak.InkSupersampleFactorCap).UseBitmap
-          && weak.InkSupersampleFactor(0) == 2.0,
-          "onepath: 2x supersample small budget on every tier");
+          && weak.InkSupersampleFactor(0) == 3.0,
+          "trial: 3x Tier2 supersample, small budget");
     Check(RenderPolicy.ScalingFor(2, interacting: false,
               weak.PageScalingAlwaysLinear) == PageScaling.HighQuality
           && RenderPolicy.ScalingFor(2, interacting: true,
-              weak.PageScalingAlwaysLinear) == PageScaling.Linear
+              weak.PageScalingAlwaysLinear) == PageScaling.HighQuality
           && !RenderPolicy.ToolbarShadowEnabled(2, weak.IsWeak)
           && !weak.ShadowsEnabled && !weak.AnimationsEnabled
           && weak.PrefetchNeighbors && weak.PrefetchNextPreviewOnly
@@ -3276,7 +3310,7 @@ Check(CompassGesture.DecideRelease(
           "audit: RAM-weak prefetch preview-only, quality same");
     Eq(RenderPolicy.CacheRenderAtScale(1.5, weak.ToolbarCacheMaxScale), 1,
        "weak: toolbar cache RenderAtScale capped at 1");
-    Check(weak.SupersampleUpgradeDelayMs == 800
+    Check(weak.SupersampleUpgradeDelayMs == 250
           && weak.SupersampleUpgradeBatch == 2
           && weak.AutosaveDelayMs == 1000 && weak.AutosaveMaxDelayMs == 6000
           && weak.ThumbnailMaxPerLoad == 300
@@ -3293,8 +3327,8 @@ Check(CompassGesture.DecideRelease(
           && !HardwareProfile.IsRamWeak(2, 0),
           "audit: MeasuredWeak honest, quality IsWeak stays false");
     // Strong: every pre-profile constant, verbatim.
-    Check(strong.InkSupersampleFactor(2) == 2.0
-          && strong.InkBitmapBudgetPixels == 6_000_000
+    Check(strong.InkSupersampleFactor(2) == 3.0
+          && strong.InkBitmapBudgetPixels == 12_000_000
           && !strong.PageScalingAlwaysLinear && !strong.ShadowsEnabled
           && !strong.AnimationsEnabled && strong.PrefetchNeighbors
           && strong.ToolbarCacheMaxScale == 1.0
@@ -3304,7 +3338,7 @@ Check(CompassGesture.DecideRelease(
           && strong.PageRenderMaxDpi == 300
           && strong.ThumbnailTargetWidthPx == 200
           && strong.ThumbnailMaxPerLoad == 300
-          && strong.SupersampleUpgradeDelayMs == 800
+          && strong.SupersampleUpgradeDelayMs == 250
           && strong.SupersampleUpgradeBatch == 2
           && strong.AutosaveDelayMs == 1000
           && strong.AutosaveMaxDelayMs == 6000
@@ -3320,7 +3354,7 @@ Check(CompassGesture.DecideRelease(
     var mid = HardwareProfile.For(2, 8 * GiB, 8);
     var mid86 = HardwareProfile.For(2, 16 * GiB, 20, isX86: true);
     Check(!mid.IsMid && !mid.IsWeak && mid.PageRenderMaxPixels == 8_000_000
-          && mid.InkSupersampleFactorCap == 2.0
+          && mid.InkSupersampleFactorCap == 3.0
           && mid.ThumbnailByteBudget == 48L * 1024 * 1024,
           "onepath: 8GB Tier2 same path, no mid mode");
     Check(!mid86.IsMid && mid86.GcHeapHardLimitBytes == GiB
@@ -3361,8 +3395,8 @@ Check(CompassGesture.DecideRelease(
        "erase budget NaN scale safe");
     Check(InkSupersample.EffectiveFactor(2, 1.0) == 1.0
           && InkSupersample.EffectiveFactor(2, 1.5) == 1.5
-          && InkSupersample.EffectiveFactor(2, double.NaN) == 2.0
-          && InkSupersample.EffectiveFactor(0, 3.0) == 2.0,
+          && InkSupersample.EffectiveFactor(2, double.NaN) == 3.0
+          && InkSupersample.EffectiveFactor(0, 3.0) == 3.0,
           "supersample effective factor = min(tier, cap), guarded");
     Check(weak.ShapePreviewImmediate && strong.ShapePreviewImmediate,
           "shape preview immediate on weak and strong, never deferred");
@@ -5458,6 +5492,24 @@ Check(new InkSettings { ThumbEraserEnabled = true,
           && committed.All(pt => double.IsFinite(pt.X)
                               && double.IsFinite(pt.Y)),
           "pen smoothness: committed stroke finite, never thinned away");
+    // Trial thinning: dense raw stroke stores far fewer points.
+    var denseRaw = Enumerable.Range(0, 400)
+        .Select(i => new InkPoint(i * 0.5, Math.Sin(i * 0.05) * 6, 0.55))
+        .ToList();
+    var denseStored = InkSmoothing.Smooth(denseRaw);
+    Check(denseStored.Count < denseRaw.Count / 2
+          && denseStored[0].X == denseRaw[0].X
+          && Math.Abs(denseStored[^1].X - denseRaw[^1].X) < 0.01,
+          "trial thinning: stored points halved+, endpoints exact");
+    // Trial erase coalesce: long straight fast swipe queues few.
+    var eq = new EraseWorkQueue();
+    for (int i = 0; i < 40; i++)
+        eq.EnqueueSegment(i * 56, 100, (i + 1) * 56, 100,
+                          radius: 20, partial: true);
+    int eqBefore = eq.Count;
+    eq.CoalesceBacklog();
+    Check(eqBefore <= 24 && eq.Count <= 8,
+          "trial erase queue: backlog coalesced, no 54-deep queue");
     Check(EraseWorkQueue.FrameBudgetMs <= 5
           && EraseBudgetPolicy.BudgetMs(500, true, 16.7) <= 5
           && EraseBudgetPolicy.BudgetMs(500, true, 33) <= 5,
@@ -6720,8 +6772,23 @@ Check(new InkSettings { ThumbEraserEnabled = true,
     Check(Math.Abs(ProtractorModule.AngleFromHandle(100,100,100,0))<0.01,"protractor: top handle angle 0");
     Check(Math.Abs(ProtractorModule.AngleFromHandle(100,100,200,100)-90)<0.01,"protractor: right handle angle 90");
     Check(ProtractorModule.NearHub(0,0,20,20) && !ProtractorModule.NearHub(0,0,40,0),"protractor: hub hit 30 DIP");
-    var cb=FullscreenTransitionModule.ClampBounds(182,182,1936,1048,0,0,1920,1080);
-    Check(cb.L>=0 && cb.T>=0 && cb.L+cb.W<=1920 && cb.T+cb.H<=1080,"fullscreen: exit bounds clamped on-screen");
+    // Trial7: position-only clamp never shrinks; a window
+    // wider than the work area pins to its left edge.
+    var cp=FullscreenTransitionModule.ClampPositionOnly(182,182,1936,1048,0,0,1920,1080);
+    Check(cp.L==0 && cp.T==32,"trial7: position-only clamp, size kept");
+    var cp2=FullscreenTransitionModule.ClampPositionOnly(-50,900,1000,700,0,0,1280,672);
+    Check(cp2.L==0 && cp2.T==0,"trial7: position clamp into work area");
+    var cp3=FullscreenTransitionModule.ClampPositionOnly(100,50,1000,600,0,0,1280,672);
+    Check(cp3.L==100 && cp3.T==50,"trial7: inside work area untouched");
+    // Trial7 startup ~92% work area, minimums respected.
+    var iw=FullscreenTransitionModule.InitialWindowSize(1280,672,900,560);
+    Check(Math.Abs(iw.W-1177.6)<0.01 && Math.Abs(iw.H-618.24)<0.01,"trial7: initial size 92% of work area");
+    var iw2=FullscreenTransitionModule.InitialWindowSize(800,500,900,560);
+    Check(iw2.W==800 && iw2.H==500,"trial7: initial size never exceeds small work area");
+    // Trial7 exclusion rect from both transformed corners
+    // (uiScale 0.62: 1000x100 glass -> 620x62 hole).
+    var tr=FullscreenTransitionModule.TransformedRect(100,500,720,562);
+    Check(tr.X==100 && tr.Y==500 && tr.W==620 && tr.H==62,"trial7: transformed rect both corners");
     var hlPts=Enumerable.Range(0,101).Select(i=>new InkPoint(i,0)).ToList();
     var hlDec=HighlighterModule.Decimate(hlPts,20);
     Check(hlDec.Count<40 && hlDec[0].X==0 && hlDec[^1].X==100,"highlighter: adaptive decimation keeps endpoints, one smooth geometry");
@@ -6832,9 +6899,9 @@ Check(new InkSettings { ThumbEraserEnabled = true,
 {
     // BoardFix: palm cluster on size-less 4K board (dipPerMm .67)
     double dpm=0.67;
-    var palm=new List<(double,double)>{(0,0),(20,5),(40,0),(25,18)};
-    Check(MultiTouchModule.PalmClusterIndices(palm,dpm).Length==4,
-        "boardfix: 4 close contacts cluster as palm");
+    var palm=new List<(double,double)>{(0,0),(36,6),(72,0),(36,18),(36,36),(72,38)};
+    Check(MultiTouchModule.PalmClusterIndices(palm,dpm).Length==6,
+        "trial2: dense large cluster is palm");
     var teachers=new List<(double,double)>{(0,0),(400,0),(800,10)};
     Check(MultiTouchModule.PalmClusterIndices(teachers,dpm).Length==0,
         "boardfix: far apart teachers never cluster");
@@ -6872,11 +6939,66 @@ Check(new InkSettings { ThumbEraserEnabled = true,
           && !AdaptiveBoardPolicy.IsStrokeJump(10,0,0.67),
         "onepath: teleport jump splits, normal move joins");
 }
-Check(!PalmLogic.TwoFingerRubQualified(0,0,0,0,100,0,0,0)
-      && PalmLogic.RubContactCount == 3
-      && !PalmLogic.IsCandidate(2, 40, ToolKind.Highlighter)
-      && PalmLogic.IsCandidate(4, 40, ToolKind.Pen),
-      "palm-cluster: two never, 3+ cluster erases");
+{
+    // Trial2 area/gap palm: count alone never erases.
+    double dpm2=0.9;
+    var threeFingers=new List<(double,double)>{(0,0),(27,2),(54,0)};
+    var threeWide=new List<(double,double)>{(0,0),(55,0),(110,0)};
+    var fiveFingers=new List<(double,double)>{(0,10),(25,0),(50,5),(75,0),(100,12),(50,35)};
+    var sideHand=new List<(double,double)>{(0,0),(30,6),(60,2),(90,8),(115,20),(60,28)};
+    var twoOnly=new List<(double,double)>{(0,0),(90,40)};
+    Check(!PalmLogic.ClusterIsPalm(threeFingers,dpm2)
+          && !PalmLogic.ClusterIsPalm(threeWide,dpm2)
+          && !PalmLogic.ClusterIsPalm(twoOnly,dpm2)
+          && PalmLogic.ClusterIsPalm(fiveFingers,dpm2)
+          && PalmLogic.ClusterIsPalm(sideHand,dpm2)
+          && !PalmLogic.IsPalm(5,40,false),
+        "trial2 palm: area/gap decides, finger count never");
+    var pm=new PalmGestureMachine();
+    Check(pm.Observe(ToolKind.Pen,3,40,false,0,0)==PalmPhase.Candidate
+          && pm.Observe(ToolKind.Pen,5,40,false,0,0,true)==PalmPhase.Erasing
+          && pm.Observe(ToolKind.Pen,2,40,false,0,0)==PalmPhase.Erasing
+          && pm.Observe(ToolKind.Pen,1,40,false,0,0)==PalmPhase.Idle,
+        "trial2 palm: hysteresis until lift, pen returns");
+}
+{
+    // Trial3 mouse-hop: promoted mouse reaches each new finger
+    // first (board log 00:00:30). Cluster must still grow to 5.
+    var hop=new InkPointerTracker();
+    hop.Down("stylus",15,1127,333,0);
+    hop.Down("mouse",0,1127,333,1);          // alias of finger1
+    hop.Move("mouse",0,1147,354,2);          // hop to finger2
+    hop.Down("stylus",18,1147,354,3);        // aliases synthetic
+    hop.Move("mouse",0,1060,366,4);          // hop to finger3
+    hop.Down("stylus",19,1060,366,5);
+    hop.Move("mouse",0,1096,333,6);
+    hop.Down("stylus",21,1096,333,7);
+    hop.Move("mouse",0,1151,391,8);
+    hop.Down("stylus",23,1151,391,9);
+    Check(hop.Count==5 && hop.ClusterQualified(10),
+        "trial3 palm: mouse hop cannot swallow cluster fingers");
+    hop.Up("mouse",0);
+    Check(hop.Count>=4,
+        "trial3 palm: mouse alias lift keeps held hand");
+    // Two fingers + mouse alternating invents no third finger.
+    var two=new InkPointerTracker();
+    two.Down("stylus",1,100,100,0);
+    two.Down("mouse",0,100,100,1);
+    two.Move("mouse",0,220,120,2);
+    two.Down("stylus",2,220,120,3);
+    two.Move("mouse",0,100,100,4);
+    two.Move("mouse",0,220,120,5);
+    Check(two.Count==2 && !two.ClusterQualified(6),
+        "trial3 palm: two fingers stay two, never erase");
+    // Board-real spans from trial2 log (DIP, dpm 0.9).
+    var board5=new List<(double,double)>
+        {(1127,333),(1147,354),(1060,366),(1096,333),(1151,391)};
+    var side4=new List<(double,double)>
+        {(0,0),(28,10),(55,4),(82,16)};
+    Check(PalmLogic.ClusterIsPalm(board5,0.9)
+          && PalmLogic.ClusterIsPalm(side4,0.9),
+        "trial3 palm: board span hand and side-of-hand qualify");
+}
 Check(PerfPolicy.ToolPressDuplicateWindowMs <= 200,
       "tool press: dedupe window short, genuine re-tap applies");
 
@@ -6924,9 +7046,10 @@ Check(PerfPolicy.ToolPressDuplicateWindowMs <= 200,
     Check(TesterFixModule.PointInRect(50, 50, 0, 40, 100, 30)
           && !TesterFixModule.PointInRect(50, 20, 0, 40, 100, 30),
         "testerfix toolbar: canvas input guard rect");
-    Check(PerfPolicy.ToolClickShouldApply(true, 200, true)
-          && !PerfPolicy.ToolClickShouldApply(true, 200, false),
-        "testerfix toolbar: dedupe never eats genuine re-tap click");
+    Check(!PerfPolicy.ToolClickShouldApply(true, 200)
+          && !PerfPolicy.ToolClickShouldApply(true, 699)
+          && PerfPolicy.ToolClickShouldApply(true, 701),
+        "trial: deduped twin never re-arms release click (one tap, one apply)");
     // TesterFix 3: front colour recolour vs pen-select.
     var inkKinds = new List<ShapeKind>{ ShapeKind.Freehand };
     Check(TesterFixModule.FrontColour(true, true, ToolKind.Select, inkKinds)
@@ -7344,16 +7467,98 @@ Check(ResourceModule.ThemeDictionaryUri
         "inkworker: job failure delivered as error, worker survives");
 }
 
+// ContactSizeLogic (trial4, Note method): native contact
+// axes convert to DIP; one merged palm point over the Note
+// thresholds (smaller>54, larger>81, either orientation) is
+// palm; fingertip/unknown never; young stroke may convert,
+// established writer never.
+{
+    Check(Math.Abs(ContactSizeLogic.TouchHundredthsMmToDip(
+              6000, 1.5) - 90) < 0.001
+          && ContactSizeLogic.TouchHundredthsMmToDip(0, 1.5) == 0
+          && ContactSizeLogic.TouchHundredthsMmToDip(
+              6000, 0) == 0,
+        "contactsize: WM_TOUCH hundredths-mm to DIP");
+    Check(Math.Abs(ContactSizeLogic.PointerPxToDip(
+              270, 1.0 / 3) - 90) < 0.001
+          && ContactSizeLogic.PointerPxToDip(0, 0.5) == 0,
+        "contactsize: WM_POINTER px to DIP");
+    Check(ContactSizeLogic.IsBigSingleContact(60, 100)
+          && ContactSizeLogic.IsBigSingleContact(100, 60)
+          && !ContactSizeLogic.IsBigSingleContact(54, 200)
+          && !ContactSizeLogic.IsBigSingleContact(60, 81)
+          && !ContactSizeLogic.IsBigSingleContact(20, 25)
+          && !ContactSizeLogic.IsBigSingleContact(0, 0)
+          && !ContactSizeLogic.IsBigSingleContact(90, 0),
+        "contactsize: big single contact, orientation-free");
+    Check(ContactSizeLogic.MayConvertStroke(false, 99999)
+          && ContactSizeLogic.MayConvertStroke(true, 300)
+          && !ContactSizeLogic.MayConvertStroke(true, 5000),
+        "contactsize: young stroke converts, established never");
+    // Trial6 HID 58-byte decode (trial5 log values).
+    static byte[] Hid58(byte flags, int w, int h)
+    {
+        var r = new byte[58];
+        r[0] = 0x02; r[1] = flags;
+        r[7] = (byte)w; r[8] = (byte)(w >> 8);
+        r[9] = (byte)h; r[10] = (byte)(h >> 8);
+        return r;
+    }
+    Check(HidReportSizeLogic.TryDecode(
+              Hid58(0x07, 70, 70), out var finger)
+          && finger.Width == 70 && !finger.IsPalmSize
+          && finger.TipDown,
+        "hid58: finger 70x70 flags07 tip, not palm");
+    Check(HidReportSizeLogic.TryDecode(
+              Hid58(0x04, 110, 110), out var palm)
+          && palm.IsPalmSize && !palm.TipDown,
+        "hid58: palm 110x110 flags04, palm size");
+    Check(!HidReportSizeLogic.TryDecode(
+              new byte[57], out _)
+          && !HidReportSizeLogic.TryDecode(
+              Hid58(0x07, 0, 0), out _),
+        "hid58: wrong length / zero size rejected");
+    var hidTracker = new RawPalmTracker();
+    Check(hidTracker.ObserveDecoded(true, 1000).Changed
+          && hidTracker.PalmActive
+          && !hidTracker.ObserveDecoded(false, 1100).Changed
+          && hidTracker.PalmActive
+          && hidTracker.ObserveDecoded(false, 1200).Changed
+          && !hidTracker.PalmActive,
+        "hid58: decoded palm hysteresis on/off");
+    // Trial7 FreshPositions: 150 ms window, synthetic
+    // mouse-split entries excluded, held-hand fallback is
+    // the latest real pointer only.
+    var freshTr = new InkPointerTracker();
+    freshTr.Down("stylus", 1, 100, 100, 1000);
+    freshTr.Down("stylus", 2, 300, 100, 1000);
+    var freshNow = freshTr.FreshPositions(1100);
+    Check(freshNow.Count == 2,
+        "trial7: fresh positions inside 150ms window");
+    var freshLater = freshTr.FreshPositions(5000);
+    Check(freshLater.Count == 1,
+        "trial7: stale centroid falls back to latest real pointer only");
+}
+
 // PalmFormula (2026-12-27): thresholds only in their own
 // path, single-owner OFF, safe two-writer ON.
 {
     Check(PalmFormulaModule.IsBigTouch(
-              PalmFormulaPath.IrRaw, 301, 10)
+              PalmFormulaPath.IrRaw, 268, 160)
           && PalmFormulaModule.IsBigTouch(
-              PalmFormulaPath.IrRaw, 10, 301)
+              PalmFormulaPath.IrRaw, 88, 289)
           && !PalmFormulaModule.IsBigTouch(
-              PalmFormulaPath.IrRaw, 300, 300),
-        "palmformula: IR width or height >300 is palm");
+              PalmFormulaPath.IrRaw, 110, 110)
+          && PalmFormulaModule.IsBigTouch(
+              PalmFormulaPath.IrRaw, 200, 34)
+          && !PalmFormulaModule.IsBigTouch(
+              PalmFormulaPath.IrRaw, 150, 150),
+        "palmformula: IR either axis >150 palm (fist/grip/left), finger no");
+    Check(RawHidPalmLogic.IsLandingStroke(900, 40)
+          && !RawHidPalmLogic.IsLandingStroke(900, 400)
+          && RawHidPalmLogic.IsLandingStroke(300, 400)
+          && !RawHidPalmLogic.IsLandingStroke(3000, 40),
+        "trial11: near-landing stroke discards to 2s, far/old commits");
     Check(PalmFormulaModule.IsBigTouch(
               PalmFormulaPath.CapacitiveRaw, 159, 10)
           && !PalmFormulaModule.IsBigTouch(
@@ -7372,7 +7577,8 @@ Check(ResourceModule.ThemeDictionaryUri
               PalmFormulaPath.Wpf, 0, 0),
         "palmformula: unknown raw / no width never erases");
     var flags = PalmFormulaModule.RawThresholdFlags(200, 10);
-    Check(!flags.OverIr && flags.OverCapacitive,
+    Check(flags.OverIr && flags.OverCapacitive
+          && !PalmFormulaModule.RawThresholdFlags(110, 110).OverIr,
         "palmformula: raw flags separate IR from capacitive");
     Check(PalmFormulaModule.EraserCursorWidth == 90
           && PalmFormulaModule.EraserCursorHeight == 135,
@@ -7485,33 +7691,61 @@ Check(ResourceModule.ThemeDictionaryUri
               == BoardKind.Unknown
           && RawHidPalmLogic.ObservedKindHint(301)
               == BoardKind.Ir
-          && RawHidPalmLogic.ObservedKindHint(300)
+          && RawHidPalmLogic.ObservedKindHint(150)
               == BoardKind.Unknown,
         "audit: observed max cannot flip board kind");
-    Check(!RawHidPalmLogic.MayDriveEraser(
+    Check(RawHidPalmLogic.MayDriveEraser(
               BoardTypeMode.Auto, BoardKind.Ir, false)
-          && !RawHidPalmLogic.MayDriveEraser(
+          && RawHidPalmLogic.MayDriveEraser(
               BoardTypeMode.Auto, BoardKind.Capacitive, false)
+          && !RawHidPalmLogic.MayDriveEraser(
+              BoardTypeMode.Auto, BoardKind.Unknown, false)
           && RawHidPalmLogic.MayDriveEraser(
               BoardTypeMode.Ir, BoardKind.Ir, false)
           && RawHidPalmLogic.MayDriveEraser(
               BoardTypeMode.Capacitive,
               BoardKind.Capacitive, false)
-          && !RawHidPalmLogic.MayDriveEraser(
+          && RawHidPalmLogic.MayDriveEraser(
               BoardTypeMode.Ir, BoardKind.Ir,
               multiTouchActive: true)
           && !RawHidPalmLogic.MayDriveEraser(
               BoardTypeMode.Ir, BoardKind.Unknown, false),
-        "audit: Auto log-only, explicit drives, multitouch gated");
-    Check(RawHidPalmLogic.StrokeActionOnRawPalm(true, false)
+        "trial: Auto auto-detect drives, multitouch does not gate palm");
+    // Trial7: young landing stroke discarded on raw palm
+    // convert; established ink commits, never cancelled.
+    Check(RawHidPalmLogic.StrokeActionOnRawPalm(
+              true, false, strokeAgeMs: 100)
+              == RawHidPalmLogic.RawPalmStrokeAction
+                  .DiscardTouchStroke
+          && RawHidPalmLogic.StrokeActionOnRawPalm(
+              false, true, strokeAgeMs: 100)
+              == RawHidPalmLogic.RawPalmStrokeAction
+                  .DiscardDragStroke
+          && RawHidPalmLogic.StrokeActionOnRawPalm(
+              true, false, strokeAgeMs: 2000)
               == RawHidPalmLogic.RawPalmStrokeAction
                   .CommitTouchStroke
-          && RawHidPalmLogic.StrokeActionOnRawPalm(false, true)
+          && RawHidPalmLogic.StrokeActionOnRawPalm(
+              false, true, strokeAgeMs: 2000)
               == RawHidPalmLogic.RawPalmStrokeAction
                   .CommitDragStroke
-          && RawHidPalmLogic.StrokeActionOnRawPalm(false, false)
+          && RawHidPalmLogic.StrokeActionOnRawPalm(
+              false, false, strokeAgeMs: 100)
               == RawHidPalmLogic.RawPalmStrokeAction.None,
-        "audit: raw palm commits young stroke, never cancels");
+        "trial7: raw palm discards young landing stroke, commits established");
+    // Trial7: cluster trigger only as no-size fallback.
+    Check(RawHidPalmLogic.ClusterTriggerAllowed(
+              hidSizeDrivesEraser: false)
+          && !RawHidPalmLogic.ClusterTriggerAllowed(
+              hidSizeDrivesEraser: true),
+        "trial7: HID size drives = cluster inert, single big contact only");
+    // Trial7: EMA centroid step.
+    var ema1 = PalmLogic.SmoothCentroid(0, 0, 100, 50);
+    Check(Math.Abs(ema1.X - 75) < 0.001
+          && Math.Abs(ema1.Y - 37.5) < 0.001
+          && PalmLogic.SmoothCentroid(10, 10, 10, 10)
+              == (10.0, 10.0),
+        "trial9: palm centroid EMA 0.75 toward raw centre (tighter tracking)");
     Check(RawHidPalmLogic.IsReportBufferValid(100, 24, 16, 4)
           && !RawHidPalmLogic.IsReportBufferValid(90, 24, 16, 4)
           && !RawHidPalmLogic.IsReportBufferValid(
@@ -7552,10 +7786,11 @@ Check(ResourceModule.ThemeDictionaryUri
               == "unknown",
         "rawpalm: uncertain board never raw-erases (fallback)");
     // Thresholds in their own family + cursor constants.
-    Check(RawHidPalmLogic.IsPalm(BoardKind.Ir, 301, 10)
-          && RawHidPalmLogic.IsPalm(BoardKind.Ir, 10, 301)
-          && !RawHidPalmLogic.IsPalm(BoardKind.Ir, 300, 300)
-          && !RawHidPalmLogic.IsPalm(BoardKind.Ir, 200, 200)
+    Check(RawHidPalmLogic.IsPalm(BoardKind.Ir, 268, 160)
+          && RawHidPalmLogic.IsPalm(BoardKind.Ir, 88, 289)
+          && RawHidPalmLogic.IsPalm(BoardKind.Ir, 200, 34)
+          && !RawHidPalmLogic.IsPalm(BoardKind.Ir, 150, 150)
+          && !RawHidPalmLogic.IsPalm(BoardKind.Ir, 110, 110)
           && RawHidPalmLogic.IsPalm(
               BoardKind.Capacitive, 159, 10)
           && !RawHidPalmLogic.IsPalm(
@@ -7563,7 +7798,7 @@ Check(ResourceModule.ThemeDictionaryUri
           && !RawHidPalmLogic.IsPalm(BoardKind.Ir, 0, 0)
           && RawHidPalmLogic.EraserCursorWidth == 90
           && RawHidPalmLogic.EraserCursorHeight == 135,
-        "rawpalm: IR >300, capacitive >158, cursor 90x135");
+        "rawpalm: IR >150, capacitive >158, cursor 90x135");
 
     // Tracker: on at first palm report, repeat no change,
     // one below-threshold flicker keeps palm, second ends.
@@ -7933,15 +8168,15 @@ Check(ResourceModule.ThemeDictionaryUri
             now.AddMinutes(-ageMinutes), distance, pinned);
 
     // Clear budgets, one path on every PC.
-    Check(CacheCleanupLogic.PageBudget.MaxBytes == 128 * CacheCleanupLogic.MiB
-          && CacheCleanupLogic.PageBudget.MaxCount == 5
-          && CacheCleanupLogic.PreviewBudget.MaxBytes == 32 * CacheCleanupLogic.MiB
-          && CacheCleanupLogic.PreviewBudget.MaxCount == 4
-          && CacheCleanupLogic.ThumbnailBudget.MaxBytes == 48 * CacheCleanupLogic.MiB
-          && CacheCleanupLogic.ThumbnailBudget.MaxCount == 300
+    Check(CacheCleanupLogic.PageBudget.MaxBytes == 64 * CacheCleanupLogic.MiB
+          && CacheCleanupLogic.PageBudget.MaxCount == 3
+          && CacheCleanupLogic.PreviewBudget.MaxBytes == 16 * CacheCleanupLogic.MiB
+          && CacheCleanupLogic.PreviewBudget.MaxCount == 2
+          && CacheCleanupLogic.ThumbnailBudget.MaxBytes == 24 * CacheCleanupLogic.MiB
+          && CacheCleanupLogic.ThumbnailBudget.MaxCount == 150
           && CacheCleanupLogic.DiskPptxBudget.MaxBytes == 512 * CacheCleanupLogic.MiB
           && CacheCleanupLogic.DiskPptxBudget.MaxCount == 20
-          && CacheCleanupLogic.TimerIntervalMs == 60_000
+          && CacheCleanupLogic.TimerIntervalMs == 30_000
           && CacheCleanupLogic.BitmapBytes(100, 50) == 20_000
           && CacheCleanupLogic.BitmapBytes(0, 50) == 0,
         "cache: clear byte/count budgets + 60s timer");
@@ -8417,23 +8652,18 @@ Check(ResourceModule.ThemeDictionaryUri
 
 // ----- D3D ink surface policy + geometry -----
 {
-    Check(D3DInkLogic.Decide(false, 2, false, false).Mode
-              == D3DInkLogic.InkSurfaceMode.Wpf
-          && D3DInkLogic.Decide(false, 2, false, false).Reason
-              == D3DInkLogic.FallbackReason.DisabledInSettings,
-        "d3d: default off stays on proven WPF path");
-    Check(D3DInkLogic.Decide(true, 2, false, false).Mode
+    Check(D3DInkLogic.Decide(false, 0, false, false).Mode
+              == D3DInkLogic.InkSurfaceMode.D3D
+          && D3DInkLogic.Decide(true, 2, false, false).Mode
               == D3DInkLogic.InkSurfaceMode.D3D,
-        "d3d: enabled + hardware tier uses D3D layer");
-    Check(D3DInkLogic.Decide(true, 0, false, false).Reason
-              == D3DInkLogic.FallbackReason.SoftwareRenderTier
-          && D3DInkLogic.Decide(true, 2, true, false).Reason
+        "trial3 d3d: fixed path every PC, no option no tier");
+    Check(D3DInkLogic.Decide(true, 2, true, false).Reason
               == D3DInkLogic.FallbackReason.DeviceFailed
           && D3DInkLogic.Decide(true, 2, false, true).Reason
               == D3DInkLogic.FallbackReason.MultiTouchWriters
           && D3DInkLogic.Decide(true, 2, false, false, true).Reason
               == D3DInkLogic.FallbackReason.ScreenOverlay,
-        "d3d: tier0/device-loss/multitouch/screen fall back");
+        "d3d: device-loss/multitouch/screen fall back");
     var (pw, ph, eff) = D3DInkLogic.SurfaceSize(1280, 720, 3.0);
     Check(pw == 3840 && ph == 2160 && Math.Abs(eff - 3) < 1e-9,
         "d3d: 4K board surface at full DPI scale");
@@ -8454,6 +8684,36 @@ Check(ResourceModule.ThemeDictionaryUri
               new List<(double, double)> { (0, 4), (1, 4) })
               .Count == 0,
         "d3d: degenerate ribbon draws nothing");
+    // Trial7 centre-ramp feather: 1px total centred on
+    // the edge — alpha 0 at edge+0.5px, 255 at edge-0.5px,
+    // core shrunk 0.5px inside (scale 3: 0.5px = 1/6 DIP).
+    var feathered = D3DInkLogic.FeatheredRibbon(
+        new List<(double, double)> { (0, 0), (30, 0) },
+        new List<(double, double)> { (0, 4), (30, 4) },
+        scale: 3.0);
+    Check(feathered.Count == 3
+          && feathered[0][0].Alpha == 0
+          && feathered[0][1].Alpha == 255
+          && feathered[1].All(v => v.Alpha == 255)
+          && feathered[2][0].Alpha == 255
+          && feathered[2][1].Alpha == 0
+          && Math.Abs(feathered[0][0].Y - (-0.5 / 3)) < 0.01
+          && Math.Abs(feathered[0][1].Y - (0.5 / 3)) < 0.01
+          && Math.Abs(feathered[1][0].Y - (0.5 / 3)) < 0.01
+          && Math.Abs(feathered[1][1].Y - (4 - 0.5 / 3)) < 0.01
+          && Math.Abs(feathered[2][0].Y - (4 - 0.5 / 3)) < 0.01
+          && Math.Abs(feathered[2][1].Y - (4 + 0.5 / 3)) < 0.01
+          && D3DInkLogic.FeatherPx == 1.0,
+        "trial7 d3d: centre-ramp feather 255@-0.5px 0@+0.5px, core shrunk");
+    var ring = D3DInkLogic.FeatheredCapRing(10, 10, 5);
+    Check(ring.Count > 24 && ring[0].Alpha == 255
+          && ring[1].Alpha == 0
+          && Math.Abs(ring[0].X - 14.5) < 1e-9
+          && Math.Abs(ring[1].X - 15.5) < 1e-9,
+        "trial7 d3d: cap centre ramp radius-0.5..+0.5px");
+    // Trial7: one simplify tolerance, one unit.
+    Check(InkGeometry.EdgeSimplifyTolerancePt == 0.03,
+        "trial7: edge simplify tolerance 0.03 page-pt live+committed");
     var fan = D3DInkLogic.CapFan(10, 10, 5);
     Check(fan.Count > 13 && fan[0] == (10, 10)
           && Math.Abs(fan[1].X - 15) < 1e-9,
@@ -8816,6 +9076,197 @@ Check(enabledFeats.Count == 1 && enabledFeats[0].Id == "mod.alpha",
     Check(constructions == 1
           && resolved.All(r => ReferenceEquals(r, resolved[0])),
         "audit: registry per-slot Lazy, one construction");
+}
+
+// Trial20 regression: ZoomLabel was removed from the dock in
+// trial15, so ApplyFit (fullscreen enter/exit refit) must guard
+// it; the unguarded write threw NullReferenceException on the
+// board at 21:10:46 (enter) and 21:12:30 (exit). Source scan,
+// since MainWindow cannot instantiate headless.
+{
+    string? dir = Directory.GetCurrentDirectory();
+    string? src = null;
+    for (int i = 0; i < 8 && dir != null; i++)
+    {
+        string candidate = Path.Combine(dir, "MainWindow.xaml.cs");
+        if (File.Exists(candidate)) { src = File.ReadAllText(candidate); break; }
+        dir = Directory.GetParent(dir)?.FullName;
+    }
+    Check(src != null, "trial20: MainWindow source found for ApplyFit guard scan");
+    if (src != null)
+    {
+        int start = src.IndexOf("private void ApplyFit", StringComparison.Ordinal);
+        int end = start >= 0
+            ? src.IndexOf("private void FitWidth_Click", start, StringComparison.Ordinal)
+            : -1;
+        string body = start >= 0 && end > start
+            ? src[start..end] : "";
+        Check(body.Contains("if (ZoomLabel != null)"),
+            "trial20: ApplyFit guards removed ZoomLabel");
+        Check(!body.Contains("\n        ZoomLabel.Text"),
+            "trial20: ApplyFit has no unguarded ZoomLabel write");
+        Check(body.Contains("Canvas == null"),
+            "trial20: ApplyFit guards Canvas");
+    }
+}
+
+// Trial21: pen popover compact + colour wheel back, no
+// Pen/Highlighter text toggle; custom textures change the ink
+// profile; stamp pen lays a sticker trail spaced by size.
+{
+    // Texture kinds map to distinct deterministic profiles.
+    var grain = new Stroke { Pen = PenType.Texture, Texture = TextureKind.Grain };
+    var chalk = new Stroke { Pen = PenType.Texture, Texture = TextureKind.Chalk };
+    var canvasT = new Stroke { Pen = PenType.Texture, Texture = TextureKind.Canvas };
+    var rough = new Stroke { Pen = PenType.Texture, Texture = TextureKind.Rough };
+    Check(grain.Profile == InkProfile.Texture
+          && chalk.Profile == InkProfile.TextureChalk
+          && canvasT.Profile == InkProfile.TextureCanvas
+          && rough.Profile == InkProfile.TextureRough,
+        "trial21: texture kinds map to distinct profiles");
+    double hwGrain = InkGeometry.HalfWidthAt(6, 0.5, InkProfile.Texture, 10, 100);
+    double hwChalk = InkGeometry.HalfWidthAt(6, 0.5, InkProfile.TextureChalk, 10, 100);
+    Check(Math.Abs(hwGrain - hwChalk) > 0.05
+          && hwGrain > 0 && hwChalk > 0,
+        "trial21: chalk grain writes differently from grain");
+    Check(chalk.Clone().Texture == TextureKind.Chalk
+          && chalk.CloneShell().Texture == TextureKind.Chalk,
+        "trial21: texture kind survives clone");
+    // Stamp trail spacing: clamped, grows with stamp size.
+    double spSmall = StampLaserToolModule.TrailSpacingDip(4, 1);
+    double spBig = StampLaserToolModule.TrailSpacingDip(40, 1);
+    Check(spSmall >= 18 && spBig > spSmall && spBig <= 96,
+        "trial21: stamp trail spacing clamped and size-aware");
+    Check(!StampLaserToolModule.ShouldTrailPlace(100, 100, 110, 100, spBig)
+          && StampLaserToolModule.ShouldTrailPlace(100, 100, 100 + spBig, 100, spBig),
+        "trial21: stamp trail places only past spacing");
+    // Source scan: wheel restored, toggle text gone.
+    string? dir = Directory.GetCurrentDirectory();
+    string? xaml = null;
+    for (int i = 0; i < 8 && dir != null; i++)
+    {
+        string candidate = Path.Combine(dir, "MainWindow.xaml");
+        if (File.Exists(candidate)) { xaml = File.ReadAllText(candidate); break; }
+        dir = Directory.GetParent(dir)?.FullName;
+    }
+    Check(xaml != null, "trial21: MainWindow.xaml found for popover scan");
+    if (xaml != null)
+    {
+        int start = xaml.IndexOf("x:Name=\"PenPop\"", StringComparison.Ordinal);
+        int end = start >= 0
+            ? xaml.IndexOf("x:Name=\"HighlighterPop\"", start, StringComparison.Ordinal)
+            : -1;
+        string pop = start >= 0 && end > start ? xaml[start..end] : "";
+        Check(pop.Contains("ColorWheelControl"),
+            "trial21: colour wheel panel back in Pen popover");
+        Check(!pop.Contains("PenModePenBtn") && !pop.Contains("PenModeHighlighterBtn"),
+            "trial21: no Pen/Highlighter text toggle in Pen popover");
+        Check(pop.Contains("TexturePanel") && pop.Contains("StampPanel"),
+            "trial21: texture + stamp sub-panels in Pen popover");
+    }
+}
+
+// Trial22: Note pen popover, rubber band, theme dock.
+{
+    Check(StampGeometry.All.Contains(StampKind.Smile)
+          && StampGeometry.All.Contains(StampKind.Sad)
+          && StampGeometry.All.Contains(StampKind.Flag)
+          && StampGeometry.Outline(StampKind.Smile).Count >= 3
+          && StampGeometry.Outline(StampKind.Flag).Count >= 2,
+        "trial22: sticker grid has smile/sad/flag");
+    var dots = new Stroke { Pen = PenType.Texture,
+        Texture = TextureKind.Dots };
+    Check(dots.Profile == InkProfile.TextureDots
+          && dots.Clone().Texture == TextureKind.Dots,
+        "trial22: dots texture profile + clone");
+    var dotted = new Stroke { Kind = ShapeKind.DottedRubberBand,
+        Width = 3, Points = { new(0,0), new(100,0),
+            new(100,100), new(0,100) } };
+    var segs = ShapeGeometry.Segments(dotted);
+    Check(segs.Count > 12
+          && segs.All(sg => Math.Sqrt((sg.X2-sg.X1)*(sg.X2-sg.X1)
+              + (sg.Y2-sg.Y1)*(sg.Y2-sg.Y1)) < 10),
+        "trial22: dotted rubber band = dotted closed loop");
+    Check(ThemeModule.Palette(false)["DockBrush"] == "#EFF4FA"
+          && ThemeModule.Palette(true)["DockBrush"] == "#16213A"
+          && ThemeModule.Palette(false)["PanelBrush"]
+             != ThemeModule.Palette(true)["PanelBrush"],
+        "trial22: dock/popover palette follows theme");
+    string? dir = Directory.GetCurrentDirectory();
+    string? xaml = null;
+    for (int i = 0; i < 8 && dir != null; i++)
+    {
+        string candidate = Path.Combine(dir, "MainWindow.xaml");
+        if (File.Exists(candidate))
+        { xaml = File.ReadAllText(candidate); break; }
+        dir = Directory.GetParent(dir)?.FullName;
+    }
+    Check(xaml != null && xaml.Contains("PenPopTitle")
+          && xaml.Contains("PenPresetPanel")
+          && xaml.Contains("FillPop")
+          && xaml.Contains("DynamicResource DockBrush"),
+        "trial22: pen title/12-colour/fill pop/theme dock in XAML");
+}
+
+
+// Trial23: wide Note pen popover, big icons, no clipped labels.
+{
+    string? dir = Directory.GetCurrentDirectory();
+    string? xaml = null; string? toolbar = null;
+    for (int i = 0; i < 8 && dir != null; i++)
+    {
+        string c = Path.Combine(dir, "MainWindow.xaml");
+        if (File.Exists(c)) { xaml = File.ReadAllText(c);
+            toolbar = File.ReadAllText(Path.Combine(dir,
+                "MainWindow.Toolbar.cs")); break; }
+        dir = Directory.GetParent(dir)?.FullName;
+    }
+    Check(xaml != null && xaml.Contains("Width=\"840\"")
+          && xaml.Contains("#0B0B0D")
+          && xaml.Contains("PenPopTitle"),
+        "trial23: wide popover + black title bar");
+    Check(toolbar != null
+          && toolbar.Contains("Width = 54, Height = 96")
+          && !toolbar.Contains("content.Children.Add(MakePenSample(type))"),
+        "trial23: big pen icons, wave sample gone");
+    Check(toolbar != null
+          && toolbar.Contains("PenPopTitle.Text = \"Highlighter\"")
+          && toolbar.Contains("PenPopTitle.Text = \"Laser Pen\""),
+        "trial23: title shows clicked pen name");
+}
+
+// Trial24: window clamp/maximize + texture marks, no fill.
+{
+    Check(!FullscreenTransitionModule.ShouldClampPosition(
+              100, 100, 1200, 700, 0, 0, 1920, 1040),
+          "trial24: window on monitor not clamped (no shake)");
+    Check(!FullscreenTransitionModule.ShouldClampPosition(
+              1500, 100, 1200, 700, 0, 0, 1920, 1040),
+          "trial24: monitor straddle not clamped");
+    Check(FullscreenTransitionModule.ShouldClampPosition(
+              5000, 100, 1200, 700, 0, 0, 1920, 1040),
+          "trial24: mostly offscreen window clamped");
+    Check(FullscreenTransitionModule.MaximizedNeedsFix(
+              960, 1040, 1920, 1040)
+          && !FullscreenTransitionModule.MaximizedNeedsFix(
+              1920, 1040, 1920, 1040),
+          "trial24: half-screen maximize detected, full ok");
+    var pts = new List<InkPoint>();
+    for (int i = 0; i <= 40; i++)
+        pts.Add(new InkPoint { X = i * 5, Y = 50, P = 0.6 });
+    var grain = InkGeometry.TextureMarks(pts, 6, InkProfile.Texture);
+    var grain2 = InkGeometry.TextureMarks(pts, 6, InkProfile.Texture);
+    var dots = InkGeometry.TextureMarks(pts, 6, InkProfile.TextureDots);
+    var rough = InkGeometry.TextureMarks(pts, 6, InkProfile.TextureRough);
+    Check(grain.Count > 20 && grain.SequenceEqual(grain2),
+          "trial24: texture grain marks deterministic");
+    Check(dots.Count > 5 && dots.All(m => m.R > 0.8),
+          "trial24: dots texture big clear dots");
+    Check(rough.All(m => m.Length > 0),
+          "trial24: rough texture dashes, no solid fill");
+    Check(InkGeometry.IsTextureProfile(InkProfile.TextureChalk)
+          && !InkGeometry.IsTextureProfile(InkProfile.Hard),
+          "trial24: texture profile gate");
 }
 
 Console.WriteLine(failures == 0 ? "ALL PASS" : $"{failures} FAILURES");

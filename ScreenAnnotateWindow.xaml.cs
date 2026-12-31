@@ -385,7 +385,7 @@ public partial class ScreenAnnotateWindow : Window
             _inkPointers.Clear(); // missed-lift self-heal
         var ev = _inkPointers.Down(source, id, pos.X, pos.Y, NowMs);
         LogInkPointer($"inkPointerDown {source}:{id} ev={ev} pos={pos}");
-        if (_inkPointers.IsPalm)
+        if (_inkPointers.ClusterQualified(NowMs))
         {
             BeginInkPalm(alwaysDiscard: false);
             return true;
@@ -406,11 +406,10 @@ public partial class ScreenAnnotateWindow : Window
         if (_inkTwoFingerInert && !discardZigzag) return;
         LogInkPointer(
             $"twoFinger inert discardZigzag={discardZigzag}");
-        bool young = (DateTime.UtcNow - _strokeStartedUtc)
-                     .TotalMilliseconds < 1200;
+        // Two fingers never destroy writing (trial2).
         if (_touchDrawing || Ink.Current != null)
         {
-            if (discardZigzag || young) CancelTouchStroke();
+            if (discardZigzag) CancelTouchStroke();
             else { _touchDrawing = false; _touchDrawingId = null; EndInput(); }
         }
         if (_erasing) { CommitErase(); _erasing = false; }
@@ -430,16 +429,18 @@ public partial class ScreenAnnotateWindow : Window
         if (ev == InkPointerEvent.Split)
         {
             LogInkPointer($"inkPointerSplit {source}:{id}");
-            if (_inkPointers.IsPalm) BeginInkPalm(alwaysDiscard: true);
+            if (_inkPointers.ClusterQualified(NowMs)) BeginInkPalm(alwaysDiscard: true);
             else EnterTwoFingerInert(discardZigzag: true);
             return true;
         }
-        if (_inkPointers.IsPalm)
+        if (_inkPointers.ClusterQualified(NowMs))
         {
             if (_inkPalmActive) MovePalm();
             else BeginInkPalm(alwaysDiscard: false);
             return true;
         }
+        if (_inkPalmActive && _inkPointers.Count >= 2)
+        { MovePalm(); return true; } // hysteresis until lift
         if (_inkPointers.IsTwoFinger)
         {
             // Two fingers NEVER erase (2026-12-27).
@@ -460,7 +461,7 @@ public partial class ScreenAnnotateWindow : Window
             $"inkPointerUp {source}:{id} remaining={remaining}");
         if (_inkPalmActive)
         {
-            if (remaining < InkPointerTracker.PalmPointerCount)
+            if (remaining < 2)
             {
                 // Instant reset (v0.7.11, same as PageCanvas): no
                 // suppressed window after a rub.
@@ -547,11 +548,19 @@ public partial class ScreenAnnotateWindow : Window
             if (OverlayToolbar.Visibility == Visibility.Visible
                 && OverlayToolbar.ActualWidth > 0)
             {
+                // Trial7: both corners transformed (scaled
+                // origin + unscaled size = oversized hole).
                 var tl = OverlayToolbar.TranslatePoint(
                     new Point(0, 0), Ink);
-                rect = new Rect(tl.X, tl.Y,
-                    OverlayToolbar.ActualWidth,
-                    OverlayToolbar.ActualHeight);
+                var br = OverlayToolbar.TranslatePoint(
+                    new Point(OverlayToolbar.ActualWidth,
+                              OverlayToolbar.ActualHeight),
+                    Ink);
+                var (rx, ry, rw, rh) =
+                    FullscreenTransitionModule
+                        .TransformedRect(tl.X, tl.Y,
+                                         br.X, br.Y);
+                rect = new Rect(rx, ry, rw, rh);
             }
             if (rect == _lastOverlayExclusion) return;
             _lastOverlayExclusion = rect;
@@ -1425,7 +1434,7 @@ public partial class ScreenAnnotateWindow : Window
             TrackTouchRemove(e.TouchDevice.Id);
             if (_palmActive)
             {
-                if (_contacts.Count < PalmLogic.RubContactCount)
+                if (_contacts.Count < 2)
                     EndPalm();
                 else MovePalm();
             }
@@ -1439,7 +1448,7 @@ public partial class ScreenAnnotateWindow : Window
         if (_palmActive)
         {
             // Below 3 contacts hand erase ends; pen live again.
-            if (_contacts.Count < PalmLogic.RubContactCount)
+            if (_contacts.Count < 2)
                 EndPalm();
             else MovePalm();
             return;

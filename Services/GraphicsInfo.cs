@@ -56,8 +56,11 @@ public static class GraphicsInfo
             if (!OperatingSystem.IsWindows()) return (0, "non-windows");
             long best = 0;
             string bestSource = "unknown";
+            string lastError = "";
             void Consider(RegistryKey sub, string where)
             {
+              try
+              {
                 string adapter =
                     sub.GetValue("HardwareInformation.AdapterString")
                         as string
@@ -85,6 +88,13 @@ public static class GraphicsInfo
                                 ? $"[{adapter}]" : "");
                     }
                 }
+              }
+              catch (Exception ex)
+              {
+                // One bad adapter subkey must not kill the scan
+                // (trial fix: gpu=unknown registry-error).
+                lastError = $"{where}:{ex.GetType().Name}";
+              }
             }
             foreach (string classPath in new[]
                      { @"SYSTEM\CurrentControlSet\Control\Class\" +
@@ -98,6 +108,8 @@ public static class GraphicsInfo
                     ? "Video" : "DisplayClass";
                 foreach (string name in cls.GetSubKeyNames())
                 {
+                  try
+                  {
                     using var sub = cls.OpenSubKey(name);
                     if (sub == null) continue;
                     Consider(sub, where);
@@ -109,11 +121,22 @@ public static class GraphicsInfo
                         using var leaf = sub.OpenSubKey(child);
                         if (leaf != null) Consider(leaf, where);
                     }
+                  }
+                  catch (Exception ex)
+                  {
+                      lastError =
+                          $"{where}\\{name}:{ex.GetType().Name}";
+                  }
                 }
             }
+            if (best == 0 && lastError.Length > 0)
+                bestSource = $"unknown(lastError={lastError})";
             return (best, bestSource);
         }
-        catch { return (0, "registry-error"); }
+        catch (Exception ex)
+        {
+            return (0, $"registry-error:{ex.GetType().Name}");
+        }
     }
 
     /// <summary>Primary panel pixels + size + DPI scale at

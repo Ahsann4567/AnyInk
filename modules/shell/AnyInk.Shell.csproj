@@ -1,0 +1,29 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- AnyInk.Shell.dll (trial8): Note-layer separation.
+       EasiNote mould: Note.exe is a thin shell; window/
+       fullscreen/gesture mechanics live below Business/UI.
+       This assembly owns ONLY window/fullscreen mechanics
+       (guard, bounds pin, atomic bounds commit, redraw
+       suppression, OS-gesture blocking) behind
+       IWindowShellHost. No ink, no toolbar, no document. -->
+  <PropertyGroup>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <LangVersion>latest</LangVersion>
+    <AssemblyName>AnyInk.Shell</AssemblyName>
+    <RootNamespace>AhsAnnotate.Shell</RootNamespace>
+    <Product>AnyInk Shell module</Product>
+    <Authors>AhsAn (Ahsanul Haque)</Authors>
+    <Company>AhsAn</Company>
+    <Copyright>Copyright (c) 2026 AhsAn (Ahsanul Haque)</Copyright>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)' == 'Release'">
+    <DebugType>none</DebugType><DebugSymbols>false</DebugSymbols>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\platform\AnyInk.Platform.csproj" />
+  </ItemGroup>
+</Project>

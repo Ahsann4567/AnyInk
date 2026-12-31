@@ -131,6 +131,8 @@ public sealed partial class PageCanvas : FrameworkElement
         {
             if (_tool == value) return;
             _tool = value;
+            _shapeMoveArmed = false;
+            _shapeTapCandidate = null;
             // Tool change mid-contact: no stale touch/palm state may
             // leak into the new tool (v0.7.5 analysis patch).
             ResetTouchInput(commitLive: true);
@@ -151,6 +153,8 @@ public sealed partial class PageCanvas : FrameworkElement
     public double HighlighterThickness { get; set; } =
         InkPalette.HighlighterThicknessDefault;
     public PenType CurrentPenType { get; set; } = PenType.Fountain;
+    /// <summary>Custom texture grain for the Texture pen.</summary>
+    public TextureKind CurrentTextureKind { get; set; } = TextureKind.Grain;
     /// <summary>Shape/geometry stroke width (own slider, v0.6.0).</summary>
     public double ShapeThickness { get; set; } =
         InkPalette.ShapeThicknessDefault;
@@ -353,6 +357,20 @@ public sealed partial class PageCanvas : FrameworkElement
     public bool HasSelection => _selected.Count > 0;
     private readonly SelectionDoubleTapModule _doubleTap = new();
     private bool _selectionBarArmed;
+    // Trial2 shape Move mode: normal Shapes drag ALWAYS draws
+    // a new shape (even over an existing one). Dragging moves
+    // a shape only after Move is chosen in the double-tap
+    // options (or with Pointer/Select tools).
+    private bool _shapeMoveArmed;
+    public bool ShapeMoveArmed => _shapeMoveArmed;
+    public void ToggleShapeMove()
+    {
+        _shapeMoveArmed = !_shapeMoveArmed;
+        DiagSvc.Log("shape", $"moveMode={_shapeMoveArmed}");
+        SelectionChanged?.Invoke();
+        InvalidateVisual();
+    }
+    private (Stroke Hit, Point Pos)? _shapeTapCandidate;
     /// <summary>True after double-tapping an existing
     /// annotation/shape, selecting with Select/Lasso, or
     /// flip/paste chaining. Single tap elsewhere and
@@ -396,6 +414,7 @@ public sealed partial class PageCanvas : FrameworkElement
         // re-rendered the whole canvas (page + supersampled ink)
         // even though nothing was selected.
         _selectionBarArmed = false;
+        _shapeMoveArmed = false;
         if (_selected.Count == 0 && _tableLine == null) return;
         _selected.Clear();
         _tableLine = null;
@@ -508,8 +527,7 @@ public sealed partial class PageCanvas : FrameworkElement
         int id, Point pos, double contactSize, bool isDown,
         bool writerAlreadyEstablished = false)
     {
-        if (!ThumbEraserEnabled)
-            return SinglePalmIntent.Writer;
+        // Palm always on (trial2): no thumb/palm switch gates it.
         var before = _singlePalm.Intent;
         bool inkTool = PalmLogic.IsInkTool(Tool)
                        && GeometryAllowsInkAt(pos)
@@ -604,7 +622,17 @@ public sealed partial class PageCanvas : FrameworkElement
         { Clip = null; return; }
         var full = new RectangleGeometry(
             new Rect(0, 0, ActualWidth, ActualHeight));
-        var hole = new RectangleGeometry(_toolbarExclusion);
+        // Trial9 shade: square hole corners showed as a
+        // grey band around the rounded dock. Inset the
+        // hole inside the glass body; page/ink show in
+        // the rounded corners, glass still covers centre.
+        var ex = _toolbarExclusion;
+        double inset = Math.Min(10,
+            Math.Min(ex.Width, ex.Height) / 4);
+        var hole = new RectangleGeometry(new Rect(
+            ex.X + inset, ex.Y + inset,
+            Math.Max(0, ex.Width - 2 * inset),
+            Math.Max(0, ex.Height - 2 * inset)));
         Clip = new CombinedGeometry(
             GeometryCombineMode.Exclude, full, hole);
     }
@@ -1117,6 +1145,21 @@ public sealed partial class PageCanvas : FrameworkElement
             ForceResetPalmState("suppressed remainder timeout");
             return;
         }
+        // Trial7: raw HID palm is exempt from the 80 ms
+        // reset (trial6: timer killed it at 85-95 ms while
+        // the HID aggregate stayed on and never re-fired,
+        // so the hand wrote). Lift is owned by RawHid
+        // (lift/timeout/removal) + heartbeat refresh; only
+        // a >3 s heartbeat silence (lost lift) backstops.
+        if (_rawPalmActive)
+        {
+            if (_lastPalmActivityUtc != DateTime.MinValue
+                && (now - _lastPalmActivityUtc)
+                    .TotalMilliseconds >= 3000)
+                ForceResetPalmState(
+                    "raw palm heartbeat timeout");
+            return;
+        }
         // Active palm with 2+ pointers still down is NOT timer-
         // killed for holding still; missed lifts are caught by
         // the fresh-down stale reset (<=80 ms silence). Timer
@@ -1190,16 +1233,9 @@ public sealed partial class PageCanvas : FrameworkElement
         {
             _scalingSettleTimer.Stop();
             ApplyScaling(interacting: false);
-            // Zoom settled far from the scale committed ink bitmaps
-            // were supersampled at: re-rasterise at the new scale
-            // so edges stay sharp, never upscaled-soft (v0.7.16).
-            // Never mid-drag or mid-erase: those own the visuals.
-            if (_drag == DragMode.None && _eraseSnapshot == null
-                && GraphicsSvc.Profile.InkSupersampleFactor(
-                       GraphicsSvc.Tier) > 1
-                && InkSupersample.NeedsReRender(
-                    _inkBitmapScale, InkDisplayScale))
-                RebuildInkVisuals();
+            // Trial7: no zoom-settle ink rebuild. Committed
+            // ink is vector (sharp at any scale); rebuilding
+            // every visual after zoom was a delayed swap.
         };
         // Vector ink must anti-alias (never EdgeMode.Aliased): smooth
         // edges at any zoom/DPI, ink is geometry, not a bitmap.
@@ -1275,6 +1311,37 @@ public sealed partial class PageCanvas : FrameworkElement
         if (existing != null) SetSelection(new[] { existing });
         TextTapRequested?.Invoke(page, existing);
     }
+
+    // Stamp-pen trail (trial21): press places one sticker, then
+    // moving the pen lays the SAME sticker along the path, spaced
+    // by StampLaserToolModule.TrailSpacingDip. Twin flavours
+    // (touch + promoted mouse) cannot double-place: spacing is
+    // measured from the last placed sticker.
+    private bool _stampTrailActive;
+    private Point _stampTrailLast;
+
+    private void BeginStampTrail(Point screenPos)
+    {
+        _stampTrailActive = true;
+        _stampTrailLast = screenPos;
+        PlaceStamp(screenPos);
+    }
+
+    private void StampTrailTo(Point screenPos)
+    {
+        if (!_stampTrailActive || Tool != ToolKind.Stamp) return;
+        if (IsUnderToolbar(screenPos)) return;
+        double spacing = StampLaserToolModule.TrailSpacingDip(
+            StampHalfSize, ViewScale);
+        if (!StampLaserToolModule.ShouldTrailPlace(
+                _stampTrailLast.X, _stampTrailLast.Y,
+                screenPos.X, screenPos.Y, spacing))
+            return;
+        _stampTrailLast = screenPos;
+        PlaceStamp(screenPos);
+    }
+
+    private void EndStampTrail() => _stampTrailActive = false;
 
     /// <summary>Tap-to-place stamp: filled icon centred on the tap,
     /// pen colour, teacher-chosen size; every tap places one more.</summary>

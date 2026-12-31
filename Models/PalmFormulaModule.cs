@@ -39,7 +39,8 @@ public enum PalmFormulaAdmission
 ///
 /// Big-touch thresholds (user-supplied figures, applied
 /// only in their matching path): IR raw width or height
-/// &gt; 300, capacitive raw width or height &gt; 158, WPF
+/// &gt; 240 (trial10 board-calibrated, see IrThreshold),
+/// capacitive raw width or height &gt; 158, WPF
 /// width &gt; 54 AND height &gt; 81. Eraser cursor 90x135
 /// in the same unit family as the WPF path. Where no width
 /// is reported at all (board logs: size 0), the existing
@@ -48,7 +49,14 @@ public enum PalmFormulaAdmission
 /// </summary>
 public static class PalmFormulaModule
 {
-    public const double IrThreshold = 300.0;
+    // Trial12 board calibration (30 Dec logs): finger
+    // 70, max finger 110, fist edge 200x34, grip-pull
+    // 268x160, left-hand 88x289, straight palm >=409.
+    // Board sees contact size only, not hand shape: a
+    // fist is a mid-size contact. 150 sits above the
+    // largest finger (110) and below fist (200),
+    // axis-symmetric (either axis), Note gesture mould.
+    public const double IrThreshold = 150.0;
     public const double CapacitiveThreshold = 158.0;
     public const double WpfWidthThreshold = 54.0;
     public const double WpfHeightThreshold = 81.0;

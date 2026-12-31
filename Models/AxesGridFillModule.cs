@@ -17,7 +17,7 @@ public static class AxesGridFillModule
         or ShapeKind.Circle or ShapeKind.Triangle
         or ShapeKind.RightTriangle or ShapeKind.Trapezoid
         or ShapeKind.Table or ShapeKind.Subject
-        or ShapeKind.Polygon or ShapeKind.FillRegion
+        or ShapeKind.Polygon or ShapeKind.DottedRubberBand or ShapeKind.FillRegion
         or ShapeKind.Benzene;
 
     /// <summary>Fill for a newly drawn shape: only closed kinds

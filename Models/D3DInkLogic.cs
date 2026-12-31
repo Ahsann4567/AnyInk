@@ -50,15 +50,17 @@ public static class D3DInkLogic
                bool deviceFailed, bool multiTouchActive,
                bool screenOverlay = false)
     {
-        if (!enabledInSettings)
-            return (InkSurfaceMode.Wpf,
-                    FallbackReason.DisabledInSettings);
+        // Trial3 one fixed path (user order, Note-style): D3D
+        // is THE path on every PC — no settings option, no
+        // render-tier quality scaling. enabledInSettings /
+        // renderTier are accepted for call-site compatibility
+        // and deliberately ignored. Only an actual device
+        // failure (automatic fallback, not an option),
+        // multitouch writers and the screen overlay use WPF.
+        _ = enabledInSettings; _ = renderTier;
         if (deviceFailed)
             return (InkSurfaceMode.Wpf,
                     FallbackReason.DeviceFailed);
-        if (renderTier <= 0)
-            return (InkSurfaceMode.Wpf,
-                    FallbackReason.SoftwareRenderTier);
         if (screenOverlay)
             return (InkSurfaceMode.Wpf,
                     FallbackReason.ScreenOverlay);
@@ -247,11 +249,14 @@ public static class D3DInkLogic
     /// smoothed chains WPF fills. Empty when degenerate.</summary>
     public static List<(double X, double Y)> RibbonStrip(
         IReadOnlyList<(double X, double Y)> lefts,
-        IReadOnlyList<(double X, double Y)> rights)
+        IReadOnlyList<(double X, double Y)> rights,
+        double tolerance = InkGeometry
+            .EdgeSimplifyTolerancePt)
     {
         var strip = new List<(double X, double Y)>();
         if (lefts.Count < 2 || rights.Count < 2) return strip;
-        var (left, right) = InkGeometry.OpenChains(lefts, rights);
+        var (left, right) = InkGeometry.OpenChains(
+            lefts, rights, tolerance);
         if (left.Count < 2 || right.Count < 2) return strip;
         var flatLeft = FlattenEdgeChain(left);
         var flatRight = FlattenEdgeChain(right);
@@ -262,6 +267,110 @@ public static class D3DInkLogic
         {
             strip.Add(l[i]);
             strip.Add(r[i]);
+        }
+        return strip;
+    }
+
+    /// <summary>Feather width in device pixels (trial4):
+    /// the wet edge fades over exactly one pixel, the same
+    /// coverage MSAA 4x would average, at zero extra surface
+    /// memory. Board evidence: 3840x2160 surface is above
+    /// MsaaMaxPixels, so MSAA was dropped (log "using=none")
+    /// and live ink had NO antialiasing at all — the scatter
+    /// the teacher saw while writing, gone only after the
+    /// committed supersample polish.</summary>
+    // Trial7 centre ramp: FeatherPx is the TOTAL ramp
+    // width (1 device px), centred ON the geometric edge:
+    // alpha 255 at edge-0.5px, 0 at edge+0.5px, core
+    // shrunk 0.5px inside. Trial6's outward-only 0.5px
+    // feather made live ink wider/softer than committed
+    // vector (blink + not-sharp); a centred ramp matches
+    // WPF AA coverage of the same edge.
+    public const double FeatherPx = 1.0;
+
+    /// <summary>Wet ribbon as three triangle strips with
+    /// per-vertex alpha (DIP coords): left feather
+    /// (outer alpha 0 -> edge 255), opaque core, right
+    /// feather (edge 255 -> outer 0). Same smoothed chains
+    /// as RibbonStrip; feather offsets outward along the
+    /// left-right axis by FeatherPx device pixels.</summary>
+    public static List<List<(double X, double Y, byte Alpha)>>
+        FeatheredRibbon(
+            IReadOnlyList<(double X, double Y)> lefts,
+            IReadOnlyList<(double X, double Y)> rights,
+            double scale,
+            double tolerance = InkGeometry
+                .EdgeSimplifyTolerancePt)
+    {
+        var strips =
+            new List<List<(double X, double Y, byte Alpha)>>();
+        if (lefts.Count < 2 || rights.Count < 2) return strips;
+        var (left, right) = InkGeometry.OpenChains(
+            lefts, rights, tolerance);
+        if (left.Count < 2 || right.Count < 2) return strips;
+        var flatLeft = FlattenEdgeChain(left);
+        var flatRight = FlattenEdgeChain(right);
+        int count = Math.Max(flatLeft.Count, flatRight.Count);
+        var l = Resample(flatLeft, count);
+        var r = Resample(flatRight, count);
+        // Half the 1px ramp each side of the edge.
+        double featherDip = FeatherPx / 2.0
+            / (double.IsFinite(scale) && scale > 0 ? scale : 1);
+        var leftFeather =
+            new List<(double X, double Y, byte Alpha)>(count * 2);
+        var core =
+            new List<(double X, double Y, byte Alpha)>(count * 2);
+        var rightFeather =
+            new List<(double X, double Y, byte Alpha)>(count * 2);
+        for (int i = 0; i < count; i++)
+        {
+            double dx = l[i].X - r[i].X, dy = l[i].Y - r[i].Y;
+            double len = Math.Sqrt(dx * dx + dy * dy);
+            double nx = len > 1e-9 ? dx / len : 0;
+            double ny = len > 1e-9 ? dy / len : 0;
+            // Centre ramp: outer alpha 0 at edge+0.5px,
+            // inner alpha 255 at edge-0.5px; core is the
+            // shrunk inner ribbon (n points left-outward).
+            leftFeather.Add((l[i].X + nx * featherDip,
+                             l[i].Y + ny * featherDip, 0));
+            leftFeather.Add((l[i].X - nx * featherDip,
+                             l[i].Y - ny * featherDip, 255));
+            core.Add((l[i].X - nx * featherDip,
+                      l[i].Y - ny * featherDip, 255));
+            core.Add((r[i].X + nx * featherDip,
+                      r[i].Y + ny * featherDip, 255));
+            rightFeather.Add((r[i].X + nx * featherDip,
+                              r[i].Y + ny * featherDip, 255));
+            rightFeather.Add((r[i].X - nx * featherDip,
+                              r[i].Y - ny * featherDip, 0));
+        }
+        strips.Add(leftFeather);
+        strips.Add(core);
+        strips.Add(rightFeather);
+        return strips;
+    }
+
+    /// <summary>Cap feather ring as one triangle strip
+    /// (pixel coords, like CapFan): rim alpha 255 alternating
+    /// with outer ring alpha 0 at radius+FeatherPx.</summary>
+    public static List<(double X, double Y, byte Alpha)>
+        FeatheredCapRing(double cx, double cy, double radius)
+    {
+        var strip = new List<(double X, double Y, byte Alpha)>();
+        if (radius <= 0) return strip;
+        int rim = (int)Math.Clamp(
+            Math.Ceiling(radius * 2), 12, 48);
+        for (int i = 0; i <= rim; i++)
+        {
+            double a = 2 * Math.PI * i / rim;
+            double cos = Math.Cos(a), sin = Math.Sin(a);
+            // Centre ramp: 255 at radius-0.5px (core fan
+            // shrunk to match in D3DInkSurface), 0 at +0.5.
+            double inner = Math.Max(0, radius - FeatherPx / 2);
+            strip.Add((cx + inner * cos,
+                       cy + inner * sin, 255));
+            strip.Add((cx + (radius + FeatherPx / 2) * cos,
+                       cy + (radius + FeatherPx / 2) * sin, 0));
         }
         return strip;
     }

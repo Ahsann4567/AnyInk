@@ -111,7 +111,7 @@ public static class PerfPolicy
 
     /// <summary>Click-after-press window: Click follows the
     /// release of the press that already applied.</summary>
-    public const double ToolClickAfterPressWindowMs = 350;
+    public const double ToolClickAfterPressWindowMs = 700;
 
     public static bool ToolPressShouldApply(
         ToolPressSource source, ToolPressSource? lastSource,
@@ -121,11 +121,14 @@ public static class PerfPolicy
         || msSinceLastPress > ToolPressDuplicateWindowMs
         || msSinceLastPress < 0;
 
+    // A deduped promoted-twin press must NEVER re-arm the
+    // release Click: on the board every stylus/touch tap
+    // produces a twin, so re-arming made every tap apply
+    // twice (press opened the popover, Click closed it).
+    // One physical tap applies exactly once, on press.
     public static bool ToolClickShouldApply(
-        bool sameButton, double msSinceLastPress,
-        bool dedupedPressAfterApply = false) =>
+        bool sameButton, double msSinceLastPress) =>
         !sameButton
-        || dedupedPressAfterApply
         || msSinceLastPress > ToolClickAfterPressWindowMs
         || msSinceLastPress < 0;
 

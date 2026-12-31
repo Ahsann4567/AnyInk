@@ -40,6 +40,7 @@ namespace AhsAnnotate.Services;
 /// </summary>
 public sealed class RawPointerInput
 {
+    private const int WM_TOUCH = 0x0240;
     private const int WM_POINTERUPDATE = 0x0245;
     private const int WM_POINTERDOWN = 0x0246;
     private const int WM_POINTERUP = 0x0247;
@@ -120,6 +121,9 @@ public sealed class RawPointerInput
         {
             switch (msg)
             {
+                case WM_TOUCH:
+                    HandleTouch(wParam, lParam);
+                    break;
                 case WM_POINTERDOWN:
                 case WM_POINTERUPDATE:
                 case WM_POINTERUP:
@@ -132,6 +136,112 @@ public sealed class RawPointerInput
         catch { /* raw path must never break input */ }
         return IntPtr.Zero;
     }
+
+    // ----- WM_TOUCH contact size (trial4, Note method) -----
+    // The board merges a palm into one stylus point (size=0)
+    // at the WPF layer; WM_TOUCH is the native layer below
+    // it and TOUCHINPUT carries the real contact area
+    // (cxContact/cyContact, hundredths of a millimetre, valid
+    // when dwMask has TOUCHINPUTMASKF_CONTACTAREA). Observe
+    // only: never handled, handle never closed here (WPF
+    // owns it and closes after its own processing), so the
+    // existing touch/stylus pipeline runs exactly as before.
+    // Axes are cached on the canvas for the stylus/mouse
+    // flavour of the same contact to adopt.
+    private const uint TouchEventMove = 0x0001;
+    private const uint TouchEventDown = 0x0002;
+    private const uint TouchEventUp = 0x0004;
+    private const uint TouchMaskContactArea = 0x0004;
+    private readonly HashSet<uint> _touchBigLogged = new();
+    private bool _touchSeenLogged;
+    private bool _pointerSeenLogged;
+    private readonly HashSet<uint> _pointerTypesSeen = new();
+
+    private void HandleTouch(IntPtr wParam, IntPtr lParam)
+    {
+        int count = (int)(wParam.ToInt64() & 0xFFFF);
+        if (count <= 0 || count > 64 || lParam == IntPtr.Zero)
+            return;
+        var inputs = new TOUCHINPUT[count];
+        if (!GetTouchInputInfo(lParam, (uint)count, inputs,
+                Marshal.SizeOf<TOUCHINPUT>()))
+        {
+            if (!_touchSeenLogged)
+            {
+                _touchSeenLogged = true;
+                DiagnosticsLog.Log("contact-size",
+                    "path=wm-touch GetTouchInputInfo failed " +
+                    $"err={Marshal.GetLastWin32Error()}");
+            }
+            return;
+        }
+        if (!_touchSeenLogged)
+        {
+            _touchSeenLogged = true;
+            DiagnosticsLog.Log("contact-size",
+                "path=wm-touch first message received");
+        }
+        bool haveTransform = EnsureTransform();
+        double dipPerMm =
+            PhysicalDisplayMetrics.For(_canvas).DipPerMm;
+        foreach (var t in inputs)
+        {
+            bool down = (t.dwFlags & TouchEventDown) != 0;
+            bool up = (t.dwFlags & TouchEventUp) != 0;
+            bool hasArea =
+                (t.dwMask & TouchMaskContactArea) != 0;
+            double wDip = hasArea
+                ? ContactSizeLogic.TouchHundredthsMmToDip(
+                    t.cxContact, dipPerMm)
+                : 0;
+            double hDip = hasArea
+                ? ContactSizeLogic.TouchHundredthsMmToDip(
+                    t.cyContact, dipPerMm)
+                : 0;
+            // x/y are hundredths of a screen pixel.
+            var pos = MapPoint(
+                new POINT { X = t.x / 100, Y = t.y / 100 },
+                haveTransform);
+            if (pos != null && (wDip > 0 || hDip > 0))
+                _canvas.NoteRawContactAxes(
+                    pos.Value, wDip, hDip);
+            bool big = ContactSizeLogic.IsBigSingleContact(
+                wDip, hDip);
+            if (down || up || (big
+                    && _touchBigLogged.Add(t.dwID)))
+                DiagnosticsLog.Log("contact-size",
+                    $"path=wm-touch id={t.dwID} " +
+                    $"event={(down ? "down" : up ? "up" : "move")} " +
+                    $"cxMm={t.cxContact / 100.0:0.0} " +
+                    $"cyMm={t.cyContact / 100.0:0.0} " +
+                    $"axesDip={wDip:0}x{hDip:0} " +
+                    $"mask={t.dwMask:X} area={(hasArea ? 1 : 0)} " +
+                    $"big={(big ? 1 : 0)} " +
+                    $"dipPerMm={dipPerMm:0.00}");
+            if (up) _touchBigLogged.Remove(t.dwID);
+        }
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct TOUCHINPUT
+    {
+        public int x;
+        public int y;
+        public IntPtr hSource;
+        public uint dwID;
+        public uint dwFlags;
+        public uint dwMask;
+        public uint dwTime;
+        public IntPtr dwExtraInfo;
+        public int cxContact;
+        public int cyContact;
+    }
+
+    [DllImport("user32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetTouchInputInfo(
+        IntPtr touchInput, uint count,
+        [Out] TOUCHINPUT[] inputs, int size);
 
     private void Handle(int msg, uint pointerId)
     {
@@ -146,6 +256,15 @@ public sealed class RawPointerInput
         if (msg == WM_POINTERUPDATE && !_tracked.Contains(pointerId))
             return; // hover/toolbar/other-window samples: no work
         if (!GetPointerInfo(pointerId, out var info)) return;
+        // Trial5 evidence: trial4 log had NO contact-size line
+        // at all, so either WM_POINTER never arrives or the
+        // board reports a pointerType we reject here (mouse=4
+        // on merged-palm boards). Log first sighting per type.
+        if (_pointerTypesSeen.Add(info.pointerType))
+            DiagnosticsLog.Log("contact-size",
+                $"path=wm-pointer pointerType={info.pointerType} " +
+                $"id={pointerId} accepted=" +
+                $"{(info.pointerType is PT_TOUCH or PT_PEN ? 1 : 0)}");
         if (info.pointerType is not (PT_TOUCH or PT_PEN)) return;
         if ((info.pointerFlags & POINTER_FLAG_CANCELED) != 0)
         {
@@ -160,6 +279,24 @@ public sealed class RawPointerInput
 
         if (msg == WM_POINTERDOWN)
         {
+            if (!_pointerSeenLogged)
+            {
+                _pointerSeenLogged = true;
+                DiagnosticsLog.Log("contact-size",
+                    "path=wm-pointer first message received");
+            }
+            // Native contact axes (rcContact) cached for the
+            // stylus/mouse flavour to adopt (Note method).
+            _canvas.NoteRawContactAxes(
+                new Point(current.Value.X, current.Value.Y),
+                current.Value.ContactWidthDip,
+                current.Value.ContactHeightDip);
+            DiagnosticsLog.Log("contact-size",
+                $"path=wm-pointer id={pointerId} " +
+                $"touch={(isTouch ? 1 : 0)} " +
+                $"axesDip={current.Value.ContactWidthDip:0}x" +
+                $"{current.Value.ContactHeightDip:0} " +
+                $"big={(ContactSizeLogic.IsBigSingleContact(current.Value.ContactWidthDip, current.Value.ContactHeightDip) ? 1 : 0)}");
             // Only a press whose topmost hit is the page itself
             // starts raw ink — toolbar/popover/panel presses
             // hit-test to those overlays, not through them.
@@ -277,6 +414,9 @@ public sealed class RawPointerInput
             {
                 (contactW, contactH) = ContactAxes(
                     touch.rcContact, haveTransform);
+                if (contactW <= 0 && contactH <= 0)
+                    (contactW, contactH) = ContactAxes(
+                        touch.rcContactRaw, haveTransform);
                 pressure = NativeTouchNormalize.TouchPressure01(
                     touch.pressure, touch.touchMask);
                 orientation = NativeTouchNormalize.OrientationDeg(

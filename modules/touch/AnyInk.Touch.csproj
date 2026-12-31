@@ -23,6 +23,7 @@
     <Compile Include="..\..\Models\SinglePalmLogic.cs" Link="SinglePalmLogic.cs" />
     <Compile Include="..\..\Models\MultiTouchModule.cs" Link="MultiTouchModule.cs" />
     <Compile Include="..\..\Models\PalmFormulaModule.cs" Link="PalmFormulaModule.cs" />
+    <Compile Include="..\..\Models\ContactSizeLogic.cs" Link="ContactSizeLogic.cs" />
     <Compile Include="..\..\Models\RawHidPalmLogic.cs" Link="RawHidPalmLogic.cs" />
     <Compile Include="..\..\Models\TouchContactTracker.cs" Link="TouchContactTracker.cs" />
     <Compile Include="..\..\Models\TouchGestureLogic.cs" Link="TouchGestureLogic.cs" />

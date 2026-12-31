@@ -414,6 +414,10 @@ public sealed partial class PageCanvas
     private bool InkPointerDown(string source, int id, Point pos,
                                 double contactSize = 0)
     {
+        // Trial7: raw palm active = this pointer IS the
+        // hand; feed the eraser position, never write.
+        if (FeedRawPalmPosition(pos, $"inkDown:{source}"))
+            return true;
         if (!InkToolActiveAt(pos)) return false;
         // Decisive reset (v0.7.10): palm already ended below 3
         // pointers and this is a genuinely NEW finger landing
@@ -429,7 +433,8 @@ public sealed partial class PageCanvas
         // write after missed lifts, not a finger joining a rub
         // (a joining finger lands while the rub is moving).
         if ((_inkPalmSuppressed && !_inkPalmActive)
-            || ((_inkPalmActive || _palmActive)
+            || (!_rawPalmActive
+                && (_inkPalmActive || _palmActive)
                 && _lastPalmActivityUtc != DateTime.MinValue
                 && (DateTime.UtcNow - _lastPalmActivityUtc)
                     .TotalMilliseconds
@@ -442,13 +447,41 @@ public sealed partial class PageCanvas
             && !_inkTwoFingerInert
             && _drag == DragMode.None && !_palmActive)
             _inkPointers.Clear();
+        // Native contact axes (trial4, Note method): stylus/
+        // mouse flavours report size 0; adopt the WM_TOUCH /
+        // WM_POINTER width/height cached for this spot.
+        var (axesW, axesH) = AdoptRawAxes(pos);
+        if (contactSize <= 0)
+            contactSize = Math.Max(axesW, axesH);
         var ev = _inkPointers.Down(source, id, pos.X, pos.Y, NowMs,
                                    contactSize);
         LogInput($"inkPointerDown {source}:{id} ev={ev} " +
-                 $"size={contactSize:0} pointers={_inkPointers.Count}" +
+                 $"size={contactSize:0} axes={axesW:0}x{axesH:0} " +
+                 $"pointers={_inkPointers.Count}" +
                  $"[{string.Join(",", _inkPointers.Keys)}] pos={pos}",
                  force: true);
-        if (_inkPointers.IsPalm)
+        // One merged palm point is still a palm: both native
+        // axes over the Note thresholds = gesture eraser at
+        // landing, lift ends it (InkPointerUp). Primary point
+        // only; later fingers are ignored by the palm state.
+        if (PalmEraseEnabled
+            && ContactSizeLogic.IsBigSingleContact(axesW, axesH))
+        {
+            DiagSvc.Log("palm-formula",
+                $"bigSingleContact {source}:{id} " +
+                $"axes={axesW:0}x{axesH:0}dip " +
+                $"pointers={_inkPointers.Count} " +
+                "path=native-contact-size eraser=90x135");
+            BeginInkPalm(alwaysDiscard: false);
+            return true;
+        }
+        // Trial7: cluster trigger inert when HID size
+        // drives the eraser (single big contact only);
+        // fingers then fall to two-finger-inert / writing
+        // rules, never five-finger erase.
+        if (RawHidPalmLogic.ClusterTriggerAllowed(
+                _hidSizeDrivesEraser)
+            && _inkPointers.ClusterQualified(NowMs))
         {
             DiagSvc.Log("palm-formula",
                 $"single-owner palm cluster pointers=" +
@@ -486,16 +519,17 @@ public sealed partial class PageCanvas
         // Young stroke = palm landing scribble: discard, so
         // finger1->finger2->finger3 never commits stray ink
         // outside the erased area. Established stroke commits.
-        bool young = (DateTime.UtcNow - _liveStrokeStartedUtc)
-                     .TotalMilliseconds < 1200;
+        // Two fingers NEVER erase and never destroy writing:
+        // the stroke always commits (only a shared-id zigzag,
+        // already corrupted, is discarded).
         if (_touchWriting)
         {
-            if (discardZigzag || young) CancelTouchInk();
+            if (discardZigzag) CancelTouchInk();
             else EndTouchInk();
         }
         else if (_drag == DragMode.Draw)
         {
-            if (discardZigzag || young)
+            if (discardZigzag)
             { _liveStroke = null; ClearLiveInk(); }
             else FinishLiveStroke();
             _drag = DragMode.None;
@@ -523,6 +557,8 @@ public sealed partial class PageCanvas
     private bool InkPointerMove(string source, int id, Point pos,
                                 double contactSize = 0)
     {
+        if (FeedRawPalmPosition(pos, $"inkMove:{source}"))
+            return true;
         if (!InkToolActiveAt(pos)) return false;
         // Backstop (v0.7.11): a suppressed remainder move resets
         // state instantly and is inert itself — it never erases
@@ -545,14 +581,53 @@ public sealed partial class PageCanvas
                      force: true);
             // Split = two fingers share one id: inert pair (the
             // zigzag stroke is discarded), NOT erase (v0.7.12).
-            if (_inkPointers.IsPalm) BeginInkPalm(alwaysDiscard: true);
+            // Trial7: cluster inert when HID size drives.
+            if (RawHidPalmLogic.ClusterTriggerAllowed(
+                    _hidSizeDrivesEraser)
+                && _inkPointers.ClusterQualified(NowMs))
+                BeginInkPalm(alwaysDiscard: true);
             else EnterTwoFingerInert(discardZigzag: true);
             return true;
         }
-        if (_inkPointers.IsPalm)
+        // Native axes arriving on move (WM_TOUCH after the
+        // stylus down): a big single contact converts the
+        // young landing scribble to palm erase; an established
+        // writer is never converted (ContactSizeLogic).
+        if (!_inkPalmActive && PalmEraseEnabled)
+        {
+            var (axesW, axesH) = AdoptRawAxes(pos);
+            bool strokeLive = _touchWriting
+                || _drag == DragMode.Draw;
+            double ageMs = strokeLive
+                ? (DateTime.UtcNow - _liveStrokeStartedUtc)
+                    .TotalMilliseconds
+                : 0;
+            if (ContactSizeLogic.IsBigSingleContact(axesW, axesH)
+                && ContactSizeLogic.MayConvertStroke(
+                    strokeLive, ageMs))
+            {
+                DiagSvc.Log("palm-formula",
+                    $"bigSingleContactMove {source}:{id} " +
+                    $"axes={axesW:0}x{axesH:0}dip " +
+                    $"strokeAgeMs={ageMs:0} " +
+                    "path=native-contact-size eraser=90x135");
+                BeginInkPalm(alwaysDiscard: false);
+                return true;
+            }
+        }
+        if (RawHidPalmLogic.ClusterTriggerAllowed(
+                _hidSizeDrivesEraser)
+            && _inkPointers.ClusterQualified(NowMs))
         {
             if (_inkPalmActive) PalmEraseStep();
             else BeginInkPalm(alwaysDiscard: false);
+            return true;
+        }
+        // Hysteresis: palm continues while 2+ contacts remain,
+        // even if the cluster shrinks below the start proof.
+        if (_inkPalmActive && _inkPointers.Count >= 1)
+        {
+            PalmEraseStep();
             return true;
         }
         if (_inkPointers.IsTwoFinger)
@@ -568,8 +643,20 @@ public sealed partial class PageCanvas
     /// <summary>Register an ink pointer lift. Palm erase ends
     /// below 3 pointers as ONE undo unit; a remaining finger
     /// stays suppressed until it lifts. True = handled here.</summary>
-    private bool InkPointerUp(string source, int id)
+    private bool InkPointerUp(string source, int id,
+                              Point? pos = null)
     {
+        // Trial7: final hand position feeds the eraser;
+        // the lift itself does NOT end raw palm (RawHid
+        // owns lift — ending here desyncs the aggregate).
+        if (_rawPalmActive)
+        {
+            if (pos is { } p)
+                FeedRawPalmPosition(p, $"inkUp:{source}");
+            else
+                _lastPalmActivityUtc = DateTime.UtcNow;
+            return true;
+        }
         if (!_inkPointers.Contains($"{source}:{id}")
             && !_inkPalmActive && !_inkPalmSuppressed
             && !_inkTwoFingerInert)
@@ -580,7 +667,11 @@ public sealed partial class PageCanvas
                  force: true);
         if (_inkPalmActive)
         {
-            if (remaining < InkPointerTracker.PalmPointerCount)
+            if (remaining < 1) // hand fully lifted: pen returns.
+            // Trial3 hysteresis: palm holds while ANY contact
+            // remains (held hand dropping 5->1 fingers used to
+            // release mid-rub); fresh-down reset still frees
+            // the next write instantly after a missed lift.
             {
                 // Rub over: reset INSTANTLY (v0.7.11), whether one
                 // finger remains or none. No suppressed window:
@@ -624,8 +715,10 @@ public sealed partial class PageCanvas
         if (!PalmEraseEnabled) return;
         if (_inkPalmActive) { PalmEraseStep(); return; }
         if (PageSwapPending) return;
+        // Only landing scribble (<350 ms) is discarded; real
+        // writing commits before the palm erases over it.
         bool young = (DateTime.UtcNow - _liveStrokeStartedUtc)
-                     .TotalMilliseconds < 1200;
+                     .TotalMilliseconds < 500; // retroactive window
         bool discard = alwaysDiscard || young;
         LogInput($"inkPalm begin pointers={_inkPointers.Count}" +
                  $"[{string.Join(",", _inkPointers.Keys)}] " +
@@ -656,17 +749,14 @@ public sealed partial class PageCanvas
         ArmPalmResetTimer(); // missed lifts reset by timeout
         var (cx, cy, _) = _inkPointers.Centroid();
         _palm.Observe(Tool,
-                      Math.Max(InkPointerTracker.PalmPointerCount,
-                               _inkPointers.Count), 40,
-                      false, cx, cy);
+                      _inkPointers.Count, 40,
+                      false, cx, cy, clusterQualified: true);
         _touchId = null;
         _touchVelocity = new Vector(0, 0);
         _inertiaTimer.Stop();
         BeginEraseSession(partialOnly: true);
         _lastPalmActivityUtc = DateTime.UtcNow;
-        _palmPos = new Point(cx, cy);
-        _palmRub.Reset(cx, cy, NowMs);
-        _palmRubLogged = false;
+        BeginPalmRub(new Point(cx, cy), "inkCluster");
         DiagSvc.Log("palm",
             $"palmCluster pointers={_inkPointers.Count} tool={Tool}");
         WritingStarted?.Invoke(this, EventArgs.Empty);

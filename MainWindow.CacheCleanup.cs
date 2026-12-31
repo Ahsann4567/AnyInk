@@ -247,7 +247,9 @@ public partial class MainWindow
                 $"remain page={pageLeft.Count}/{pageLeft.Bytes} " +
                 $"preview={previewLeft.Count}/{previewLeft.Bytes} " +
                 $"thumb={thumbLeft.Count}/{thumbLeft.Bytes} " +
-                $"uhdPackLoaded={UhdSvc.IsLoaded}");
+                $"uhdPackLoaded={UhdSvc.IsLoaded} " +
+                $"wsMiB={System.Diagnostics.Process.GetCurrentProcess().WorkingSet64 / 1048576} " +
+                $"gcMiB={GC.GetTotalMemory(false) / 1048576} tabs={_tabs.Count}");
         }
 
         // Disk cache (converted PPTX decks) on a background

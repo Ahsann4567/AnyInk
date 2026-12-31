@@ -118,6 +118,13 @@ internal static class SupersampledInk
             return null;
         // Record once as vector to learn the exact ink bounds.
         var source = new DrawingGroup();
+        // Detached group inherits no canvas TextOptions:
+        // force grayscale AA so polished text cannot
+        // rasterise with ClearType colour fringe.
+        TextOptions.SetTextRenderingMode(
+            source, TextRenderingMode.Grayscale);
+        TextOptions.SetTextHintingMode(
+            source, TextHintingMode.Animated);
         using (var dc = source.Open()) draw(dc);
         var bounds = source.Bounds;
         if (bounds.IsEmpty || bounds.Width <= 0 || bounds.Height <= 0)
@@ -128,11 +135,13 @@ internal static class SupersampledInk
         double pad = Math.Max(0.25, 2.0 / Math.Max(0.05, displayScale));
         bounds.Inflate(pad, pad);
 
-        // Cap by display scale: at dpiScale 3 ink already
-        // rasterises ~4px/pt; 2x more = Fant cost per frame.
+        // Cap by display scale: total raster ~12px/pt max.
+        // Trial2: at fit-width on UHD (displayScale ~6) the
+        // old 9 ceiling left only ~1.5x supersample and the
+        // edge read as an RGB side line; 12 gives ~2x.
         double factorCap = Math.Min(
             factorCapProfile,
-            Math.Max(1.0, 6.0 / Math.Max(0.05, displayScale)));
+            Math.Max(1.0, 12.0 / Math.Max(0.05, displayScale)));
         var plan = InkSupersample.PlanFor(
             bounds.Width, bounds.Height, displayScale, tier,
             factorCap);

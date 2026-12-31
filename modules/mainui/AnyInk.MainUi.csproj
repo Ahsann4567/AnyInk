@@ -41,6 +41,10 @@
     <Compile Include="..\..\MainWindow.Update.cs" Link="MainWindow.Update.cs" />
     <Compile Include="..\..\MainWindow.xaml.cs" Link="MainWindow.xaml.cs" />
     <Page Include="..\..\MainWindow.xaml" Link="MainWindow.xaml" />
+    <!-- Icons3D must compile into THIS assembly: MainWindow.xaml merges it,
+         and a relative Source resolves against AnyInk.MainUi, not the exe.
+         Trial17 crashed because it was globbed into AnyInk.exe instead. -->
+    <Page Include="..\..\Resources\Icons3D\Icons3D.xaml" Link="Resources\Icons3D\Icons3D.xaml" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\core\AnyInk.Core.csproj" />
@@ -55,6 +59,7 @@
     <ProjectReference Include="..\windowsinput\AnyInk.WindowsInput.csproj" />
     <ProjectReference Include="..\screenui\AnyInk.ScreenUi.csproj" />
     <ProjectReference Include="..\resource\AnyInk.Resource.csproj" />
+    <ProjectReference Include="..\shell\AnyInk.Shell.csproj" />
   </ItemGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="AnyInk" />

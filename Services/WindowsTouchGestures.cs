@@ -259,6 +259,7 @@ public static class WindowsTouchGestures
                     $"SetGestureConfig applied ({reason}) " +
                     $"hwnd={hwnd} verify {verify}");
                 ApplyFeedbackOff(hwnd, reason);
+                VerifyTouchWindow(hwnd, reason);
                 return true;
             }
             catch (Exception ex)
@@ -391,6 +392,48 @@ public static class WindowsTouchGestures
             $"window feedback restored ({reason}) hwnd={hwnd} " +
             $"restored={restored}/11");
     }
+
+    /// <summary>Trial4: WM_TOUCH delivery (the native contact-
+    /// size layer) needs the window registered as a touch
+    /// window. WPF normally registers it; verify and log, and
+    /// register with TWF_WANTPALM only if it is missing, so
+    /// palm contacts are reported instead of rejected by the
+    /// OS before the app can classify them (Note method:
+    /// the app, not the OS, decides palm vs finger).</summary>
+    private static void VerifyTouchWindow(
+        IntPtr hwnd, string reason)
+    {
+        try
+        {
+            uint flags = 0;
+            bool isTouch = IsTouchWindow(hwnd, ref flags);
+            bool registered = isTouch;
+            if (!isTouch)
+                registered = RegisterTouchWindow(
+                    hwnd, TwfWantPalm);
+            DiagnosticsLog.Log("gestures",
+                $"touchWindow ({reason}) hwnd={hwnd} " +
+                $"isTouchWindow={isTouch} flags={flags:X} " +
+                $"registered={registered} " +
+                $"err={(registered ? 0 : Marshal.GetLastWin32Error())}");
+        }
+        catch (Exception ex)
+        {
+            ErrorLog.Append(ex, "WindowsTouchGestures.TouchWindow");
+        }
+    }
+
+    private const uint TwfWantPalm = 0x00000002;
+
+    [DllImport("user32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool RegisterTouchWindow(
+        IntPtr hwnd, uint flags);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool IsTouchWindow(
+        IntPtr hwnd, ref uint flags);
 
     [DllImport("user32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]

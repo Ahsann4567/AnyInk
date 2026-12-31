@@ -38,7 +38,8 @@ public static class SelectionBarModule
     public const double BarWidth = ButtonSize + BarPadding * 2;
 
     public readonly record struct Actions(
-        bool Copy, bool Duplicate, bool Delete, int Count)
+        bool Copy, bool Duplicate, bool Delete, int Count,
+        bool Move = false)
     {
         public double Height => Count * ButtonSize + BarPadding * 2;
     }
@@ -67,9 +68,11 @@ public static class SelectionBarModule
         eligible && (tool is ToolKind.Select or ToolKind.Lasso
                      || isDoubleTap);
 
-    public static Actions For(bool eligible, bool selectedOrDoubleTap) =>
+    public static Actions For(bool eligible, bool selectedOrDoubleTap,
+                              bool moveVisible = false) =>
         eligible && selectedOrDoubleTap
-            ? new Actions(true, true, true, 3)
+            ? new Actions(true, true, true, moveVisible ? 4 : 3,
+                          Move: moveVisible)
             : new Actions(false, false, false, 0);
 
     public static bool ShapesPasteVisible(bool clipboardHasInk) => clipboardHasInk;

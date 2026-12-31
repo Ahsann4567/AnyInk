@@ -341,7 +341,8 @@ public sealed partial class PageCanvas
         { e.Handled = true; return; }
         // Palm lift: ends below 3 pointers, one undo (v0.7.9).
         if (!isPenUp && InkPointerUp("stylus",
-                e.StylusDevice?.Id ?? 0))
+                e.StylusDevice?.Id ?? 0,
+                e.GetPosition(this)))
         { e.Handled = true; return; }
         ReleaseInkFeed("stylus");
         if (_touchWriting && _touchWritingId == PromotedFingerId)
@@ -378,8 +379,10 @@ public sealed partial class PageCanvas
         if (MultiUp($"stylus:{e.StylusDevice?.Id ?? 0}",
                 e.GetPosition(this), 0, 0.5))
         { base.OnStylusLeave(e); return; }
-        if ((_inkPalmActive || _inkPalmSuppressed || _inkTwoFingerInert)
-            && InkPointerUp("stylus", e.StylusDevice?.Id ?? 0))
+        if ((_inkPalmActive || _inkPalmSuppressed || _inkTwoFingerInert
+                || _rawPalmActive)
+            && InkPointerUp("stylus", e.StylusDevice?.Id ?? 0,
+                            e.GetPosition(this)))
         { base.OnStylusLeave(e); return; }
         ReleaseInkFeed("stylus");
         if (_touchWriting && _touchWritingId == PromotedFingerId)
@@ -488,6 +491,18 @@ public sealed partial class PageCanvas
         if (!penMouse && InkPointerDown("mouse", 0,
                 e.GetPosition(this)))
         { e.Handled = true; return; }
+        // Trial7 writing gate: while palm erasing, a
+        // non-pen mouse press feeds the eraser position
+        // (InkPointerDown above) and never starts a stroke
+        // through the switch below. Real pen still wins
+        // via OnStylusDown.
+        if (!penMouse && (_rawPalmActive || _palmActive))
+        {
+            FeedRawPalmPosition(e.GetPosition(this),
+                                "mouseDown");
+            e.Handled = true;
+            return;
+        }
         // No mouse pinch, and no competing pan: a press during a
         // touch pan / pinch / existing mouse pan is a duplicate
         // flavour or second finger (single pan owner).
@@ -667,12 +682,22 @@ public sealed partial class PageCanvas
                     // pointer-tool detour, no delete-and-redraw.
                     // Empty area creates a new shape as before.
                     if (TryPolygonFillPress(pos)) break;
-                    if (TryBeginShapeEdit(pos, shapesOnly: true)) break;
+                    // Move only in Move mode; otherwise a drag
+                    // always draws a NEW shape, even over an
+                    // existing shape. A tap (not drag) on an
+                    // existing shape still arms double-tap
+                    // options via the tap candidate.
+                    if (_shapeMoveArmed
+                        && TryBeginShapeEdit(pos, shapesOnly: true))
+                        break;
+                    _shapeTapCandidate =
+                        HitStroke(pos, shapesOnly: true) is { } hit
+                            ? (hit, pos) : null;
                     BeginShapeDrag(pos);
                     break;
                 }
                 case ToolKind.Stamp:
-                    PlaceStamp(pos);
+                    BeginStampTrail(pos);
                     break;
                 case ToolKind.Text:
                     RequestTextTap(pos);

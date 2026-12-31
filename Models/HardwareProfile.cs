@@ -229,11 +229,11 @@ public sealed record HardwareProfile
             DisplayHeightPx = displayHeightPx,
             DisplayDpiScale = double.IsFinite(dpiScale) && dpiScale > 0
                 ? dpiScale : 1,
-            // Ink: same smooth grayscale-AA vector geometry and
-            // 2x supersample polish everywhere (3x Fant downscale
-            // cost more frame time than the AA it bought).
-            InkSupersampleFactorCap = 2.0,
-            InkBitmapBudgetPixels = 6_000_000,
+            // Ink: smooth grayscale-AA vector geometry, 3x
+            // supersample polish on Tier 2 (trial restore;
+            // 2x read as RGB pixels on the UHD board).
+            InkSupersampleFactorCap = 3.0,
+            InkBitmapBudgetPixels = 12_000_000,
             // Linear while interacting, HighQuality once settled,
             // on every PC (RenderPolicy).
             PageScalingAlwaysLinear = false,
@@ -256,9 +256,9 @@ public sealed record HardwareProfile
             ThumbnailMaxPerLoad = 300,
             ThumbnailBatchYieldEvery = 12,
             ThumbnailBatchYieldMs = 25,
-            SupersampleUpgradeDelayMs = 800,
+            SupersampleUpgradeDelayMs = 250,
             SupersampleUpgradeBatch = 2,
-            SupersampleUpgradeBatchDelayMs = 200,
+            SupersampleUpgradeBatchDelayMs = 120,
             // Changed-only autosave, one timing for all.
             AutosaveDelayMs = 1000,
             AutosaveMaxDelayMs = 6000,

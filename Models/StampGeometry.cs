@@ -11,8 +11,9 @@ public static class StampGeometry
 {
     public static readonly StampKind[] All =
     {
-        StampKind.Star, StampKind.Check, StampKind.Cross,
-        StampKind.Heart, StampKind.Sun, StampKind.Moon,
+        StampKind.Star, StampKind.Heart, StampKind.Sun,
+        StampKind.Smile, StampKind.Sad, StampKind.Flag,
+        StampKind.Moon, StampKind.Check, StampKind.Cross,
         StampKind.Arrow, StampKind.Exclaim
     };
 
@@ -25,6 +26,9 @@ public static class StampGeometry
         StampKind.Moon => "Moon",
         StampKind.Arrow => "Arrow",
         StampKind.Exclaim => "Exclamation",
+        StampKind.Smile => "Smile",
+        StampKind.Sad => "Sad",
+        StampKind.Flag => "Flag",
         _ => "Star"
     };
 
@@ -108,6 +112,41 @@ public static class StampGeometry
                     new() { (0, -0.9), (0, 0.35) },
                     new() { (0, 0.78), (0, 0.82) }
                 };
+            case StampKind.Smile:
+            case StampKind.Sad:
+            {
+                bool smile = kind == StampKind.Smile;
+                var face = new List<(double, double)>();
+                for (int i = 0; i <= 32; i++)
+                {
+                    double t = i * 2 * Math.PI / 32;
+                    face.Add((0.9 * Math.Cos(t), 0.9 * Math.Sin(t)));
+                }
+                var mouth = new List<(double, double)>();
+                for (int i = 0; i <= 16; i++)
+                {
+                    double t = Math.PI * (0.15 + 0.7 * i / 16.0);
+                    mouth.Add((0.5 * Math.Cos(t),
+                        (smile ? 0.15 : 0.75) + (smile ? 0.45 : -0.45)
+                            * Math.Sin(t)));
+                }
+                return new()
+                {
+                    face, mouth,
+                    new() { (-0.35, -0.3), (-0.33, -0.28) },
+                    new() { (0.35, -0.3), (0.33, -0.28) }
+                };
+            }
+            case StampKind.Flag:
+                return new()
+                {
+                    new() { (-0.6, -0.9), (-0.6, 0.9) },
+                    new()
+                    {
+                        (-0.6, -0.9), (0.75, -0.62),
+                        (-0.6, -0.25), (-0.6, -0.9)
+                    }
+                };
             default: // Star
             {
                 var pts = new List<(double, double)>();
@@ -125,7 +164,7 @@ public static class StampGeometry
     /// <summary>Closed icons render filled solid (not outline).</summary>
     public static bool IsFilled(StampKind kind) => kind is
         StampKind.Star or StampKind.Heart or StampKind.Moon
-        or StampKind.Arrow or StampKind.Sun;
+        or StampKind.Arrow or StampKind.Sun or StampKind.Flag;
 
     /// <summary>Four box corners (TL, TR, BR, BL) for a stamp centred
     /// at (cx, cy) with the given half-size, in page points.</summary>

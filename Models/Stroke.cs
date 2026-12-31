@@ -36,7 +36,9 @@ public enum EraserMode
 /// only; stored in autosave/project files.</summary>
 public enum StampKind
 {
-    Star, Check, Cross, Heart, Sun, Moon, Arrow, Exclaim
+    Star, Check, Cross, Heart, Sun, Moon, Arrow, Exclaim,
+    // Appended trial22 (Note sticker grid): old files unchanged.
+    Smile, Sad, Flag
 }
 
 /// <summary>How the page may move. Fullscreen defaults to VerticalOnly.</summary>
@@ -109,7 +111,10 @@ public enum ShapeKind
     /// corners (TL, TR, BR, BL), ImageFile names the PNG in the
     /// page-images store. Free-scale/rotate/move like a shape.
     /// Appended 2026-12-26.</summary>
-    Image
+    Image,
+    /// <summary>Dotted rubber band (trial22): click vertices,
+    /// dotted closed polygon.</summary>
+    DottedRubberBand
 }
 
 /// <summary>Note-style pen types. FIXED decision (v0.7.4): every
@@ -120,7 +125,25 @@ public enum PenType
     Fountain,
     Brush,
     Pencil,
-    Marker
+    Marker,
+    // Note ink-engine pen set (trial14, appended: old files load
+    // unchanged). Hard/Bamboo/Texture/Magic join Brush/Mark(er)/
+    // Laser to complete Note's seven pen types.
+    Hard,
+    Bamboo,
+    Texture,
+    Magic
+}
+
+/// <summary>Custom texture for the Texture pen (trial21, appended:
+/// old files default Grain = the trial14 texture grain).</summary>
+public enum TextureKind
+{
+    Grain,
+    Chalk,
+    Canvas,
+    Rough,
+    Dots
 }
 
 public static class PenTypeInfo
@@ -130,7 +153,7 @@ public static class PenTypeInfo
         // No opacity dimension: semi-transparent pen ink showed
         // through itself wherever strokes overlapped. Only the
         // highlighter (separate tool) is translucent.
-        PenType.Marker => (1.0, false),
+        PenType.Marker or PenType.Hard => (1.0, false),
         _ => (1.0, true) // Fountain / Brush / Pencil: same thickness
     };
 }
@@ -204,6 +227,9 @@ public sealed class Stroke
     /// ink itself is always fully opaque).</summary>
     public PenType Pen { get; set; } = PenType.Fountain;
 
+    /// <summary>Custom texture grain (only Pen == Texture).</summary>
+    public TextureKind Texture { get; set; } = TextureKind.Grain;
+
     /// <summary>Which stamp icon (only when Kind == Stamp).</summary>
     public StampKind Stamp { get; set; } = StampKind.Star;
 
@@ -236,8 +262,22 @@ public sealed class Stroke
     public string? ImageFile { get; set; }
 
     [JsonIgnore]
-    public InkProfile Profile =>
-        Pen == PenType.Brush ? InkProfile.Brush : InkProfile.Standard;
+    public InkProfile Profile => Pen switch
+    {
+        PenType.Brush => InkProfile.Brush,
+        PenType.Hard => InkProfile.Hard,
+        PenType.Bamboo => InkProfile.Bamboo,
+        PenType.Texture => Texture switch
+        {
+            TextureKind.Chalk => InkProfile.TextureChalk,
+            TextureKind.Canvas => InkProfile.TextureCanvas,
+            TextureKind.Rough => InkProfile.TextureRough,
+            TextureKind.Dots => InkProfile.TextureDots,
+            _ => InkProfile.Texture
+        },
+        PenType.Magic => InkProfile.Magic,
+        _ => InkProfile.Standard
+    };
 
     public List<InkPoint> Points { get; set; } = new();
 
@@ -282,6 +322,7 @@ public sealed class Stroke
             IsHighlighter = IsHighlighter,
             PressureSensitive = PressureSensitive,
             Pen = Pen,
+            Texture = Texture,
             Stamp = Stamp,
             TableRows = TableRows,
             TableCols = TableCols,
@@ -313,6 +354,7 @@ public sealed class Stroke
         IsHighlighter = IsHighlighter,
         PressureSensitive = PressureSensitive,
         Pen = Pen,
+        Texture = Texture,
         Stamp = Stamp,
         TableRows = TableRows,
         TableCols = TableCols,

@@ -360,11 +360,11 @@ public static class ToolIconFactory
 
     private static readonly Dictionary<string, Color> ToolHues = new()
     {
-        ["Pointer"] = Color.FromRgb(56, 189, 248),     // sky
-        ["Pen"] = Color.FromRgb(167, 139, 250),        // violet
+        ["Pointer"] = Color.FromRgb(30, 127, 232),     // screenshot blue
+        ["Pen"] = Color.FromRgb(242, 78, 134),        // screenshot pink
         ["Highlighter"] = Color.FromRgb(250, 204, 21), // yellow
-        ["Eraser"] = Color.FromRgb(244, 114, 182),     // pink
-        ["Shapes"] = Color.FromRgb(45, 212, 191),      // teal
+        ["Eraser"] = Color.FromRgb(244, 91, 120),     // screenshot rose
+        ["Shapes"] = Color.FromRgb(123, 92, 224),      // screenshot purple
         ["Lasso"] = Color.FromRgb(251, 146, 60),       // orange
         ["Select"] = Color.FromRgb(251, 146, 60),
         ["Thickness"] = Color.FromRgb(34, 211, 238),   // cyan
@@ -428,10 +428,13 @@ public static class ToolIconFactory
         }
         else
         {
+            // Trial16 screenshot: solid soft-3D tile even when
+            // inactive; active gets white ring + brighter top.
             gradient.GradientStops.Add(new GradientStop(
-                Color.FromArgb(64, hue.R, hue.G, hue.B), 0));
+                Mix(hue, Colors.White, 0.22), 0));
+            gradient.GradientStops.Add(new GradientStop(hue, 0.55));
             gradient.GradientStops.Add(new GradientStop(
-                Color.FromArgb(30, hue.R, hue.G, hue.B), 1));
+                Mix(hue, Colors.Black, 0.22), 1));
         }
         return FrozenBrush(gradient);
     }

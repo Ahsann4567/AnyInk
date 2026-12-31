@@ -391,18 +391,18 @@ public partial class MainWindow
         if (next >= 0) _ = ActivateTabAsync(_tabs[next]);
     }
 
-    private void PrevTab_Click(object sender, RoutedEventArgs e) =>
-        CycleTab(-1);
+        private void PrevTab_Click(object sender, RoutedEventArgs e)
+    { ReleaseStickyCapture(); CycleTab(-1); }
 
-    private void NextTab_Click(object sender, RoutedEventArgs e) =>
-        CycleTab(1);
+        private void NextTab_Click(object sender, RoutedEventArgs e)
+    { ReleaseStickyCapture(); CycleTab(1); }
 
     /// <summary>Fullscreen ⏪/⏩ tab buttons beside the zoom controls:
     /// shown only in fullscreen (windowed mode has the tab bar), and
     /// dimmed/disabled while a single tab is open.</summary>
     private void UpdateFullscreenTabButtons()
     {
-        bool show = _fullscreen;
+        bool show = true; // Trial15 LeftDock: always visible
         bool enabled = _tabs.Count >= 2;
         if (PrevTabBtn != null)
         {

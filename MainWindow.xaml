@@ -5,12 +5,48 @@
         Title="AnyInk"
         Icon="pack://application:,,,/AnyInk.Resource;component/Assets/AnyInk.ico"
         Width="1280" Height="800" MinWidth="900" MinHeight="560"
+        WindowStartupLocation="CenterScreen" WindowState="Maximized"
         Background="{DynamicResource BgBrush}"
         AllowDrop="True"
         PreviewKeyDown="Window_PreviewKeyDown"
         DragOver="Window_DragOver"
         Drop="Window_Drop">
     <Window.Resources>
+        <ResourceDictionary>
+        <ResourceDictionary.MergedDictionaries><ResourceDictionary Source="pack://application:,,,/AnyInk.MainUi;component/Resources/Icons3D/Icons3D.xaml"/></ResourceDictionary.MergedDictionaries>
+        <!-- Trial15 soft-3D dock: frozen gradients only, no live
+             shadow/blur on buttons; pill shadow stripped Tier0. -->
+        <LinearGradientBrush x:Key="DockPillBrush" StartPoint="0,0" EndPoint="0,1">
+            <GradientStop Color="#F7FFFFFF" Offset="0"/>
+            <GradientStop Color="#F2EFF4FA" Offset="0.45"/>
+            <GradientStop Color="#F2E2EAF3" Offset="1"/>
+        </LinearGradientBrush>
+        <!-- Trial16 screenshot tiles: frozen gradients, white glyphs -->
+        <LinearGradientBrush x:Key="TileSlateBrush" StartPoint="0,0" EndPoint="0,1"><GradientStop Color="#FF8A9BB3" Offset="0"/><GradientStop Color="#FF647891" Offset="0.55"/><GradientStop Color="#FF4A5E76" Offset="1"/></LinearGradientBrush>
+        <LinearGradientBrush x:Key="TileBlueBrush" StartPoint="0,0" EndPoint="0,1"><GradientStop Color="#FF4FA3FF" Offset="0"/><GradientStop Color="#FF1E7FE8" Offset="0.55"/><GradientStop Color="#FF0F63C4" Offset="1"/></LinearGradientBrush>
+        <LinearGradientBrush x:Key="TileOrangeBrush" StartPoint="0,0" EndPoint="0,1"><GradientStop Color="#FFFFB03A" Offset="0"/><GradientStop Color="#FFF5871F" Offset="0.55"/><GradientStop Color="#FFDD6A08" Offset="1"/></LinearGradientBrush>
+        <LinearGradientBrush x:Key="TilePinkBrush" StartPoint="0,0" EndPoint="0,1"><GradientStop Color="#FFFF7FA8" Offset="0"/><GradientStop Color="#FFF24E86" Offset="0.55"/><GradientStop Color="#FFD92F68" Offset="1"/></LinearGradientBrush>
+        <LinearGradientBrush x:Key="TileRoseBrush" StartPoint="0,0" EndPoint="0,1"><GradientStop Color="#FFFF8FA3" Offset="0"/><GradientStop Color="#FFF45B78" Offset="0.55"/><GradientStop Color="#FFD93A58" Offset="1"/></LinearGradientBrush>
+        <LinearGradientBrush x:Key="TilePurpleBrush" StartPoint="0,0" EndPoint="0,1"><GradientStop Color="#FF9B7BFF" Offset="0"/><GradientStop Color="#FF7B5CE0" Offset="0.55"/><GradientStop Color="#FF5F3FC4" Offset="1"/></LinearGradientBrush>
+        <Style x:Key="DockPill" TargetType="Border">
+            <Setter Property="Background" Value="{DynamicResource DockBrush}"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource DockBorderBrush}"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="CornerRadius" Value="24"/>
+            <Setter Property="Padding" Value="10,8,10,7"/>
+            <Setter Property="VerticalAlignment" Value="Bottom"/>
+        </Style>
+        <Style x:Key="DockPillLeft" TargetType="Border" BasedOn="{StaticResource DockPill}">
+            <Setter Property="CornerRadius" Value="0,20,20,0"/>
+            <Setter Property="BorderThickness" Value="0,1,1,0"/>
+            <Setter Property="Padding" Value="8,8,10,8"/>
+        </Style>
+        <Style x:Key="DockPillRight" TargetType="Border" BasedOn="{StaticResource DockPill}">
+            <Setter Property="CornerRadius" Value="20,0,0,20"/>
+            <Setter Property="BorderThickness" Value="1,1,0,0"/>
+            <Setter Property="Padding" Value="10,8,8,8"/>
+        </Style>
+
         <Style x:Key="RadialButton" TargetType="Button">
             <Setter Property="Width" Value="48"/>
             <Setter Property="Height" Value="48"/>
@@ -38,6 +74,7 @@
                 </Setter.Value>
             </Setter>
         </Style>
+        </ResourceDictionary>
     </Window.Resources>
 
     <Grid>
@@ -56,7 +93,7 @@
              Fullscreen stays clean: this bar hides entirely. -->
         <Border x:Name="TopBar" Grid.Row="0" Background="{DynamicResource SurfaceBrush}"
                 BorderBrush="{DynamicResource HairlineBrush}" BorderThickness="0,0,0,1"
-                Padding="4,3,10,3" Height="44">
+                Padding="4,2,10,2" Height="34">
             <Grid x:Name="TopBarContent">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="Auto"/>
@@ -826,6 +863,12 @@
                                 HorizontalAlignment="Right" Content="✕" FontSize="14"
                                 ToolTip="Close" Click="ClosePopovers_Click"/>
                     </Grid>
+                    <StackPanel Orientation="Horizontal" Margin="0,8,0,0">
+                        <Button Style="{StaticResource ToolButton}" ClickMode="Press" Content="Shapes" Width="90"/>
+                        <Border Style="{StaticResource Divider}"/><Button x:Name="ShapesGeometryBtn" Style="{StaticResource ToolButton}" ClickMode="Press" Content="Geometry" Width="110" Click="ShapesGeometry_Click"/>
+                        <Button x:Name="ShapesTextBtn" Style="{StaticResource ToolButton}" ClickMode="Press" Content="Text (T)" Width="90" Click="ShapesText_Click"/>
+                        <Button x:Name="ShapesFillBtn" Style="{StaticResource ToolButton}" ClickMode="Press" Content="Fill" Width="80" Click="ShapesFill_Click"/>
+                    </StackPanel>
                     <!-- Paste copied shape/table/ink (ClipboardModule):
                          copy on one page, open Shapes on another page,
                          paste here. Shown only when clipboard holds ink. -->
@@ -985,6 +1028,30 @@
                 </StackPanel>
             </Border>
 
+            <!-- Fill popover (trial22, in Shapes): pick fill
+                 colour, then tap inside a closed shape. -->
+            <Border x:Name="FillPop" Visibility="Collapsed" HorizontalAlignment="Left"
+                    VerticalAlignment="Bottom" Width="300" Margin="300,0,0,76"
+                    Background="{DynamicResource PanelBrush}" BorderBrush="{DynamicResource BorderBrush2}"
+                    BorderThickness="1" CornerRadius="14" Padding="14">
+                <StackPanel>
+                    <Grid>
+                        <TextBlock Text="Fill" Foreground="{DynamicResource TextBrush}"
+                                   FontSize="14" FontWeight="Bold" VerticalAlignment="Center"/>
+                        <Button Style="{StaticResource ToolButton}" Width="32" Height="32"
+                                HorizontalAlignment="Right" Content="✕" FontSize="14"
+                                ToolTip="Close" Click="ClosePopovers_Click"/>
+                    </Grid>
+                    <Border Background="{DynamicResource SurfaceMutedBrush}" BorderBrush="{DynamicResource BorderBrush2}"
+                            BorderThickness="1" CornerRadius="12" Padding="7" Margin="0,8,0,0">
+                        <UniformGrid x:Name="FillPresetPanel" Columns="4"/>
+                    </Border>
+                    <TextBlock Text="Pick a colour, then tap inside a closed shape to fill it."
+                               Foreground="{DynamicResource MutedBrush}" FontSize="11.5"
+                               TextWrapping="Wrap" Margin="2,8,0,0"/>
+                </StackPanel>
+            </Border>
+
             <!-- Geometry popover: separate section/button from
                  Shapes (Gemini trial). Same instruments/handlers. -->
             <Border x:Name="GeometryPop" Visibility="Collapsed" HorizontalAlignment="Left"
@@ -1131,24 +1198,29 @@
                  slots as the toolbar; wheel/hex below edits the
                  selected slot. No PRO badges, everything usable. -->
             <Border x:Name="PenPop" Visibility="Collapsed" HorizontalAlignment="Left"
-                    VerticalAlignment="Bottom" Width="580" Margin="90,0,0,72"
+                    VerticalAlignment="Bottom" Width="840" Margin="60,0,0,72"
                     Background="{DynamicResource PanelBrush}" BorderBrush="{DynamicResource BorderBrush2}"
                     BorderThickness="1" CornerRadius="14" Padding="14">
                 <StackPanel>
+                    <Border Background="#0B0B0D" CornerRadius="14,14,0,0"
+                            Margin="-14,-14,-14,10" Padding="18,11,10,11">
                     <Grid>
-                        <TextBlock Text="PEN" Foreground="{DynamicResource MutedBrush}"
-                                   FontSize="11" FontWeight="Bold" VerticalAlignment="Center"/>
-                        <Button Style="{StaticResource ToolButton}" Width="32" Height="32"
-                                HorizontalAlignment="Right" Content="✕" FontSize="14"
+                        <TextBlock x:Name="PenPopTitle" Text="Hard-tipped pen"
+                                   Foreground="White"
+                                   FontSize="16" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                        <Button Width="34" Height="30" Background="Transparent"
+                                BorderThickness="0" Foreground="White"
+                                HorizontalAlignment="Right" Content="✕" FontSize="15"
                                 ToolTip="Close" Click="ClosePopovers_Click"/>
                     </Grid>
+                    </Border>
                     <Grid Margin="0,4,0,0">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="*"/>
-                            <ColumnDefinition Width="140"/>
+                            <ColumnDefinition Width="196"/>
                         </Grid.ColumnDefinitions>
                         <StackPanel Margin="0,0,12,0">
-                            <TextBlock Text="Pen thickness" Foreground="{DynamicResource TextBrush}"
+                            <TextBlock Text="Pen thickness" Visibility="Collapsed" Foreground="{DynamicResource TextBrush}"
                                        FontSize="12.5" FontWeight="Bold" Margin="2,2,0,2"/>
                             <!-- Thickness slider + preview dot (top) -->
                             <Grid>
@@ -1169,22 +1241,51 @@
                                              VerticalAlignment="Center"/>
                                 </Grid>
                             </Grid>
-                            <TextBlock x:Name="PenThickValue" Foreground="{DynamicResource MutedBrush}"
+                            <StackPanel Orientation="Horizontal" Margin="2,6,0,0">
+                                <Button Style="{StaticResource ToolButton}" ClickMode="Press" Content="Small" Width="64" Tag="2" Click="PenPreset_Click"/>
+                                <Button Style="{StaticResource ToolButton}" ClickMode="Press" Content="Medium" Width="72" Tag="4" Click="PenPreset_Click"/>
+                                <Button Style="{StaticResource ToolButton}" ClickMode="Press" Content="Large" Width="64" Tag="8" Click="PenPreset_Click"/>
+                            </StackPanel>
+                            <TextBlock x:Name="PenThickValue" Visibility="Collapsed" Foreground="{DynamicResource MutedBrush}"
                                        FontSize="11.5" Margin="2,2,0,0"/>
                             <!-- Pen tray (bottom-left) -->
                             <Border Background="{DynamicResource SurfaceMutedBrush}" BorderBrush="{DynamicResource BorderBrush2}"
                                     BorderThickness="1" CornerRadius="12" Padding="6,8,6,4"
                                     Margin="0,8,0,0">
-                                <UniformGrid x:Name="PenTypePanel" Columns="4"/>
+                                <UniformGrid x:Name="PenTypePanel" Columns="7"/>
                             </Border>
+                        </StackPanel>
+                        <!-- Right panel: 12-colour grid + eyedropper;
+                             stamp/texture grids replace it. -->
+                        <StackPanel Grid.Column="1">
+                        <StackPanel x:Name="PenColourPanel">
+                            <Grid>
+                                <TextBlock Text="COLOURS" Foreground="{DynamicResource MutedBrush}"
+                                           FontSize="10.5" FontWeight="Bold" VerticalAlignment="Center"/>
+                                <Button x:Name="PenResetColoursBtn" Style="{StaticResource ToolButton}"
+                                        Width="32" Height="32" HorizontalAlignment="Right"
+                                        ToolTip="Reset front colours to white, yellow, green, pink, blue"
+                                        Click="ResetColours_Click">
+                                    <Path Data="{StaticResource IconRefresh}" Width="16" Height="16" Stretch="Uniform" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="2" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Fill="Transparent"/>
+                                </Button>
+                            </Grid>
+                            <Border Background="{DynamicResource SurfaceMutedBrush}" BorderBrush="{DynamicResource BorderBrush2}"
+                                    BorderThickness="1" CornerRadius="12" Padding="7" Margin="0,5,0,0">
+                                <UniformGrid x:Name="PenPresetPanel" Columns="4"/>
+                            </Border>
+                            <UniformGrid x:Name="PenSlotPanel" Columns="3" Visibility="Collapsed"/>
+                            <TextBlock Text="Wheel / hex / eyedropper = custom colour. Pencil badge on a slot edits that front colour."
+                                       Foreground="{DynamicResource MutedBrush}" FontSize="10.5"
+                                       TextWrapping="Wrap" Margin="2,7,0,0"/>
+                        </StackPanel>
                             <!-- Stamp icons (replace Marker): tap one,
                                  then tap the slide to place it. -->
                             <Border x:Name="StampPanelBorder" Visibility="Collapsed"
                                     Background="{DynamicResource SurfaceMutedBrush}" BorderBrush="{DynamicResource BorderBrush2}"
                                     BorderThickness="1" CornerRadius="12" Padding="6"
-                                    Margin="0,8,0,0">
+                                    Margin="0,5,0,0">
                                 <StackPanel>
-                                    <TextBlock Text="STAMP — tap the slide to place it"
+                                    <TextBlock Text="STAMP PEN — pick a sticker, then move the pen: the sticker draws"
                                                Foreground="{DynamicResource MutedBrush}"
                                                FontSize="10.5" FontWeight="Bold" Margin="4,2,0,6"/>
                                     <UniformGrid x:Name="StampPanel" Columns="4"/>
@@ -1196,26 +1297,20 @@
                                             ToolTip="Stamp size — tiny stars to big markers"/>
                                 </StackPanel>
                             </Border>
-                        </StackPanel>
-                        <!-- Colour grid (right): 5 front slots + eyedropper -->
-                        <StackPanel Grid.Column="1">
-                            <Grid>
-                                <TextBlock Text="FRONT COLOURS" Foreground="{DynamicResource MutedBrush}"
-                                           FontSize="10.5" FontWeight="Bold" VerticalAlignment="Center"/>
-                                <Button x:Name="PenResetColoursBtn" Style="{StaticResource ToolButton}"
-                                        Width="32" Height="32" HorizontalAlignment="Right"
-                                        ToolTip="Reset front colours to white, yellow, green, pink, blue"
-                                        Click="ResetColours_Click">
-                                    <Path Data="{StaticResource IconRefresh}" Width="16" Height="16" Stretch="Uniform" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="2" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Fill="Transparent"/>
-                                </Button>
-                            </Grid>
-                            <Border Background="{DynamicResource SurfaceMutedBrush}" BorderBrush="{DynamicResource BorderBrush2}"
-                                    BorderThickness="1" CornerRadius="12" Padding="7" Margin="0,5,0,0">
-                                <UniformGrid x:Name="PenSlotPanel" Columns="3"/>
+                            <!-- Texture pen custom textures (trial21):
+                                 shown when Texture pen is picked;
+                                 writing follows the chosen grain. -->
+                            <Border x:Name="TexturePanelBorder" Visibility="Collapsed"
+                                    Background="{DynamicResource SurfaceMutedBrush}" BorderBrush="{DynamicResource BorderBrush2}"
+                                    BorderThickness="1" CornerRadius="12" Padding="6"
+                                    Margin="0,5,0,0">
+                                <StackPanel>
+                                    <TextBlock Text="TEXTURE — writing follows the chosen grain"
+                                               Foreground="{DynamicResource MutedBrush}"
+                                               FontSize="10.5" FontWeight="Bold" Margin="4,2,0,6"/>
+                                    <UniformGrid x:Name="TexturePanel" Columns="2"/>
+                                </StackPanel>
                             </Border>
-                            <TextBlock Text="Wheel / hex / eyedropper = custom colour. Pencil badge on a slot edits that front colour."
-                                       Foreground="{DynamicResource MutedBrush}" FontSize="10.5"
-                                       TextWrapping="Wrap" Margin="2,7,0,0"/>
                         </StackPanel>
                     </Grid>
                     <Border Style="{StaticResource Divider}" Width="Auto" Height="1" Margin="0,12,0,11"/>
@@ -1507,10 +1602,8 @@
                             </StackPanel>
                             <StackPanel x:Name="SecPen" Tag="Pen">
                                 <TextBlock Text="Pen &amp; Tools" Foreground="{DynamicResource TextBrush}" FontSize="16" FontWeight="Bold" Margin="0,20,0,2"/>
-                                <Button Style="{StaticResource LabelButton}" MinHeight="50" Margin="0,5,0,0" HorizontalContentAlignment="Left" Padding="16,8" Tag="thumb eraser finger rub" ToolTip="One large thumb/finger rub erases. Off by default." Click="SettingThumb_Click"><TextBlock x:Name="SetThumbText" Text="Thumb eraser: Off" FontWeight="Bold" FontSize="14"/></Button>
-                                <Button Style="{StaticResource LabelButton}" MinHeight="50" Margin="0,5,0,0" HorizontalContentAlignment="Left" Padding="16,8" Tag="palm erase cluster duster" ToolTip="Rub with palm / 3+ fingers while pen is selected. Two fingers never erase." Click="SettingPalm_Click"><TextBlock x:Name="SetPalmText" Text="Palm erase (palm cluster): On" FontWeight="Bold" FontSize="14"/></Button>
-                                <Button Style="{StaticResource LabelButton}" MinHeight="50" Margin="0,5,0,0" HorizontalContentAlignment="Left" Padding="16,8" Tag="multitouch multi pen two teachers palm area eraser" ToolTip="On: multiple pens/fingers write together, large palm/fist erases. Off: normal palm-cluster erase." Click="SettingMultiTouch_Click"><TextBlock x:Name="SetMultiTouchText" Text="Multitouch (multi-pen): Off" FontWeight="Bold" FontSize="14"/></Button>
-                                <Button Style="{StaticResource LabelButton}" MinHeight="50" Margin="0,5,0,0" HorizontalContentAlignment="Left" Padding="16,8" Tag="board type ir capacitive palm raw hid width" ToolTip="Board type for palm erase from raw touch width. Auto: AnyInk decides per board. Tap to change Auto / IR / Capacitive." Click="SettingBoardType_Click"><TextBlock x:Name="SetBoardTypeText" Text="Board type (palm): Auto" FontWeight="Bold" FontSize="14"/></Button>
+                                <Button Style="{StaticResource LabelButton}" MinHeight="50" Margin="0,5,0,0" HorizontalContentAlignment="Left" Padding="16,8" Tag="multitouch multi pen two teachers palm area eraser" ToolTip="On: multiple pens/fingers write together. Palm erase works either way." Click="SettingMultiTouch_Click"><TextBlock x:Name="SetMultiTouchText" Text="Multitouch (multi-pen): Off" FontWeight="Bold" FontSize="14"/></Button>
+                                <Button Style="{StaticResource LabelButton}" MinHeight="50" Margin="0,5,0,0" HorizontalContentAlignment="Left" Padding="16,8" Tag="board type ir capacitive palm raw hid width" ToolTip="Advanced override only. Auto detects the board itself; tap only if palm erase misbehaves: Auto / IR / Capacitive." Click="SettingBoardType_Click"><TextBlock x:Name="SetBoardTypeText" Text="Board type (advanced): Auto (auto-detect)" FontWeight="Bold" FontSize="14"/></Button>
                                 <Button Style="{StaticResource LabelButton}" MinHeight="50" Margin="0,5,0,0" HorizontalContentAlignment="Left" Padding="16,8" Tag="windows gesture block desktop three four finger" ToolTip="Permanently disable Windows 3/4-finger touch gestures on this PC so palm rub never goes to desktop. Sign out once after turning on." Click="SettingWinGestures_Click"><TextBlock x:Name="SetWinGesturesText" Text="Block Windows 3/4-finger gestures: Off" FontWeight="Bold" FontSize="14"/></Button>
                                 <Button Style="{StaticResource LabelButton}" MinHeight="50" Margin="0,5,0,0" HorizontalContentAlignment="Left" Padding="16,8" Tag="windows touch settings gesture" ToolTip="Open Windows Touch settings (turn three- and four-finger gestures off there for instant effect)." Click="SettingWinTouchSettings_Click"><TextBlock Text="Open Windows Touch settings" FontWeight="Bold" FontSize="14"/></Button>
                                 <Button Style="{StaticResource LabelButton}" MinHeight="50" Margin="0,5,0,0" HorizontalContentAlignment="Left" Padding="16,8" Tag="intelligent shapes snap freehand" ToolTip="Rough freehand shapes snap to perfect shapes." Click="SettingIntelligent_Click"><TextBlock x:Name="SetIntelligentText" Text="Intelligent shapes: On" FontWeight="Bold" FontSize="14"/></Button>
@@ -1518,8 +1611,6 @@
                             <StackPanel x:Name="SecPerformance" Tag="Performance">
                                 <TextBlock Text="Performance" Foreground="{DynamicResource TextBrush}" FontSize="16" FontWeight="Bold" Margin="0,20,0,2"/>
                                 <Button Style="{StaticResource LabelButton}" MinHeight="50" Margin="0,5,0,0" HorizontalContentAlignment="Left" Padding="16,8" Tag="prefetch next page weak ram cpu speed" ToolTip="Prepare neighbouring pages ahead. Off saves RAM/CPU." Click="SettingPrefetch_Click"><TextBlock x:Name="SetPrefetchText" Text="Next-page prefetch: On" FontWeight="Bold" FontSize="14"/></Button>
-                                <Button Style="{StaticResource LabelButton}" MinHeight="50" Margin="0,5,0,0" HorizontalContentAlignment="Left" Padding="16,8" Tag="ink polish idle sharpen smooth" ToolTip="Sharpen committed ink while idle. Off keeps plain vector ink." Click="SettingPolish_Click"><TextBlock x:Name="SetPolishText" Text="Ink polish (idle): On" FontWeight="Bold" FontSize="14"/></Button>
-                                <Button Style="{StaticResource LabelButton}" MinHeight="50" Margin="0,5,0,0" HorizontalContentAlignment="Left" Padding="16,8" Tag="d3d ink surface gpu direct3d writing layer" ToolTip="Own D3D ink surface: wet ink renders on a separate GPU layer. Off uses the proven WPF path. Any failure falls back automatically." Click="SettingD3D_Click"><TextBlock x:Name="SetD3DText" Text="D3D ink surface: Off" FontWeight="Bold" FontSize="14"/></Button>
                                 <TextBlock Text="Feature modules" Foreground="{DynamicResource TextBrush}" FontSize="16" FontWeight="Bold" Margin="0,20,0,2"/>
                                 <TextBlock Text="Modules load without touching the core. Tap a module to enable or disable it. A broken module never stops AnyInk." Foreground="{DynamicResource MutedBrush}" FontSize="12.5" TextWrapping="Wrap" Margin="0,4,0,4"/>
                                 <StackPanel x:Name="PluginModulesPanel"/>
@@ -1738,6 +1829,9 @@
                     HorizontalAlignment="Left" VerticalAlignment="Top"
                     Background="Transparent" BorderThickness="0" Padding="0">
                 <StackPanel Orientation="Vertical">
+                    <Button x:Name="MoveSelectionBtn" Style="{StaticResource IconOnlyButton}" Width="32" Height="32"
+                            ToolTip="Move shape: tap, then drag the shape to move it"
+                            Click="MoveSelection_Click"/>
                     <Button x:Name="CopySelectionBtn" Style="{StaticResource IconOnlyButton}" Width="32" Height="32"
                             ToolTip="Copy annotation (Ctrl+C)"
                             Click="CopySelection_Click"/>
@@ -1799,247 +1893,30 @@
                  Background, so the padding never blocks writing.
                  Bottom padding 0 keeps the glass flush with the
                  bottom edge exactly as before. -->
-            <Border x:Name="Toolbar" Visibility="Collapsed" HorizontalAlignment="Center" VerticalAlignment="Bottom"
-                    Margin="0" Padding="44,44,44,0">
-            <Border x:Name="ToolbarGlass"
-                    BorderBrush="#B8FFFFFF" BorderThickness="1"
-                    CornerRadius="24,24,0,0" Padding="10,8,10,7">
-                <Border.Background>
-                    <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
-                        <GradientStop Color="#E6465A7D" Offset="0"/>
-                        <GradientStop Color="#E0364A68" Offset="0.45"/>
-                        <GradientStop Color="#F0202E47" Offset="1"/>
-                    </LinearGradientBrush>
-                </Border.Background>
-                <Border.Effect>
-                    <DropShadowEffect BlurRadius="30" ShadowDepth="7" Opacity="0.62" Color="Black"/>
-                </Border.Effect>
-                <Grid>
-                <Border CornerRadius="18" Height="20" VerticalAlignment="Top"
-                        Margin="-4,-4,-4,0" IsHitTestVisible="False">
-                    <Border.Background>
-                        <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
-                            <GradientStop Color="#66FFFFFF" Offset="0"/>
-                            <GradientStop Color="#14FFFFFF" Offset="0.55"/>
-                            <GradientStop Color="#00FFFFFF" Offset="1"/>
-                        </LinearGradientBrush>
-                    </Border.Background>
+            <Border x:Name="Toolbar" Visibility="Collapsed" VerticalAlignment="Bottom" HorizontalAlignment="Stretch" Margin="0" Padding="0" Background="{x:Null}">
+            <Grid Background="{x:Null}">
+                <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                <Border x:Name="LeftDockGlass" Grid.Column="0" Style="{StaticResource DockPillLeft}" HorizontalAlignment="Left" VerticalAlignment="Bottom">
+                    <StackPanel x:Name="LeftDock" Orientation="Horizontal" VerticalAlignment="Center"><Button x:Name="FlipLeftBtn" Style="{StaticResource Dock3DButton}" ClickMode="Press" Foreground="White" ToolTip="Collapse left" Click="FlipToolbar_Click" ><Image Source="{StaticResource Icon3D_CollapseLeft}" Width="44" Height="44"/></Button>
+                    <Border x:Name="Grip" Cursor="Hand" Width="38" Height="38" Margin="2,0" CornerRadius="11" Background="{StaticResource TileSlateBrush}" BorderBrush="#59FFFFFF" BorderThickness="1" VerticalAlignment="Center" ToolTip="Pen status — tap to collapse toolbar (Ctrl+H)" MouseLeftButtonDown="Grip_MouseLeftButtonDown"/><Button x:Name="ScreenToolbarBtn" Style="{StaticResource Dock3DButton}" ClickMode="Press" Foreground="White" ToolTip="Screen annotate" Click="ScreenAnnotate_Click" ><Image Source="{StaticResource Icon3D_Screen}" Width="44" Height="44"/></Button><Button x:Name="PrevTabBtn" Style="{StaticResource Dock3DButton}" ClickMode="Press" Foreground="White" ToolTip="Previous tab" Click="PrevTab_Click" ><Image Source="{StaticResource Icon3D_PrevTab}" Width="44" Height="44"/></Button><Button x:Name="NextTabBtn" Style="{StaticResource Dock3DButton}" ClickMode="Press" Foreground="White" ToolTip="Next tab" Click="NextTab_Click" ><Image Source="{StaticResource Icon3D_NextTab}" Width="44" Height="44"/></Button></StackPanel>
                 </Border>
-                <Grid><Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-                    <Button x:Name="FlipLeftBtn" Grid.Column="0" Style="{StaticResource ToolButton}" Width="40" Height="48" ToolTip="Flip toolbar" Click="FlipToolbar_Click">
-                        <Canvas Width="26" Height="24">
-                            <Path Data="M 6,6 L 6,18" Stroke="White" StrokeThickness="3.2" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Fill="Transparent"/>
-                            <Path Data="M 21,6 L 13,12 L 21,18" Stroke="White" StrokeThickness="3.2" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" Fill="Transparent"/>
-                        </Canvas>
-                    </Button>
-                    <StackPanel x:Name="ToolbarContent" Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
-                    <Border x:Name="Grip" Cursor="Hand" Width="36" Height="36" Margin="1,0"
-                            Background="Transparent" VerticalAlignment="Center"
-                            ToolTip="Tap icon to collapse toolbar to the side (Ctrl+H)"
-                            MouseLeftButtonDown="Grip_MouseLeftButtonDown">
-                        <!-- Screen bubble icon itself, installed in code
-                             from MakeGlossyToolIcon("Bubble"): icon only,
-                             no plate, no bubble-on-shape, no dots. -->
-                    </Border>
-
-                    <Button x:Name="PointerBtn" Style="{StaticResource ToolButton}" ClickMode="Press" Tag="Pointer"
-                            ToolTip="Pointer (V): swipe right-to-left = next slide, left-to-right = previous, drag up/down = scroll"
-                            Click="Tool_Click">
-                        <Path Data="{StaticResource IconPointer}" Width="18" Height="18" Stretch="Uniform"
-                              Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
-                              StrokeThickness="1.9" StrokeLineJoin="Round" Fill="Transparent"/>
-                    </Button>
-                    <Button x:Name="PenBtn" Style="{StaticResource ToolButton}" ClickMode="Press" Tag="Pen"
-                            ToolTip="Pen (P) — click again for pen options" Click="Tool_Click">
-                        <Path Data="{StaticResource IconPen}" Width="18" Height="18" Stretch="Uniform"
-                              Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
-                              StrokeThickness="1.9" StrokeLineJoin="Round" StrokeStartLineCap="Round"
-                              StrokeEndLineCap="Round" Fill="Transparent"/>
-                    </Button>
-                    <Button x:Name="HighlighterBtn" Style="{StaticResource ToolButton}" ClickMode="Press" Tag="Highlighter"
-                            ToolTip="Highlighter (H) — click again for options incl. laser pointer" Click="Tool_Click">
-                        <Path Data="{StaticResource IconHighlighter}" Width="18" Height="18" Stretch="Uniform"
-                              Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
-                              StrokeThickness="1.9" StrokeLineJoin="Round" StrokeStartLineCap="Round"
-                              StrokeEndLineCap="Round" Fill="Transparent"/>
-                    </Button>
-                    <Button x:Name="EraserBtn" Style="{StaticResource ToolButton}" ClickMode="Press" Tag="Eraser"
-                            ToolTip="Eraser (E) — click again for eraser options" Click="Tool_Click">
-                        <Path Data="{StaticResource IconEraser}" Width="18" Height="18" Stretch="Uniform"
-                              Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
-                              StrokeThickness="1.9" StrokeLineJoin="Round" StrokeStartLineCap="Round"
-                              StrokeEndLineCap="Round" Fill="Transparent"/>
-                    </Button>
-
-                    <Button x:Name="ShapesBtn" Style="{StaticResource ToolButton}" ClickMode="Press" Tag="Shapes"
-                            ToolTip="Shapes (T): line, arrow, rectangle, circle, triangle, axes, table"
-                            Click="Tool_Click">
-                        <Path Data="{StaticResource IconShapes}" Width="18" Height="18" Stretch="Uniform"
-                              Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
-                              StrokeThickness="1.9" StrokeLineJoin="Round" Fill="Transparent"/>
-                    </Button>
-                    <Button x:Name="GeometryBtn" Style="{StaticResource ToolButton}" ClickMode="Press" Tag="Geometry"
-                            ToolTip="Geometry: compass, divider, set squares, drafter, roller ruler, protractor"
-                            Click="Geometry_Click">
-                        <Path Data="{StaticResource IconGeometry}" Width="18" Height="18" Stretch="Uniform"
-                              Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
-                              StrokeThickness="1.9" StrokeLineJoin="Round" StrokeStartLineCap="Round"
-                              StrokeEndLineCap="Round" Fill="Transparent"/>
-                    </Button>
-                    <Button x:Name="TextBtn" Style="{StaticResource ToolButton}" ClickMode="Press" Tag="Text"
-                            ToolTip="Text (X): tap the page to add text, tap text to edit"
-                            Click="Tool_Click">
-                        <Path Data="{StaticResource IconText}" Width="18" Height="18" Stretch="Uniform"
-                              Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
-                              StrokeThickness="2.1" StrokeLineJoin="Round" StrokeStartLineCap="Round"
-                              StrokeEndLineCap="Round" Fill="Transparent"/>
-                    </Button>
-                    <Button x:Name="ScreenToolbarBtn" Style="{StaticResource ToolButton}" ClickMode="Press" Width="46" Height="44" Foreground="White"
-                            ToolTip="Screen annotate: bubble over browser / any app, tap bubble to write on it"
-                            Click="ScreenAnnotate_Click">
-                        <Path Data="{StaticResource IconScreen}" Width="18" Height="18" Stretch="Uniform"
-                              Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
-                              StrokeThickness="1.9" StrokeLineJoin="Round" StrokeStartLineCap="Round"
-                              StrokeEndLineCap="Round" Fill="Transparent"/>
-                    </Button>
-                    <!-- One Select button: Lasso first (priority),
-                         Rectangle inside its options. -->
-                    <Button x:Name="SelectBtn" Style="{StaticResource ToolButton}" ClickMode="Press" Tag="Lasso"
-                            ToolTip="Select: Lasso loop (Q) — click again for Lasso / Rectangle options"
-                            Click="SelectTool_Click">
-                        <Path x:Name="SelectBtnIcon" Data="{StaticResource IconLasso}" Width="18" Height="18" Stretch="Uniform"
-                              Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
-                              StrokeThickness="1.9" StrokeLineJoin="Round" StrokeDashArray="3 2"
-                              StrokeStartLineCap="Round" StrokeEndLineCap="Round" Fill="Transparent"/>
-                    </Button>
-
-                    <Border Style="{StaticResource Divider}"/>
-                    <StackPanel x:Name="ColorPanel" Orientation="Horizontal" VerticalAlignment="Center"/>
-                    <Border Style="{StaticResource Divider}"/>
-                    <StackPanel x:Name="ThicknessPanel" Orientation="Horizontal" VerticalAlignment="Center"/>
-                    <Border Style="{StaticResource Divider}"/>
-
-                    <Button x:Name="UndoBtn" Style="{StaticResource ToolButton}" Foreground="White" ToolTip="Undo (Ctrl+Z)" Click="Undo_Click">
-                        <Path Data="{StaticResource IconUndo}" Width="20" Height="20" Stretch="Uniform"
-                              Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
-                              StrokeThickness="1.9" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
-                              StrokeLineJoin="Round" Fill="Transparent"/>
-                    </Button>
-                    <Button x:Name="RedoBtn" Style="{StaticResource ToolButton}" Foreground="White" ToolTip="Redo (Ctrl+Y)" Click="Redo_Click">
-                        <Path Data="{StaticResource IconRedo}" Width="20" Height="20" Stretch="Uniform"
-                              Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
-                              StrokeThickness="1.9" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
-                              StrokeLineJoin="Round" Fill="Transparent"/>
-                    </Button>
-
-                    <Border Style="{StaticResource Divider}"/>
-
-                    <Button x:Name="ToolbarFitBtn" Style="{StaticResource ToolButton}" Width="52"
-                            ToolTip="Fit: tap for Fit Width, tap again for Fit Page"
-                            Click="ToolbarFit_Click">
-                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                            <Path Data="{StaticResource IconFit}" Width="16" Height="16" Stretch="Uniform"
-                                  Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
-                                  StrokeThickness="1.9" StrokeLineJoin="Round" StrokeStartLineCap="Round"
-                                  StrokeEndLineCap="Round" Fill="Transparent" VerticalAlignment="Center"/>
-                            <TextBlock Text="Fit" FontSize="11.5" FontWeight="Bold"
-                                       Margin="4,0,0,0" VerticalAlignment="Center"/>
-                        </StackPanel>
-                    </Button>
-                    <Button x:Name="ZoomOutBtn" Style="{StaticResource ToolButton}" Content="−" FontSize="17" FontWeight="Bold" Foreground="White"
-                            ToolTip="Zoom out 1% — press and hold for fast zoom" Click="ZoomOut_Click"/>
-                    <TextBlock x:Name="ZoomLabel" Text="100%" Foreground="#BAE6FD"
-                               FontWeight="Bold" FontSize="12.5" Width="46" TextAlignment="Center"
-                               VerticalAlignment="Center"/>
-                    <Button x:Name="ZoomInBtn" Style="{StaticResource ToolButton}" Content="+" FontSize="16" FontWeight="Bold" Foreground="White"
-                            ToolTip="Zoom in 1% — press and hold for fast zoom" Click="ZoomIn_Click"/>
-                    <!-- Fullscreen tab switch (⏪/⏩): beside zoom, only in
-                         fullscreen; wraps around, never exits fullscreen. -->
-                    <Button x:Name="PrevTabBtn" Style="{StaticResource ToolButton}" Foreground="White"
-                            Width="44" Height="44" Visibility="Collapsed" IsEnabled="False"
-                            ToolTip="Previous tab (wraps to the last tab)"
-                            Click="PrevTab_Click">
-                        <Path Data="{StaticResource IconPrevTab}" Width="19" Height="19" Stretch="Uniform"
-                              Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
-                              StrokeThickness="2.4" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
-                              StrokeLineJoin="Round" Fill="Transparent"/>
-                    </Button>
-                    <Button x:Name="NextTabBtn" Style="{StaticResource ToolButton}" Foreground="White"
-                            Width="44" Height="44" Visibility="Collapsed" IsEnabled="False"
-                            ToolTip="Next tab (wraps to the first tab)"
-                            Click="NextTab_Click">
-                        <Path Data="{StaticResource IconNextTab}" Width="19" Height="19" Stretch="Uniform"
-                              Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
-                              StrokeThickness="2.4" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
-                              StrokeLineJoin="Round" Fill="Transparent"/>
-                    </Button>
-
-                    <Border Style="{StaticResource Divider}"/>
-
-                    <Button x:Name="PrevPageBtn" Style="{StaticResource ToolButton}" Foreground="White" ToolTip="Previous page (PageUp)" Click="PrevPage_Click">
-                        <Path Data="{StaticResource IconPrev}" Width="20" Height="20" Stretch="Uniform"
-                              Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
-                              StrokeThickness="2.4" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
-                              StrokeLineJoin="Round" Fill="Transparent"/>
-                    </Button>
-                    <Button x:Name="CountBtn" Style="{StaticResource ToolButton}" Width="62" Foreground="White"
-                            Content="– / –" FontWeight="Bold" FontSize="12.5"
-                            ToolTip="Slide list on/off" Click="Count_Click"/>
-                    <Button x:Name="NextPageBtn" Style="{StaticResource ToolButton}" Foreground="White" ToolTip="Next page (PageDown)" Click="NextPage_Click">
-                        <Path Data="{StaticResource IconNext}" Width="20" Height="20" Stretch="Uniform"
-                              Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
-                              StrokeThickness="2.4" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
-                              StrokeLineJoin="Round" Fill="Transparent"/>
-                    </Button>
-                    <Button x:Name="AddPageToolbarBtn" Style="{StaticResource ToolButton}" Foreground="White" FontWeight="Bold"
-                            Content="+" FontSize="15" IsEnabled="False"
-                            ToolTip="Add blank page after this one, matching slide colour (Ctrl+Shift+N)"
-                            Click="AddPage_Click"/>
-
-                    <Border Style="{StaticResource Divider}"/>
-
-                    <Button x:Name="FullscreenBtn" Style="{StaticResource ToolButton}"
-                            ToolTip="Fullscreen (F11)" Click="Fullscreen_Click">
-                        <Path Data="{StaticResource IconFullscreen}" Width="16" Height="16" Stretch="Uniform"
-                              Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
-                              StrokeThickness="2" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
-                              Fill="Transparent"/>
-                    </Button>
-                </StackPanel>
-                    <Button x:Name="FlipRightBtn" Grid.Column="2" Style="{StaticResource ToolButton}" Width="40" Height="48" ToolTip="Flip toolbar" Click="FlipToolbar_Click">
-                        <Canvas Width="26" Height="24">
-                            <Path Data="M 5,6 L 13,12 L 5,18" Stroke="White" StrokeThickness="3.2" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" Fill="Transparent"/>
-                            <Path Data="M 20,6 L 20,18" Stroke="White" StrokeThickness="3.2" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Fill="Transparent"/>
-                        </Canvas>
-                    </Button>
-                </Grid>
-                <!-- Premium dock overlay: hover glow, active dot and the
-                     floating tool-name pill. Hit-test invisible, drawn
-                     above the buttons, never shifts layout. -->
-                <Canvas x:Name="DockOverlay" IsHitTestVisible="False">
-                    <Ellipse x:Name="DockGlow" Width="54" Height="20"
-                             Opacity="0">
-                        <Ellipse.Fill>
-                            <RadialGradientBrush>
-                                <GradientStop Color="#331A56DB" Offset="0"/>
-                                <GradientStop Color="#00FFFFFF" Offset="1"/>
-                            </RadialGradientBrush>
-                        </Ellipse.Fill>
-                    </Ellipse>
-                    <Ellipse x:Name="DockActiveDot" Width="6" Height="6"
-                             Fill="{DynamicResource AccentBrush}" Opacity="0.95" Visibility="Collapsed"/>
-                    <Border x:Name="DockLabel" CornerRadius="12"
-                            Padding="12,5" Opacity="0" Visibility="Collapsed"
-                            Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource HairlineBrush}"
-                            BorderThickness="1">
-                        <TextBlock x:Name="DockLabelText" Text="Pen" TextAlignment="Center"
-                                   HorizontalAlignment="Center"
-                                   Foreground="{DynamicResource TextBrush}" FontSize="12.5"
-                                   FontWeight="SemiBold"/>
-                    </Border>
-                </Canvas>
-                </Grid>
-            </Border>
+                <Border x:Name="ToolbarGlass" Grid.Column="1" Style="{StaticResource DockPill}" HorizontalAlignment="Center" VerticalAlignment="Bottom" Margin="0" CornerRadius="20,20,0,0" BorderThickness="1,1,1,0">
+                    <Grid>
+                    <StackPanel x:Name="ToolbarContent" Orientation="Horizontal" VerticalAlignment="Center"><Button x:Name="PointerBtn" Style="{StaticResource Dock3DButton}" ClickMode="Press" Tag="Pointer" ToolTip="Pointer (V)" Click="Tool_Click" ><Image Source="{StaticResource Icon3D_Pointer}" Width="44" Height="44"/></Button><Button x:Name="SelectBtn" Style="{StaticResource Dock3DButton}" ClickMode="Press" Tag="Lasso" ToolTip="Select: Lasso (Q)" Click="SelectTool_Click" ><Image Source="{StaticResource Icon3D_Select}" Width="44" Height="44"/></Button><Button x:Name="PenBtn" Style="{StaticResource Dock3DButton}" ClickMode="Press" Tag="Pen" ToolTip="Pen (P) — click again for pen options" Click="Tool_Click" ><Image Source="{StaticResource Icon3D_Pen}" Width="44" Height="44"/></Button><Button x:Name="EraserBtn" Style="{StaticResource Dock3DButton}" ClickMode="Press" Tag="Eraser" ToolTip="Eraser (E)" Click="Tool_Click" ><Image Source="{StaticResource Icon3D_Eraser}" Width="44" Height="44"/></Button><Button x:Name="ShapesBtn" Style="{StaticResource Dock3DButton}" ClickMode="Press" Tag="Shapes" ToolTip="Shapes (T)" Click="Tool_Click" ><Image Source="{StaticResource Icon3D_Shapes}" Width="44" Height="44"/></Button><Button x:Name="UndoBtn" Style="{StaticResource Dock3DButton}" ClickMode="Press" ToolTip="Undo (Ctrl+Z)" Click="Undo_Click" ><Image Source="{StaticResource Icon3D_Undo}" Width="44" Height="44"/></Button><Button x:Name="RedoBtn" Style="{StaticResource Dock3DButton}" ClickMode="Press" ToolTip="Redo (Ctrl+Y)" Click="Redo_Click" ><Image Source="{StaticResource Icon3D_Redo}" Width="44" Height="44"/></Button></StackPanel>
+                    <Canvas x:Name="DockOverlay" IsHitTestVisible="False">
+                        <Ellipse x:Name="DockGlow" Width="54" Height="20" Opacity="0"><Ellipse.Fill><RadialGradientBrush><GradientStop Color="#331A56DB" Offset="0"/><GradientStop Color="#00FFFFFF" Offset="1"/></RadialGradientBrush></Ellipse.Fill></Ellipse>
+                        <Ellipse x:Name="DockActiveDot" Width="6" Height="6" Fill="{DynamicResource AccentBrush}" Opacity="0.95" Visibility="Collapsed"/>
+                        <Border x:Name="DockLabel" CornerRadius="12" Padding="12,5" Opacity="0" Visibility="Collapsed" Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource HairlineBrush}" BorderThickness="1">
+                            <TextBlock x:Name="DockLabelText" Text="Pen" TextAlignment="Center" HorizontalAlignment="Center" Foreground="{DynamicResource TextBrush}" FontSize="12.5" FontWeight="SemiBold"/>
+                        </Border>
+                    </Canvas>
+                    </Grid>
+                </Border>
+                <Border x:Name="RightDockGlass" Grid.Column="2" Style="{StaticResource DockPillRight}" HorizontalAlignment="Right" VerticalAlignment="Bottom">
+                    <StackPanel x:Name="RightDock" Orientation="Horizontal" VerticalAlignment="Center"><Button x:Name="AddPageToolbarBtn" Style="{StaticResource Dock3DButton}" ClickMode="Press" Foreground="White" FontWeight="Bold" IsEnabled="False" ToolTip="Add blank page (Ctrl+Shift+N)" Click="AddPage_Click"><Image Source="{StaticResource Icon3D_AddPage}" Width="44" Height="44"/></Button><Button x:Name="PrevPageBtn" Style="{StaticResource Dock3DButton}" ClickMode="Press" Foreground="White" ToolTip="Previous page (PageUp)" Click="PrevPage_Click" ><Image Source="{StaticResource Icon3D_PrevPage}" Width="44" Height="44"/></Button><Button x:Name="CountBtn" Style="{StaticResource Dock3DButton}" ClickMode="Press" Width="62" Background="{DynamicResource SurfaceMutedBrush}" Foreground="{DynamicResource TextBrush}" Content="– / –" FontWeight="Bold" FontSize="12.5" ToolTip="Slide list on/off" Click="Count_Click"/><Button x:Name="NextPageBtn" Style="{StaticResource Dock3DButton}" ClickMode="Press" Foreground="White" ToolTip="Next page (PageDown)" Click="NextPage_Click" ><Image Source="{StaticResource Icon3D_NextPage}" Width="44" Height="44"/></Button><Button x:Name="FullscreenBtn" Style="{StaticResource Dock3DButton}" ClickMode="Press" Foreground="White" ToolTip="Fullscreen (F11)" Click="Fullscreen_Click"><Grid><Image Source="{StaticResource Icon3D_Fullscreen}" Width="44" Height="44"/><Path x:Name="FullscreenExpandIcon" Data="{StaticResource Geo_FullscreenEnter}" Width="16" Height="16" Stretch="Uniform" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="2" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Fill="Transparent"/>
+<Path x:Name="FullscreenCollapseIcon" Visibility="Collapsed" Data="{StaticResource Geo_FullscreenExit}" Width="16" Height="16" Stretch="Uniform" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="2" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Fill="Transparent"/></Grid></Button><Button x:Name="FlipRightBtn" Style="{StaticResource Dock3DButton}" ClickMode="Press" Foreground="White" ToolTip="Collapse right" Click="FlipToolbar_Click" ><Image Source="{StaticResource Icon3D_CollapseRight}" Width="44" Height="44"/></Button></StackPanel>
+                </Border>
+            </Grid>
             </Border>
 
             <!-- Collapsed toolbar bubble: round pen bubble, defaults to
@@ -2052,8 +1929,15 @@
                     BorderBrush="{DynamicResource HairlineBrush}" BorderThickness="1"
                     ToolTip="Tap to show the toolbar · drag to move it (Ctrl+H)">
                 <Border.Background>
-                    <SolidColorBrush Color="#FFFFFF"/>
+                    <RadialGradientBrush Center="0.35,0.3" GradientOrigin="0.35,0.3" RadiusX="0.85" RadiusY="0.85">
+                        <GradientStop Color="#FFFFFF" Offset="0"/>
+                        <GradientStop Color="#EAF2FD" Offset="0.55"/>
+                        <GradientStop Color="#C9DDF6" Offset="1"/>
+                    </RadialGradientBrush>
                 </Border.Background>
+                <Border.Effect>
+                    <DropShadowEffect BlurRadius="14" ShadowDepth="3" Opacity="0.28" Color="#33475E"/>
+                </Border.Effect>
                 <Grid>
                     <Ellipse Width="44" Height="44" HorizontalAlignment="Center" VerticalAlignment="Center"
                              Stroke="{DynamicResource HairlineBrush}" StrokeThickness="1" Fill="{DynamicResource ActivePillBrush}"/>

@@ -25,13 +25,15 @@ public static class InkDynamics
                                            InkProfile profile)
     {
         double p = Math.Clamp(pressure, 0.05, 1);
-        if (profile != InkProfile.Brush) return p;
+        if (profile is not (InkProfile.Brush or InkProfile.Bamboo)) return p;
         double speed = Math.Max(0, speedPtPerMs);
         // Chinese-brush velocity curve (Note 3 video, v0.5.4): slow /
         // downward strokes lay full thick ink, fast flicks thin
         // strongly to a hairline, continuously (reciprocal curve, no
         // kink): brush speed 0.2->~1.0, 1->0.72, 2->0.53, 3->0.42.
-        double factor = Math.Clamp(1.12 / (1 + speed * 0.55), 0.30, 1.12);
+        double factor = profile == InkProfile.Bamboo
+            ? Math.Clamp(1.08 / (1 + speed * 0.35), 0.45, 1.08)
+            : Math.Clamp(1.12 / (1 + speed * 0.55), 0.30, 1.12);
         return Math.Clamp(p * factor, 0.05, 1);
     }
 

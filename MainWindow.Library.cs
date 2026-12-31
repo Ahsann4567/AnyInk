@@ -919,8 +919,16 @@ public partial class MainWindow
                                     break;
                             var saveSw = System.Diagnostics
                                 .Stopwatch.StartNew();
-                            ok = BackendSvc.TryAutosave(
-                                     job.Path, strokes, pages, job.Count)
+                            // Trial6: worker IPC stall was the
+                            // 5038ms autosave spike (trial5 log
+                            // 17:54:28, all other saves 20-175ms).
+                            // Small pages save in-process
+                            // (measured tens of ms); worker only
+                            // for large stroke counts.
+                            ok = (strokes.Count >= 100
+                                     && BackendSvc.TryAutosave(
+                                         job.Path, strokes, pages,
+                                         job.Count))
                                  || AutosaveSvc.Save(
                                      job.Path, strokes, pages, job.Count);
                             DiagSvc.Autosave(ok,

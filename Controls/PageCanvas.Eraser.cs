@@ -50,6 +50,7 @@ public sealed partial class PageCanvas
     private readonly List<DrawingVisual> _eraseDirtyVisuals = new();
     private double _eraseFrameIntervalMs = 16.7;
     private double _eraseLastFrameMs = double.NaN;
+    private double _eraseMaskAtMs = double.NegativeInfinity;
     private bool _eraseMaskShown;
     // Eraser segment evidence (item 2): dirty rect of the
     // pending-path mask vs canvas, logged at session end.
@@ -430,7 +431,7 @@ public sealed partial class PageCanvas
             _eraseLastPage = null;
         }
         TrackEraseVelocity(screenPos);
-        if (_eraseLastScreen is { } last && (screenPos - last).Length < 2)
+        if (_eraseLastScreen is { } last && (screenPos - last).Length < 2.0) // trial9: finer capsule, queue headroom (max 4)
             return; // coalesce tiny moves, coverage unchanged
         _eraseLastScreen = screenPos;
         var pagePos = ScreenToPage(screenPos);
@@ -518,8 +519,17 @@ public sealed partial class PageCanvas
         // Mask refresh only if the slice still has room (a
         // one-frame-stale mask still covers the pending path;
         // flushed ink already shows its cut).
-        if (sw.Elapsed.TotalMilliseconds < budget * 0.6 || !_eraseMaskShown)
+        // Trial5: mask rebuild throttled (rebuilding the
+        // merged mask each frame was the lag); trial7:
+        // 30 -> 16 ms so the erased preview tracks the
+        // hand at frame rate without rebuilding per sample.
+        if ((sw.Elapsed.TotalMilliseconds < budget * 0.6
+                || !_eraseMaskShown)
+            && NowMs - _eraseMaskAtMs >= 16)
+        {
+            _eraseMaskAtMs = NowMs;
             UpdateErasePreview();
+        }
         if (_drag == DragMode.Erase || _palmActive)
             RefreshEraseOverlay();
         if (sw.Elapsed.TotalMilliseconds > 0)
@@ -898,11 +908,8 @@ public sealed partial class PageCanvas
         }
         var (final, originals, replacements) = data;
         Strokes = final;
-        foreach (var piece in replacements)
-            if (_inkVisuals.TryGetValue(piece, out var pv) &&
-                (!_visualMembers.TryGetValue(pv, out var pm) ||
-                 pm.Count <= 1))
-                QueueSupersampleUpgrade(piece);
+        // Trial7: replacement visuals are vector-final;
+        // no delayed supersample upgrade queue.
         EndEraseSessionState();
         if (originals.Count > 0)
         {

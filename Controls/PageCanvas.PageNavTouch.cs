@@ -138,6 +138,17 @@ public sealed partial class PageCanvas
                                string flavour = "touch")
     {
         if (IsUnderToolbar(pos)) return;
+        // Trial5 dot-link guard + trial7 writing gate:
+        // while palm erasing (raw HID single-big-contact
+        // included), no touch ink/erase/stamp starts — the
+        // hand must erase, never draw (trial6: hand wrote
+        // because BeginTouchInk had no raw-palm gate).
+        if (_rawPalmActive || _palmActive || _inkPalmActive)
+        {
+            DiagSvc.Log("palm",
+                "dot-link guard: touch ink blocked during palm erase");
+            return;
+        }
         if (Tool is ToolKind.Pen or ToolKind.Highlighter
             && HasSelection) ClearSelection();
         _liveStrokeStartedUtc = DateTime.UtcNow;
@@ -150,7 +161,7 @@ public sealed partial class PageCanvas
         {
             _touchWriting = false;
             _touchWritingId = null;
-            PlaceStamp(pos);
+            BeginStampTrail(pos);
             return;
         }
         if (Tool == ToolKind.Text)
@@ -292,6 +303,8 @@ public sealed partial class PageCanvas
                                double contactSize)
     {
         if (IsUnderToolbar(pos)) return;
+        // Trial7: hand pointer feeds palm eraser position.
+        if (FeedRawPalmPosition(pos, "rawDown")) return;
         NoteRawContactSize(pos, contactSize);
         // Multitouch owns contacts via WPF touch/stylus; raw
         // size cached above so MultiDown can adopt it.
@@ -326,6 +339,8 @@ public sealed partial class PageCanvas
                                int packetCount = 1,
                                bool lastPacket = true)
     {
+        // Trial7: fastest hand samples feed the eraser.
+        if (FeedRawPalmPosition(pos, "rawMove")) return;
         NoteRawContactSize(pos, contactSize);
         if (!_rawPointersDown.Contains(pointerId)) return;
         // Only the owning contact feeds the drag: a second
@@ -418,15 +433,18 @@ public sealed partial class PageCanvas
         // this first touch, not the second. Same for a palm
         // silent >80 ms (missed lifts).
         if ((_inkPalmSuppressed && !_inkPalmActive)
-            || ((_inkPalmActive || _palmActive)
+            || (!_rawPalmActive
+                && (_inkPalmActive || _palmActive)
                 && _lastPalmActivityUtc != DateTime.MinValue
                 && (DateTime.UtcNow - _lastPalmActivityUtc)
                     .TotalMilliseconds
                     >= InkPointerTracker.PalmStaleResetMs))
             ForceResetPalmState("fresh touch after palm erase");
-        // Stale palmActive (missed lift): clean up before anything.
-        if (_palmActive && PalmLogic.IsStale(_lastPalmActivityUtc,
-                                             DateTime.UtcNow))
+        // Stale palmActive (missed lift): clean up before
+        // anything. Raw palm exempt: RawHid owns its lift.
+        if (!_rawPalmActive && _palmActive
+            && PalmLogic.IsStale(_lastPalmActivityUtc,
+                                 DateTime.UtcNow))
         {
             LogInput("stale palm cleanup", force: true);
             EndPalmErase();
@@ -691,7 +709,8 @@ public sealed partial class PageCanvas
             _touchId = e.TouchDevice.Id;
             return;
         }
-        if (Tool is ToolKind.Pointer or ToolKind.Select or ToolKind.Shapes
+        if ((Tool is ToolKind.Pointer or ToolKind.Select
+                || (Tool == ToolKind.Shapes && _shapeMoveArmed))
                 && !PageSwapPending &&
                 TryBeginShapeEdit(pos, shapesOnly: Tool == ToolKind.Shapes))
         {
@@ -717,6 +736,9 @@ public sealed partial class PageCanvas
             && GeometryAllowsInkAt(pos))
         {
             WritingStarted?.Invoke(this, EventArgs.Empty);
+            _shapeTapCandidate =
+                HitStroke(pos, shapesOnly: true) is { } hit
+                    ? (hit, pos) : null;
             BeginShapeDrag(pos);
             _touchEditing = true;
             _touchId = e.TouchDevice.Id;
@@ -878,13 +900,15 @@ public sealed partial class PageCanvas
                 { _protractorCenter = new Point(pos.X - _protractorGrabOffset.X, pos.Y - _protractorGrabOffset.Y); InvalidateVisual(); }
                 else if (_drag == DragMode.ProtractorRotate)
                 { _protractorAngleDeg = ProtractorModule.AngleFromHandle(_protractorCenter.X, _protractorCenter.Y, pos.X, pos.Y); InvalidateVisual(); }
+                else if (RubberDraftActive) RubberDragTo(pos);
                 else SelectDragTo(pos);
             }
             return;
         }
         if (_palmActive)
         {
-            if (PalmLogic.IsStale(_lastPalmActivityUtc, DateTime.UtcNow))
+            if (!_rawPalmActive
+                && PalmLogic.IsStale(_lastPalmActivityUtc, DateTime.UtcNow))
             {
                 EndPalmErase(force: true);
                 _inkPointers.Clear();
@@ -904,6 +928,11 @@ public sealed partial class PageCanvas
             if (_contacts.Count > 1 && TryStartPalmErase()) return;
             if (e.TouchDevice.Id == _touchWritingId)
                 MoveTouchInk(pos, contactSize);
+            return;
+        }
+        if (Tool == ToolKind.Stamp)
+        {
+            if (e.TouchDevice.Id == _touchId) StampTrailTo(pos);
             return;
         }
         if (Tool == ToolKind.Laser)
@@ -1013,6 +1042,7 @@ public sealed partial class PageCanvas
 
     protected override void OnTouchUp(TouchEventArgs e)
     {
+        EndStampTrail();
         _lastTouchActivityUtc = DateTime.UtcNow;
         if (MultiUp($"touch:{e.TouchDevice.Id}",
                 e.GetTouchPoint(this).Position,
@@ -1047,7 +1077,8 @@ public sealed partial class PageCanvas
         }
         // Multi-pointer palm lift: ends below 3 pointers
         // as one undo; contact bookkeeping still cleaned here.
-        if (InkPointerUp("touch", e.TouchDevice.Id))
+        if (InkPointerUp("touch", e.TouchDevice.Id,
+                         e.GetTouchPoint(this).Position))
         {
             TrackTouchRemove(e.TouchDevice.Id);
             e.TouchDevice.Capture(null);
@@ -1066,7 +1097,7 @@ public sealed partial class PageCanvas
             {
                 // Below 2 contacts the hand erase ends, unless the
                 // remaining contact is the proven single palm.
-                if (_contacts.Count < PalmLogic.RubContactCount
+                if (_contacts.Count < 2
                     && !_palm.IsSinglePalm)
                     EndPalmErase();
                 else PalmEraseStep();
@@ -1143,7 +1174,7 @@ public sealed partial class PageCanvas
             // Hand erase ends below 2 contacts; one undo unit.
             // Tool was never switched, so the pen is live again at
             // once. A proven single palm continues at 1 contact.
-            if (_contacts.Count < PalmLogic.RubContactCount
+            if (_contacts.Count < 2
                 && !_palm.IsSinglePalm)
                 EndPalmErase();
             else PalmEraseStep();

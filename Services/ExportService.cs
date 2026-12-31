@@ -776,6 +776,34 @@ public static class ExportService
         }
 
         var inkPoints = InkPointsFor(stroke, live);
+        // Trial24: texture pen = grain marks only, NO solid
+        // black filled ribbon underneath.
+        if (InkGeometry.IsTextureProfile(stroke.Profile))
+        {
+            foreach (var m in InkGeometry.TextureMarks(
+                         inkPoints, stroke.Width, stroke.Profile))
+            {
+                if (m.Length > 0)
+                {
+                    var pen = new Pen(brush,
+                        Math.Max(0.5, m.R * 1.4 * scale))
+                    { StartLineCap = PenLineCap.Round,
+                      EndLineCap = PenLineCap.Round };
+                    pen.Freeze();
+                    double ca = Math.Cos(m.Angle), sa = Math.Sin(m.Angle);
+                    dc.DrawLine(pen,
+                        new Point((m.X - ca * m.Length / 2) * scale,
+                                  (m.Y - sa * m.Length / 2) * scale),
+                        new Point((m.X + ca * m.Length / 2) * scale,
+                                  (m.Y + sa * m.Length / 2) * scale));
+                }
+                else
+                    dc.DrawEllipse(brush, null,
+                        new Point(m.X * scale, m.Y * scale),
+                        m.R * scale, m.R * scale);
+            }
+            return;
+        }
         if (inkPoints.Count == 1)
         {
             double radius = (stroke.PressureSensitive

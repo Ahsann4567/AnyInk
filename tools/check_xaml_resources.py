@@ -55,7 +55,16 @@ if app_path:
 for path in files:
     text = open(path, encoding="utf-8").read()
     refs = set(re.findall(r"\{StaticResource ([A-Za-z0-9_]+)\}", text))
-    missing = refs - app_keys - defined[path]
+    # Keys from dictionaries this file merges (pack URI component path
+    # maps to the same relative path in the repo, e.g. Icons3D.xaml).
+    merged_keys = set()
+    for src in re.findall(r'Source="pack://application:[^"]*?component/([^"]+)"', text):
+        merged_path = os.path.join(root, src)
+        if src.endswith(".xaml") and os.path.exists(merged_path):
+            merged_keys |= set(re.findall(
+                r'x:Key="([^"]+)"',
+                open(merged_path, encoding="utf-8").read()))
+    missing = refs - app_keys - defined[path] - merged_keys
     for key in sorted(missing):
         failures.append(f"{os.path.basename(path)}: StaticResource "
                         f"'{key}' not in App.xaml or this file")

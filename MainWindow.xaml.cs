@@ -295,6 +295,17 @@ public partial class MainWindow : Window
     /// the v0.2.4 startup crash), resolve it from the namescope instead of
     /// crashing on first use.
     /// </summary>
+    // Trial15: removed from docks (colour/thickness/Fit/Zoom and
+    // grouped Highlighter/Geometry/Text buttons); fields stay null,
+    // all uses are null-guarded.
+    private Button? HighlighterBtn, GeometryBtn, TextBtn, ToolbarFitBtn, ZoomInBtn, ZoomOutBtn;
+    private StackPanel? ColorPanel, ThicknessPanel;
+    private TextBlock? ZoomLabel;
+    // Trial21: colour wheel panel restored in PenPop, so
+    // PenSlotPanel/ColorWheelControl/BrightnessSlider/HexBox/
+    // RecentPanel/RecentLabel/CurrentColorPreview/PenResetColoursBtn
+    // are XAML-generated fields again (no manual duplicates).
+    private System.Windows.Shapes.Path? SelectBtnIcon;
     private void EnsureNamedElements()
     {
         PenPop ??= FindName("PenPop") as Border;
@@ -325,6 +336,8 @@ public partial class MainWindow : Window
         EraserClearBtn ??= FindName("EraserClearBtn") as Button;
         StampPanel ??= FindName("StampPanel") as System.Windows.Controls.Primitives.UniformGrid;
         StampPanelBorder ??= FindName("StampPanelBorder") as Border;
+        TexturePanel ??= FindName("TexturePanel") as System.Windows.Controls.Primitives.UniformGrid;
+        TexturePanelBorder ??= FindName("TexturePanelBorder") as Border;
         ShapesBtn ??= FindName("ShapesBtn") as Button;
         ShapeSlotPanel ??= FindName("ShapeSlotPanel") as System.Windows.Controls.Primitives.UniformGrid;
         ShapeThickSlider ??= FindName("ShapeThickSlider") as Slider;
@@ -418,6 +431,7 @@ public partial class MainWindow : Window
         SelectionBar ??= FindName("SelectionBar") as Border;
         ShapesPasteBtn ??= FindName("ShapesPasteBtn") as Button;
         ShapesPasteText ??= FindName("ShapesPasteText") as TextBlock;
+        MoveSelectionBtn ??= FindName("MoveSelectionBtn") as Button;
         CopySelectionBtn ??= FindName("CopySelectionBtn") as Button;
         DuplicateSelectionBtn ??= FindName("DuplicateSelectionBtn") as Button;
         DeleteSelectionBtn ??= FindName("DeleteSelectionBtn") as Button;
@@ -452,7 +466,19 @@ public partial class MainWindow : Window
         _initialFile = initialFile;
         InitializeComponent();
         EnsureNamedElements();
+        // Trial7 startup: ~92% of work area, centred
+        // (WindowStartupLocation=CenterScreen in XAML).
+        // Fixed 1280x800 + shrink-clamp pinned the window
+        // to one side filling the work area.
+        var workArea = SystemParameters.WorkArea;
+        var (initW, initH) =
+            Models.FullscreenTransitionModule
+                .InitialWindowSize(workArea.Width,
+                    workArea.Height, MinWidth, MinHeight);
+        Width = initW;
+        Height = initH;
         InitFullscreenGuard(); // before touch-reset: logs contacts
+        InitWindowMonitorFix(); // trial24 dual-monitor
         LayoutUpdated += (_, _) => UpdateToolbarExclusion();
         InitFullscreenTransition();
         // Raw WM_POINTER fast path (Note raw-touch method, own
@@ -465,7 +491,10 @@ public partial class MainWindow : Window
         _rawHid.PalmDecisionChanged += decision =>
             Canvas?.SetRawPalmDecision(
                 decision.PalmActive, decision.BoardType,
-                decision.Width, decision.Height);
+                decision.Width, decision.Height,
+                decision.Heartbeat);
+        _rawHid.SizeDrivesEraserAvailable += () =>
+            Canvas?.SetHidSizeDrivesEraser();
         ApplyBoardTypeMode();
         // Window deactivated mid-contact (Alt-Tab, OS gesture):
         // clear touch/palm state so no phantom contact survives.
@@ -597,6 +626,7 @@ public partial class MainWindow : Window
         };
         Canvas.StrokeCompleted += stroke =>
         {
+            _lastStrokeEndAt = DateTime.UtcNow; // trial24 tray guard
             stroke.Page = _page;
             stroke.PageId = CurrentEntry?.Id ?? "";
             _strokes.Add(stroke);
@@ -674,11 +704,11 @@ public partial class MainWindow : Window
 
         if (Stage != null) Stage.SizeChanged += (_, _) =>
         {
-            if (_pendingFit && Stage.ActualWidth > 0)
-            {
-                _pendingFit = false;
-                ApplyFit(ViewMode.FitWidth);
-            }
+            // Trial8: consumes a queued refit (startup
+            // FitWidth, or fullscreen enter/exit in the
+            // captured mode) once the final Stage size is
+            // laid out; logs the fitted size.
+            ConsumePendingFit("stage-sizechanged");
             // Any other resize deliberately does NOT refit the page.
         };
 
@@ -1712,13 +1742,22 @@ public partial class MainWindow : Window
 
     private void ApplyFit(ViewMode mode)
     {
-        if (_doc == null) return;
+        if (_doc == null || Canvas == null) return;
         _mode = mode;
         _applyingFit = true;
-        if (mode == ViewMode.FitWidth) Canvas.FitWidth();
-        else if (mode == ViewMode.FitPage) Canvas.FitPage();
-        _applyingFit = false;
-        ZoomLabel.Text = Canvas.ZoomPercent + "%";
+        try
+        {
+            if (mode == ViewMode.FitWidth) Canvas.FitWidth();
+            else if (mode == ViewMode.FitPage) Canvas.FitPage();
+        }
+        finally { _applyingFit = false; }
+        // Trial20: ZoomLabel was removed from the dock in trial15
+        // (Fit/Zoom controls deleted), so it is null here. The
+        // unguarded write threw NullReferenceException on every
+        // fullscreen enter/exit refit (board log 21:10:46 and
+        // 21:12:30). Guard like the ViewChanged handler does.
+        if (ZoomLabel != null)
+            ZoomLabel.Text = Canvas.ZoomPercent + "%";
         UpdateSegButtons();
         ScheduleRender();
     }
@@ -1929,6 +1968,56 @@ public partial class MainWindow : Window
     private void SetLockMode(MoveLock mode)
     { if (Canvas != null) Canvas.LockMode = mode; }
 
+    // Trial24 dual-monitor: maximize must fill the monitor
+    // work area (half-screen maximize report), moving must
+    // not shake (clamp gate in Shell), DPI change relayouts
+    // once and logs the monitor geometry for diagnosis.
+    private bool _maxFixGuard;
+    private void InitWindowMonitorFix()
+    {
+        StateChanged += (_, _) =>
+        {
+            if (WindowState != WindowState.Maximized
+                || _fullscreen || _maxFixGuard) return;
+            Dispatcher.BeginInvoke(
+                System.Windows.Threading.DispatcherPriority.Loaded,
+                () =>
+                {
+                    if (WindowState != WindowState.Maximized
+                        || _fullscreen || _maxFixGuard) return;
+                    var wa = WorkAreaRectDip();
+                    DiagSvc.Log("bounds",
+                        $"maximized {ActualWidth:0}x{ActualHeight:0} " +
+                        $"workArea={wa.Left:0},{wa.Top:0} " +
+                        $"{wa.Width:0}x{wa.Height:0} " +
+                        $"dpi={VisualTreeHelper.GetDpi(this).DpiScaleX:0.00}");
+                    if (!Models.FullscreenTransitionModule
+                            .MaximizedNeedsFix(ActualWidth,
+                                ActualHeight, wa.Width, wa.Height))
+                        return;
+                    _maxFixGuard = true;
+                    try
+                    {
+                        WindowState = WindowState.Normal;
+                        SetWindowBoundsAtomic(wa, Topmost);
+                        WindowState = WindowState.Maximized;
+                        DiagSvc.Log("bounds",
+                            "maximize re-applied from work area");
+                    }
+                    finally { _maxFixGuard = false; }
+                });
+        };
+        DpiChanged += (_, e) =>
+        {
+            DiagSvc.Log("bounds",
+                $"dpiChanged {e.OldDpi.DpiScaleX:0.00}->" +
+                $"{e.NewDpi.DpiScaleX:0.00} " +
+                $"state={WindowState} " +
+                $"bounds={Left:0},{Top:0} {Width:0}x{Height:0}");
+            ApplyResponsive(force: true);
+        };
+    }
+
     private void Fullscreen_Click(object sender, RoutedEventArgs e) => ToggleFullscreen();
 
     /// <summary>
@@ -2013,10 +2102,18 @@ public partial class MainWindow : Window
             // maximize (if that was the prior state) also happens
             // before the single presented frame.
             var mon = WorkAreaRectDip();
-            var cb = FullscreenTransitionModule.ClampBounds(
-                _prevBounds.Left,_prevBounds.Top,_prevBounds.Width,_prevBounds.Height,
-                mon.Left,mon.Top,mon.Width,mon.Height);
-            SetWindowBoundsAtomic(new Rect(cb.L,cb.T,cb.W,cb.H), _prevTopmost);
+            // Trial7: position-only, never shrink the
+            // restored window (maximized geometry is
+            // Windows' own: frame offset included).
+            var (exitL, exitT) = FullscreenTransitionModule
+                .ClampPositionOnly(
+                    _prevBounds.Left, _prevBounds.Top,
+                    _prevBounds.Width, _prevBounds.Height,
+                    mon.Left, mon.Top, mon.Width, mon.Height);
+            SetWindowBoundsAtomic(
+                new Rect(exitL, exitT,
+                         _prevBounds.Width,
+                         _prevBounds.Height), _prevTopmost);
             if (_prevState == WindowState.Maximized)
                 WindowState = WindowState.Maximized;
             TopBar.Visibility = Visibility.Visible;
@@ -2037,6 +2134,10 @@ public partial class MainWindow : Window
         SetToolButtonActive(FullscreenBtn, _fullscreen);
         // Fullscreen lives ONLY in this dock button; in fullscreen
         // it is the obvious exit (label + tooltip switch).
+        if (FullscreenExpandIcon != null)
+            FullscreenExpandIcon.Visibility = _fullscreen ? Visibility.Collapsed : Visibility.Visible;
+        if (FullscreenCollapseIcon != null)
+            FullscreenCollapseIcon.Visibility = _fullscreen ? Visibility.Visible : Visibility.Collapsed;
         if (FullscreenBtn != null)
             FullscreenBtn.ToolTip = _fullscreen
                 ? "Exit fullscreen (F11)" : "Fullscreen (F11)";

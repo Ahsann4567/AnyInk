@@ -65,7 +65,7 @@ public static class CacheCleanupLogic
     /// <summary>Timer period. Cleanup is housekeeping, never
     /// urgent: once a minute at Background dispatcher priority
     /// is invisible next to writing.</summary>
-    public const int TimerIntervalMs = 60_000;
+    public const int TimerIntervalMs = 30_000;
 
     /// <summary>First run delay after window creation: startup
     /// and first paint never pay for housekeeping.</summary>
@@ -89,13 +89,13 @@ public static class CacheCleanupLogic
     /// anything the window logic missed. Unpinned pages older
     /// than 10 minutes go even under budget (stale lesson).</summary>
     public static CacheBudget PageBudget => new(
-        MaxBytes: 128 * MiB, MaxCount: 5,
+        MaxBytes: 64 * MiB, MaxCount: 3,
         MaxAge: TimeSpan.FromMinutes(10), ProtectedRadius: 2);
 
     /// <summary>Preview bitmaps: cheap neighbour flips, at most
     /// the ±2 window (4 neighbours), 32 MiB, 5 minutes.</summary>
     public static CacheBudget PreviewBudget => new(
-        MaxBytes: 32 * MiB, MaxCount: 4,
+        MaxBytes: 16 * MiB, MaxCount: 2,
         MaxAge: TimeSpan.FromMinutes(5), ProtectedRadius: 2);
 
     /// <summary>Thumbnails: the existing 48 MiB byte budget
@@ -105,7 +105,7 @@ public static class CacheCleanupLogic
     /// pinned; the caller widens the pin while the panel is
     /// open so visible thumbs never blank under the teacher.</summary>
     public static CacheBudget ThumbnailBudget => new(
-        MaxBytes: 48 * MiB, MaxCount: 300,
+        MaxBytes: 24 * MiB, MaxCount: 150,
         MaxAge: TimeSpan.FromMinutes(15), ProtectedRadius: 2);
 
     /// <summary>Converted-PPTX disk cache: regenerable, so it

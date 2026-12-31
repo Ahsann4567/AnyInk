@@ -49,7 +49,7 @@ public enum BoardKindSource
 /// Auto/IR/Capacitive (default Auto) is the override when
 /// Auto is wrong. Thresholds are PalmFormulaModule's, only
 /// ever in their own unit family: IR width or height
-/// &gt; 300, capacitive width or height &gt; 158, eraser
+/// &gt; 240 board-calibrated, capacitive &gt; 158, eraser
 /// cursor 90x135, lift ends palm mode. Uncertain board or
 /// no width reported = cluster fallback, never a guess.
 /// Pure/WPF-free for LogicTests; lives in AnyInk.Touch.dll,
@@ -69,9 +69,9 @@ public static class RawHidPalmLogic
     /// 159..600 as capacitive-scale units. UNPROVEN on real
     /// boards: it assumes the logical range a board declares
     /// for width/height sits in the same scale family as the
-    /// 300/158 palm thresholds. A capacitive board declaring
+    /// 150/158 palm thresholds. A capacitive board declaring
     /// a large logical max (e.g. 0..4095) would be read as
-    /// IR and its palm would need width &gt; 300 instead of
+    /// IR and its palm would need width &gt; 240 instead of
     /// &gt; 158; the Settings IR/Capacitive override is the
     /// escape, and the decision+source+width are logged so
     /// one board session proves or refutes the heuristic.</summary>
@@ -147,38 +147,79 @@ public static class RawHidPalmLogic
         observedMaxWidth > PalmFormulaModule.IrThreshold
             ? BoardKind.Ir : BoardKind.Unknown;
 
-    /// <summary>Audit fix (2026-12-27): raw width may DRIVE
-    /// erasing only when the teacher explicitly chose IR or
-    /// Capacitive in Settings. Auto is log-only until a board
-    /// session verifies the guess — the cluster fallback owns
-    /// palm erasing in Auto, exactly as before raw HID. Raw
-    /// palm is also gated off while multitouch is on (two
-    /// writers + a palm decision would fight over contacts).</summary>
+    /// <summary>Trial settings simplify: ONE Palm erase
+    /// switch for the teacher. Raw width drives erasing
+    /// whenever the board kind is established — explicit
+    /// IR/Capacitive choice, or Auto auto-detect from device
+    /// name/caps. Auto is no longer log-only. Unknown kind
+    /// (no width data at all) keeps the cluster fallback.
+    /// Multitouch is a separate feature and does not gate
+    /// palm: a big touch erases alongside writers.</summary>
     public static bool MayDriveEraser(
         BoardTypeMode mode, BoardKind kind,
         bool multiTouchActive) =>
-        mode != BoardTypeMode.Auto
-        && kind != BoardKind.Unknown
-        && !multiTouchActive;
+        kind != BoardKind.Unknown;
+
+    /// <summary>Trial7: the multi-finger cluster trigger is
+    /// only a no-size fallback. Once HID contact size is
+    /// proven to drive the eraser on this board, palm erase
+    /// is the single big contact only — five fingers never
+    /// erase (teacher decision, trial6 board test).</summary>
+    public static bool ClusterTriggerAllowed(
+        bool hidSizeDrivesEraser) => !hidSizeDrivesEraser;
+
+    /// <summary>Landing-scribble window: a stroke younger
+    /// than this when raw palm converts is the hand's own
+    /// landing ink, discarded; older ink is real writing
+    /// and commits before the rub (same 500 ms retroactive
+    /// window as BeginInkPalm).</summary>
+    public const double YoungStrokeDiscardMs = 500.0;
 
     /// <summary>What happens to a live stroke when raw palm
-    /// fires. Audit fix: raw width alone never cancels ink —
-    /// a young stroke is committed, not discarded (the width
-    /// reading may be a resting finger the board sized
-    /// generously; committed ink can be erased by the rub,
-    /// cancelled ink is simply lost).</summary>
+    /// fires (trial7): a young landing stroke is discarded
+    /// (it is the hand scribbling as it lands — committing
+    /// it left stray ink the rub then had to chase); an
+    /// established stroke commits, never cancelled.</summary>
     public enum RawPalmStrokeAction
     {
         None,
         CommitTouchStroke,
         CommitDragStroke,
+        DiscardTouchStroke,
+        DiscardDragStroke,
     }
 
+    /// <summary>Trial11: a stroke that began at the palm's
+    /// landing point is the hand's own scribble however
+    /// long the HID decision took (left hand sliding
+    /// left-to-right lands slower, decision arrived after
+    /// the 500 ms window and the scribble committed as
+    /// writing). Near-landing strokes discard up to this
+    /// age; far/older ink is real writing and commits.</summary>
+    public const double LandingStrokeDiscardMs = 2000.0;
+    public const double LandingStrokeNearDip = 180.0;
+
+    public static bool IsLandingStroke(
+        double strokeAgeMs, double startDistanceDip) =>
+        strokeAgeMs < YoungStrokeDiscardMs
+        || (strokeAgeMs < LandingStrokeDiscardMs
+            && startDistanceDip <= LandingStrokeNearDip);
+
     public static RawPalmStrokeAction StrokeActionOnRawPalm(
-        bool touchWriting, bool dragDraw) =>
-        touchWriting ? RawPalmStrokeAction.CommitTouchStroke
-        : dragDraw ? RawPalmStrokeAction.CommitDragStroke
-        : RawPalmStrokeAction.None;
+        bool touchWriting, bool dragDraw,
+        double strokeAgeMs = double.MaxValue,
+        double startDistanceDip = double.MaxValue)
+    {
+        bool young = IsLandingStroke(
+            strokeAgeMs, startDistanceDip);
+        return touchWriting
+            ? young ? RawPalmStrokeAction.DiscardTouchStroke
+                    : RawPalmStrokeAction.CommitTouchStroke
+            : dragDraw
+            ? young ? RawPalmStrokeAction.DiscardDragStroke
+                    : RawPalmStrokeAction.CommitDragStroke
+            : RawPalmStrokeAction.None;
+    }
 
     /// <summary>Board kind only; see
     /// <see cref="DecideBoardKindDetailed"/> for the
@@ -309,6 +350,56 @@ public static class RawHidPalmLogic
 }
 
 /// <summary>
+/// Trial6: direct decode of this board's 58-byte HID report.
+/// Trial5 log evidence (session 17:53:32): byte0=0x02
+/// (report id), byte1=0x04/0x07 (contact flags: bit2 always
+/// set = in-range, bits0-1 set = tip/confidence, so 0x07 is
+/// a touching contact and 0x04 is in-range without tip),
+/// byte2=0, bytes3-6 = X/Y, bytes7-8 and 9-10 little-endian
+/// width/height: 70 for a finger/pen contact, 110 sustained
+/// while the side of the hand was down (17:53:42-55 and
+/// 17:54:01-02, changed=[7:70-&gt;110, 9:70-&gt;110]).
+/// Caps declared no width/height usage, so this fixed-offset
+/// decode is the only size source; it is gated on the exact
+/// report shape (len 58, id 2) so other boards never hit it.
+/// Threshold 90 sits midway between the observed finger (70)
+/// and palm (110) values.
+/// </summary>
+public static class HidReportSizeLogic
+{
+    public const int ReportLength = 58;
+    public const byte ReportId = 0x02;
+    public const int PalmSizeThreshold = 90;
+    public const int FingerSizeObserved = 70;
+    public const int PalmSizeObserved = 110;
+
+    public readonly record struct Decoded(
+        byte Flags, int Width, int Height)
+    {
+        /// <summary>Tip switch bit: contact actually down.</summary>
+        public bool TipDown => (Flags & 0x01) != 0;
+        public bool IsPalmSize =>
+            Width >= PalmSizeThreshold
+            && Height >= PalmSizeThreshold;
+    }
+
+    public static bool TryDecode(
+        ReadOnlySpan<byte> report, out Decoded decoded)
+    {
+        decoded = default;
+        if (report.Length != ReportLength
+            || report[0] != ReportId)
+            return false;
+        int w = report[7] | (report[8] << 8);
+        int h = report[9] | (report[10] << 8);
+        if (w <= 0 || h <= 0 || w > 1000 || h > 1000)
+            return false;
+        decoded = new Decoded(report[1], w, h);
+        return true;
+    }
+}
+
+/// <summary>
 /// Stateful per-device palm tracker with lift hysteresis.
 /// Palm turns ON the first report that crosses the board's
 /// threshold. It ends on lift: contactCount 0, or width and
@@ -365,6 +456,33 @@ public sealed class RawPalmTracker
             return (PalmActive, changed);
         }
 
+        if (!PalmActive) return (false, false);
+        _belowThresholdReports++;
+        return _belowThresholdReports
+                   >= RawHidPalmLogic.BelowThresholdReportsToEnd
+            ? End()
+            : (true, false);
+    }
+
+    /// <summary>Trial6: feed a size decision already made by
+    /// the fixed-offset HID decode (HidReportSizeLogic),
+    /// where no BoardKind threshold family applies. Same
+    /// hysteresis as Observe: palm on first big report, ends
+    /// after BelowThresholdReportsToEnd small reports, lift
+    /// timeout, or Reset.</summary>
+    public (bool PalmActive, bool Changed) ObserveDecoded(
+        bool isPalmSize, long nowMs)
+    {
+        _lastReportMs = nowMs;
+        _lastSizedReportMs = nowMs;
+        _hasReport = true;
+        if (isPalmSize)
+        {
+            _belowThresholdReports = 0;
+            bool changed = !PalmActive;
+            PalmActive = true;
+            return (PalmActive, changed);
+        }
         if (!PalmActive) return (false, false);
         _belowThresholdReports++;
         return _belowThresholdReports

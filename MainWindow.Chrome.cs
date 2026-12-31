@@ -40,12 +40,16 @@ public partial class MainWindow
     internal void AnchorToolbar()
     {
         if (Toolbar == null) return;
-        Toolbar.HorizontalAlignment = HorizontalAlignment.Center;
+        // Trial16: Left/Right docks attached to corners flush
+        // with screen edges; Center dock floats (bottom margin
+        // in XAML). Width compensates uiScale LayoutTransform
+        // so scaled toolbar spans the full window width.
+        Toolbar.HorizontalAlignment = HorizontalAlignment.Stretch;
         Toolbar.VerticalAlignment = VerticalAlignment.Bottom;
         Toolbar.Margin = new Thickness(0);
-        // Bottom padding 0 = glass flush with the edge; the 44px
-        // top/side padding is transparent shadow/label room only.
-        Toolbar.Padding = new Thickness(44, 44, 44, 0);
+        Toolbar.Padding = new Thickness(0, 44, 0, 0);
+        if (ActualWidth > 0 && _uiScale > 0)
+            Toolbar.Width = ActualWidth / _uiScale;
     }
 
     private bool _pillDragging;
@@ -77,11 +81,23 @@ public partial class MainWindow
                 && Toolbar.Visibility == Visibility.Visible
                 && ToolbarGlass.ActualWidth > 0)
             {
+                // Trial7: transform BOTH corners. Origin
+                // is uiScale-scaled, ActualWidth is not —
+                // mixing them made the clip hole ~1.6x too
+                // big on the board (Stage strip under
+                // toolbar).
                 var tl = ToolbarGlass.TranslatePoint(
                     new Point(0, 0), Canvas);
-                rect = new System.Windows.Rect(tl.X, tl.Y,
-                    ToolbarGlass.ActualWidth,
-                    ToolbarGlass.ActualHeight);
+                var br = ToolbarGlass.TranslatePoint(
+                    new Point(ToolbarGlass.ActualWidth,
+                              ToolbarGlass.ActualHeight),
+                    Canvas);
+                var (rx, ry, rw, rh) =
+                    FullscreenTransitionModule
+                        .TransformedRect(tl.X, tl.Y,
+                                         br.X, br.Y);
+                rect = new System.Windows.Rect(
+                    rx, ry, rw, rh);
             }
             if (rect == _lastToolbarExclusion) return;
             _lastToolbarExclusion = rect;
@@ -114,7 +130,7 @@ public partial class MainWindow
         // (weak-PC auto-reduce, no feature loss). A Tier 2 UHD
         // iGPU with 4 GB RAM is weak here even though the old
         // tier-only rule kept every BlurRadius-24/30 shadow.
-        if (!GeometryCapturePolicy.PopupShadowEnabled(
+        if (GraphicsSvc.Tier == 0 || !GeometryCapturePolicy.PopupShadowEnabled(
                 GraphicsSvc.Tier,
                 GraphicsSvc.Profile.IsWeak
                 || !GraphicsSvc.Profile.ShadowsEnabled))
@@ -140,7 +156,7 @@ public partial class MainWindow
                          .GetChildren(el))
                 if (child is FrameworkElement fe) Strip(fe);
         }
-        Strip(ToolbarGlass);
+        Strip(ToolbarGlass); Strip(LeftDockGlass); Strip(RightDockGlass);
         foreach (var pop in new FrameworkElement?[]
                  { PenPop, HighlighterPop, EraserPop, ShapesPop, GeometryPop,
                    SelectPop, PageColourPop, ThumbsPanel,
@@ -160,7 +176,7 @@ public partial class MainWindow
         _clockEnabled = ClockSvc.LoadEnabled();
         UpdateClockUi();
         _clockTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
-        _clockTimer.Tick += (_, _) => UpdateClockText();
+        _clockTimer.Tick += (_, _) => { if (Canvas?.IsInkActive != true) UpdateClockText(); }; // idle UI while annotating (Note)
         if (_clockEnabled) _clockTimer.Start(); // idle: no wakeups when off
         UpdateClockText();
 

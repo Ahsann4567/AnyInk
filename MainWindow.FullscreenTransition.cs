@@ -6,6 +6,7 @@ using System.Windows.Media;
 using System.Windows.Threading;
 using AhsAnnotate.Models;
 using AhsAnnotate.Services;
+using AhsAnnotate.Shell;
 
 namespace AhsAnnotate;
 
@@ -37,6 +38,10 @@ namespace AhsAnnotate;
 public partial class MainWindow
 {
     private bool _fullscreenTransitioning;
+    // Trial8: mode captured when a fullscreen refit is queued;
+    // default FitWidth preserves the pre-existing startup
+    // _pendingFit behaviour.
+    private ViewMode _pendingFitMode = ViewMode.FitWidth;
     private FullscreenTransitionTracker? _fullscreenTracker;
     private bool _fullscreenTrackerWired;
 
@@ -46,6 +51,17 @@ public partial class MainWindow
         _fullscreenTrackerWired = true;
         SizeChanged += (_, _) => _fullscreenTracker?.NoteSize();
         LocationChanged += (_, _) => _fullscreenTracker?.NoteLocation();
+        SourceInitialized += (_, _) =>
+        {
+            // Trial8: WndProc subclass (gesture/syscommand
+            // blocking + fullscreen bounds pin) lives in
+            // AnyInk.Shell. No WM_GETMINMAXINFO override
+            // (trial7: default maximized geometry stands).
+            _gestureBlocker = new GestureBlocker(this,
+                () => _fullscreenTransitioning,
+                () => _fullscreenGuardSuppress);
+            _gestureBlocker.Install();
+        };
     }
 
     internal bool FullscreenTransitioning => _fullscreenTransitioning;
@@ -75,25 +91,41 @@ public partial class MainWindow
             ApplyResponsive(force: true);
             AnchorToolbar();
             UpdateLayout();
-            // Verify-and-redo (exit): stale restore bounds
-            // after maximize logged off-screen rects, and a
-            // normal window could land partly off-monitor.
-            // Maximized is correct as-is; normal bounds are
-            // clamped into the monitor once more.
+            // Trial7: exit-to-Maximized needs NO clamp —
+            // default maximized geometry (frame offset
+            // included) is correct; clamping it to the work
+            // area caused the strip. Exit-to-Normal gets a
+            // position-only clamp (never shrink).
             if (direction == FullscreenDirection.Exit
                 && WindowState == WindowState.Normal)
             {
                 var mon = WorkAreaRectDip();
-                var cb = FullscreenTransitionModule.ClampBounds(
-                    Left, Top, Width, Height,
-                    mon.Left, mon.Top, mon.Width, mon.Height);
-                if (Math.Abs(cb.L - Left) > 1
-                    || Math.Abs(cb.T - Top) > 1
-                    || Math.Abs(cb.W - Width) > 1
-                    || Math.Abs(cb.H - Height) > 1)
+                var (cl, ct) = FullscreenTransitionModule
+                    .ClampPositionOnly(Left, Top,
+                        Width, Height,
+                        mon.Left, mon.Top,
+                        mon.Width, mon.Height);
+                if (Math.Abs(cl - Left) > 1
+                    || Math.Abs(ct - Top) > 1)
                     SetWindowBoundsAtomic(
-                        new Rect(cb.L, cb.T, cb.W, cb.H), Topmost);
+                        new Rect(cl, ct, Width, Height),
+                        Topmost);
             }
+            // Trial8 fullscreen canvas small, timing fix:
+            // trial7 called ApplyFit synchronously here,
+            // before WPF had processed the WM_SIZE from the
+            // bounds commit, so it fitted the OLD Stage size
+            // and the page stayed small on PC and board.
+            // Queue the refit instead: Stage.SizeChanged
+            // consumes it once the final size is laid out
+            // (Dispatcher fallback in QueueFullscreenRefit
+            // covers a size that was already final, where
+            // no further SizeChanged would fire).
+            // Free zoom is the teacher's own: untouched.
+            if (_doc != null
+                && _mode is ViewMode.FitWidth
+                    or ViewMode.FitPage)
+                QueueFullscreenRefit(direction);
             Canvas?.ShiftOffset(0, 0);
             _lastClockColourAt = DateTime.MinValue;
             UpdateClockColour();
@@ -114,6 +146,7 @@ public partial class MainWindow
             tracker.Describe(sw.Elapsed.TotalMilliseconds) +
             $" bounds={Left:0},{Top:0} {Width:0}x{Height:0}" +
             $" state={WindowState}");
+        LogTransitionDiagnostics(direction);
         // Gesture/registry work after the frame is on screen: it
         // journals + writes HKCU + broadcasts WM_SETTINGCHANGE,
         // which used to stick the transition mid-flight. State is
@@ -138,6 +171,83 @@ public partial class MainWindow
         });
     }
 
+    /// <summary>Trial8: queue a FitWidth/FitPage refit for
+    /// after the fullscreen bounds commit has been laid out.
+    /// Stage.SizeChanged (wired in the ctor) is the primary
+    /// consumer; the Loaded-priority callback is only a
+    /// fallback for the case where the final size was already
+    /// in place and no SizeChanged follows. Whichever runs
+    /// first consumes _pendingFit; the other no-ops.</summary>
+    private void QueueFullscreenRefit(
+        FullscreenDirection direction)
+    {
+        _pendingFitMode = _mode;
+        _pendingFit = true;
+        DiagSvc.Log("bounds",
+            $"fullscreen refit queued {direction} " +
+            $"mode={_pendingFitMode} stage=" +
+            $"{Stage?.ActualWidth:0}x{Stage?.ActualHeight:0}");
+        Dispatcher.BeginInvoke(DispatcherPriority.Loaded, () =>
+        {
+            if (_closing) return;
+            ConsumePendingFit("dispatcher-loaded");
+        });
+    }
+
+    /// <summary>Trial8: run a queued refit against the
+    /// Stage size that is actually laid out now, and log
+    /// that size so the board/PC log proves which size was
+    /// fitted. No-op when nothing is queued or the Stage
+    /// has no size yet (SizeChanged will retry).</summary>
+    private void ConsumePendingFit(string source)
+    {
+        if (!_pendingFit || Stage == null
+            || Stage.ActualWidth <= 0
+            || Stage.ActualHeight <= 0)
+            return;
+        _pendingFit = false;
+        DiagSvc.Log("bounds",
+            $"fullscreen refit applied source={source} " +
+            $"mode={_pendingFitMode} stage=" +
+            $"{Stage.ActualWidth:0}x{Stage.ActualHeight:0} " +
+            $"fullscreen={_fullscreen}");
+        ApplyFit(_pendingFitMode);
+    }
+
+    /// <summary>Trial7 transition diagnostics: window vs
+    /// client rect (maximized frame offset proof), uiScale,
+    /// toolbar exclusion rect and view scale, so a board
+    /// strip/small-canvas report is decidable from the log.</summary>
+    private void LogTransitionDiagnostics(
+        FullscreenDirection direction)
+    {
+        try
+        {
+            UpdateToolbarExclusion();
+            string client = "unknown";
+            if (Canvas != null)
+            {
+                var tl = Canvas.TranslatePoint(
+                    new Point(0, 0), this);
+                client = $"{tl.X:0},{tl.Y:0} " +
+                    $"{Canvas.ActualWidth:0}x" +
+                    $"{Canvas.ActualHeight:0}";
+            }
+            DiagSvc.Log("bounds",
+                $"transition {direction} window=" +
+                $"{Left:0},{Top:0} {Width:0}x{Height:0} " +
+                $"state={WindowState} client(canvas)={client} " +
+                $"uiScale={_uiScale:0.000} " +
+                $"exclusion={_lastToolbarExclusion} " +
+                $"mode={_mode} " +
+                $"viewScale={Canvas?.ViewScale:0.000}");
+        }
+        catch (Exception ex)
+        {
+            DiagSvc.AppendError(ex, "TransitionDiagnostics");
+        }
+    }
+
     /// <summary>One Win32 bounds + z-order commit for the whole
     /// window (DIP rect in, physical pixels out, edges rounded so
     /// the monitor rect has no black seam). Falls back to the WPF
@@ -145,68 +255,14 @@ public partial class MainWindow
     private void SetWindowBoundsAtomic(Rect dip, bool topmost)
     {
         _fullscreenTracker?.NoteBoundsCommit();
-        IntPtr hwnd = new WindowInteropHelper(this).Handle;
-        if (hwnd != IntPtr.Zero && OperatingSystem.IsWindows())
-        {
-            var dpi = VisualTreeHelper.GetDpi(this);
-            var (x, y, w, h) = FullscreenTransitionModule.PhysicalBounds(
-                dip.Left, dip.Top, dip.Width, dip.Height,
-                dpi.DpiScaleX, dpi.DpiScaleY);
-            bool ok = SetWindowPos(hwnd,
-                topmost ? HwndTopmost : HwndNotopmost,
-                x, y, w, h,
-                SwpFrameChanged | SwpNoActivate | SwpNoCopyBits);
-            if (ok) return;
-        }
-        Left = dip.Left;
-        Top = dip.Top;
-        Width = dip.Width;
-        Height = dip.Height;
+        WindowNative.SetBoundsAtomic(this, dip, topmost);
     }
-
-    private const int WmSetRedraw = 0x000B;
-    private const uint SwpNoCopyBits = 0x0100;
-    private const uint SwpNoActivate = 0x0010;
-    private const uint SwpFrameChanged = 0x0020;
-    private static readonly IntPtr HwndTopmost = new(-1);
-    private static readonly IntPtr HwndNotopmost = new(-2);
 
     /// <summary>Freeze presentation while the transition prepares
     /// its final state; re-enabling forces one full redraw of the
     /// finished layout. Never throws: failure just means the old
     /// (still single-commit) path presents.</summary>
-    private bool SuppressRedraw(IntPtr hwnd, bool suppress)
-    {
-        if (hwnd == IntPtr.Zero || !OperatingSystem.IsWindows())
-            return false;
-        try
-        {
-            SendMessage(hwnd, WmSetRedraw, suppress ? IntPtr.Zero : new IntPtr(1), IntPtr.Zero);
-            if (!suppress)
-                RedrawWindow(hwnd, IntPtr.Zero, IntPtr.Zero,
-                    RdwInvalidate | RdwAllChildren | RdwUpdateNow);
-            return true;
-        }
-        catch (Exception ex)
-        {
-            DiagSvc.AppendError(ex, "FullscreenSuppressRedraw");
-            return false;
-        }
-    }
-
-    private const uint RdwInvalidate = 0x0001;
-    private const uint RdwAllChildren = 0x0080;
-    private const uint RdwUpdateNow = 0x0100;
-
-    [DllImport("user32.dll")]
-    private static extern bool SetWindowPos(IntPtr hwnd, IntPtr insertAfter,
-        int x, int y, int width, int height, uint flags);
-
-    [DllImport("user32.dll")]
-    private static extern IntPtr SendMessage(IntPtr hwnd, int msg,
-        IntPtr wParam, IntPtr lParam);
-
-    [DllImport("user32.dll")]
-    private static extern bool RedrawWindow(IntPtr hwnd, IntPtr updateRect,
-        IntPtr updateRegion, uint flags);
+    private bool SuppressRedraw(IntPtr hwnd, bool suppress) =>
+        WindowNative.SuppressRedraw(this, suppress,
+            (ex, ctx) => DiagSvc.AppendError(ex, ctx));
 }

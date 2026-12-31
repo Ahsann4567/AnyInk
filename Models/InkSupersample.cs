@@ -18,25 +18,29 @@ namespace AhsAnnotate.Models;
 /// </summary>
 public static class InkSupersample
 {
-    /// <summary>Hard cap on one stroke bitmap's pixels (~16 MB at
-    /// 4 bytes/px). A page-spanning stroke at high zoom reduces its
-    /// factor to fit instead of allocating without bound.</summary>
-    public const long MaxBitmapPixels = 4_000_000;
+    /// <summary>Hard cap on one stroke bitmap's pixels (~8 MB at
+    /// 4 bytes/px; trial4 halved for the 4GB fleet PC). A
+    /// page-spanning stroke at high zoom reduces its factor to
+    /// fit instead of allocating without bound.</summary>
+    public const long MaxBitmapPixels = 2_000_000;
 
     /// <summary>Hard cap on one bitmap side (GPU texture limit).</summary>
     public const int MaxBitmapDimension = 8192;
 
     /// <summary>Total committed-ink bitmap budget per canvas
-    /// (~96 MB worst case). Beyond it new strokes fall back to plain
-    /// vector rendering: identical geometry, just display-res AA.</summary>
-    public const long MaxCanvasPixels = 24_000_000;
+    /// (~48 MB worst case; trial4 halved — trial3 peak was
+    /// 1192 MiB on the 16GB board, fleet has a 4GB PC). Beyond
+    /// it new strokes fall back to plain vector rendering:
+    /// identical geometry, just display-res AA.</summary>
+    public const long MaxCanvasPixels = 12_000_000;
 
     /// <summary>Supersample factor by render tier. Tier 0 (software
     /// rendering, weak PC) returns 1 = no bitmap at all, keep the
     /// existing vector path exactly; partial GPU gets 2x, full GPU
     /// 3x. Lightweight first: never tax a weak board PC.</summary>
-    public static double FactorForTier(int tier) => 2.0;
-    // One-path: same 2x supersample policy on every PC/tier.
+    public static double FactorForTier(int tier) => 3.0;
+    // Trial3: one fixed factor on every PC (Note-style, no
+    // tier quality scaling). Tier kept for call compatibility.
 
     /// <summary>Tier factor capped by the hardware profile
     /// (HardwareProfile): a weak PC reporting Tier 2 (UHD iGPU,

@@ -55,9 +55,13 @@ public static class RenderPolicy
     /// bitmap is memory-bandwidth the weak iGPU does not have.</summary>
     public static PageScaling ScalingFor(int tier, bool interacting,
                                          bool alwaysLinear) =>
-        interacting || alwaysLinear
+        // Trial9 blink: Linear-while-writing -> HighQuality
+        // 250 ms after lift re-scaled the whole page under
+        // the ink = visible shudder/blink at pen lift.
+        // Note mould: one fixed path, no settle swap.
+        alwaysLinear
             ? PageScaling.Linear
-            : PageScaling.HighQuality; // one-path: tier never decides
+            : PageScaling.HighQuality; // one-path: tier/interaction never decide
 
     /// <summary>Drop shadows are a per-frame blur raster; on Tier 0
     /// software rendering the toolbar shadow is dropped entirely.</summary>

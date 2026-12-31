@@ -94,6 +94,7 @@ public static class ToolbarIconModule
             ShapeKind.Curve => "IconShapeCurve",
             ShapeKind.Table => "IconShapeTable",
             ShapeKind.Polygon => "IconShapePolygon",
+            ShapeKind.DottedRubberBand => "IconShapeDotted",
             ShapeKind.FillRegion => "IconFillBucket",
             ShapeKind.Benzene => "IconShapeBenzene",
             _ => "IconShapes",

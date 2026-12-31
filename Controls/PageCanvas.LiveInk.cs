@@ -82,7 +82,7 @@ public sealed partial class PageCanvas
             bool freePath = _liveStroke != null &&
                 (IntelligentShapes ||
                 stroke.Kind is ShapeKind.Freehand
-                    or ShapeKind.Polyline or ShapeKind.Curve);
+                    or ShapeKind.Curve);
             if (freePath)
             {
                 if (stroke.Points.Count == 1)
@@ -140,24 +140,110 @@ public sealed partial class PageCanvas
                     }
                 }
             }
-            else if (stroke.Kind == ShapeKind.Polygon && _drag == DragMode.None)
+            else if (RubberDraftActive)
             {
-                // Open draft: placed edges + hover segment +
-                // vertex dots (first dot bigger = tap to close).
+                // Rubber band draft (trial22): placed edges
+                // (dotted for DottedRubberBand), hover segment,
+                // vertex dots, checkmark tick, magnifier bubble
+                // while dragging the next point.
+                bool dotted = stroke.Kind == ShapeKind.DottedRubberBand;
+                var edgePen = pen;
+                if (dotted)
+                {
+                    edgePen = new Pen(brush, penWidth)
+                    {
+                        StartLineCap = PenLineCap.Round,
+                        EndLineCap = PenLineCap.Round,
+                        DashStyle = new DashStyle(
+                            new DoubleCollection { 0.1, 2.2 }, 0),
+                        DashCap = PenLineCap.Round
+                    };
+                    edgePen.Freeze();
+                }
                 for (int i = 1; i < stroke.Points.Count; i++)
-                    dc.DrawLine(pen, Map(stroke.Points[i - 1]),
+                    dc.DrawLine(edgePen, Map(stroke.Points[i - 1]),
                                 Map(stroke.Points[i]));
-                if (_polygonHoverValid && stroke.Points.Count > 0)
+                if (_polygonHoverValid && stroke.Points.Count > 0
+                    && !RubberDraggingVertex)
                 {
                     var hover = PageToScreen(_polygonHoverPage.X,
                                              _polygonHoverPage.Y);
-                    dc.DrawLine(pen, Map(stroke.Points[^1]), hover);
-                    if (stroke.Points.Count >= 3)
-                        dc.DrawLine(pen, hover, Map(stroke.Points[0]));
+                    dc.DrawLine(edgePen, Map(stroke.Points[^1]), hover);
+                    if (RubberClosed(stroke.Kind)
+                        && stroke.Points.Count >= 2)
+                        dc.DrawLine(edgePen, hover, Map(stroke.Points[0]));
                 }
+                else if (RubberClosed(stroke.Kind)
+                         && stroke.Points.Count >= 3)
+                    dc.DrawLine(edgePen, Map(stroke.Points[^1]),
+                                Map(stroke.Points[0]));
                 for (int i = 0; i < stroke.Points.Count; i++)
                     dc.DrawEllipse(brush, null, Map(stroke.Points[i]),
                                    i == 0 ? 7 : 5, i == 0 ? 7 : 5);
+                if (RubberCanFinish)
+                {
+                    var tick = RubberTickCentre();
+                    var tickBrush = new SolidColorBrush(
+                        Color.FromRgb(22, 163, 74));
+                    tickBrush.Freeze();
+                    dc.DrawEllipse(tickBrush, null, tick, 17, 17);
+                    var tickPen = new Pen(Brushes.White, 3)
+                    {
+                        StartLineCap = PenLineCap.Round,
+                        EndLineCap = PenLineCap.Round,
+                        LineJoin = PenLineJoin.Round
+                    };
+                    tickPen.Freeze();
+                    var tg = new StreamGeometry();
+                    using (var ctx = tg.Open())
+                    {
+                        ctx.BeginFigure(
+                            new Point(tick.X - 8, tick.Y), false, false);
+                        ctx.LineTo(new Point(tick.X - 2, tick.Y + 6),
+                                   true, false);
+                        ctx.LineTo(new Point(tick.X + 9, tick.Y - 7),
+                                   true, false);
+                    }
+                    tg.Freeze();
+                    dc.DrawGeometry(null, tickPen, tg);
+                }
+                if (RubberDraggingVertex && stroke.Points.Count > 0)
+                {
+                    // Magnifier bubble: 2x view of the point area
+                    // in a circle above the finger.
+                    var at = Map(stroke.Points[^1]);
+                    var centre = new Point(at.X, at.Y - 86);
+                    const double radius = 46;
+                    var bubbleBrush = new SolidColorBrush(
+                        Color.FromArgb(245, 255, 255, 255));
+                    bubbleBrush.Freeze();
+                    var bubblePen = new Pen(brush, 2);
+                    bubblePen.Freeze();
+                    dc.PushClip(new EllipseGeometry(
+                        centre, radius, radius));
+                    dc.DrawEllipse(bubbleBrush, null, centre,
+                                   radius, radius);
+                    Point Mag(InkPoint pt)
+                    {
+                        var s = Map(pt);
+                        return new Point(
+                            centre.X + (s.X - at.X) * 2,
+                            centre.Y + (s.Y - at.Y) * 2);
+                    }
+                    for (int i = 1; i < stroke.Points.Count; i++)
+                        dc.DrawLine(edgePen,
+                            Mag(stroke.Points[i - 1]),
+                            Mag(stroke.Points[i]));
+                    if (RubberClosed(stroke.Kind)
+                        && stroke.Points.Count >= 3)
+                        dc.DrawLine(edgePen,
+                            Mag(stroke.Points[^1]),
+                            Mag(stroke.Points[0]));
+                    dc.DrawEllipse(brush, null, centre, 5, 5);
+                    dc.Pop();
+                    dc.DrawEllipse(null, bubblePen, centre,
+                                   radius, radius);
+                }
             }
             else DrawShapeScreen(dc, stroke, pen);
         }
@@ -419,12 +505,6 @@ public sealed partial class PageCanvas
             ? "Highlighter" : "Pen";
         BeginD3DStrokeIfEnabled();
         AppendLiveInk();
-        // Ink is on screen first; only then hand any queued
-        // committed-polish to the worker and pause it for the
-        // duration of this stroke (prep never competes with
-        // the hand, finals wait in the bounded queue).
-        if (_inkPolishWorker != null) _inkPolishWorker.Paused = true;
-        DrainPendingPolishToWorker();
     }
 
     /// <summary>True while ink/shape/erase drag is in progress
@@ -474,11 +554,8 @@ public sealed partial class PageCanvas
         using (_liveTipVisual.RenderOpen()) { }
         _liveInkVisual.Children.Add(_liveTipVisual);
         ResetLiveEmissionState();
-        // Lift / cancel / page change: committed ink queued for
-        // polish after this point (commit, page rebuild) is
-        // drained to the ink worker just before the old idle
-        // timer would have rasterised it on the UI thread.
-        ArmPolishDrainTimer();
+        // Trial7: no polish drain armed — committed vector
+        // ink is final, nothing swaps after lift.
     }
 
     /// <summary>
@@ -516,10 +593,6 @@ public sealed partial class PageCanvas
         _liveFrameHooked = false;
         AppendLiveInkNow();
         ArmLiveTipRetract();
-        // Polish leftovers from undo/erase while writing: queue
-        // them to the (paused) worker; execution waits for lift.
-        if (_pendingSupersample.Count > 0)
-            DrainPendingPolishToWorker();
     }
 
     /// <summary>Synchronous flush (lift / view change): every
@@ -531,6 +604,11 @@ public sealed partial class PageCanvas
             CompositionTarget.Rendering -= OnLiveFrame;
             _liveFrameHooked = false;
         }
+        // Trial7: final flush suppresses the predicted tip.
+        // Flushing WITH prediction then committing without
+        // it deleted the predicted extension at lift
+        // (visible tip shrink/blink).
+        _liveSuppressPrediction = true;
         if (_liveStroke != null && _drag == DragMode.Draw)
             AppendLiveInkNow();
     }
@@ -557,10 +635,6 @@ public sealed partial class PageCanvas
     private void AppendLiveInkNow()
     {
         NoteInteraction(); // writing: Linear scaling until settled
-        // Writing: polish prep stays paused (a mid-stroke view
-        // change clears live ink, which would otherwise unpause).
-        if (_inkPolishWorker != null && _drag == DragMode.Draw)
-            _inkPolishWorker.Paused = true;
         var stroke = _liveStroke;
         if (stroke == null || stroke.Points.Count == 0) return;
         var pts = stroke.Points;
@@ -722,7 +796,18 @@ public sealed partial class PageCanvas
         var segCap = atStrokeStart
             ? (startCenter.X, startCenter.Y, startHalf)
             : ((double, double, double)?)null;
-        if (!TryDrawD3DSegment(lefts, rights, segCap))
+        // Trial24: texture live = same grain marks as
+        // committed, no solid ribbon (no lift change).
+        if (_liveStroke != null
+            && InkGeometry.IsTextureProfile(_liveStroke.Profile))
+        {
+            var segCenters = centers;
+            var segStroke = _liveStroke;
+            double segArc = _liveArcLength;
+            AddLiveVisual(dc => DrawTextureMarks(
+                dc, brush, segCenters, segStroke, segArc));
+        }
+        else if (!TryDrawD3DSegment(lefts, rights, segCap))
             AddLiveVisual(dc => DrawRibbonPolygon(
                 dc, brush, lefts, rights, startCap: segCap));
         int endIdx = samples.Count; // centres[0] + samples
@@ -751,6 +836,32 @@ public sealed partial class PageCanvas
             dc.DrawEllipse(brush, null, new Point(sc.X, sc.Y), sc.R, sc.R);
         if (endCap is { } ec && ec.R > 0)
             dc.DrawEllipse(brush, null, new Point(ec.X, ec.Y), ec.R, ec.R);
+    }
+
+    private static void DrawTextureMarks(
+        DrawingContext dc, Brush brush,
+        List<InkPoint> centers, Stroke stroke, double arcOffset)
+    {
+        foreach (var m in InkGeometry.TextureMarks(
+                     centers, stroke.Width, stroke.Profile, arcOffset))
+        {
+            if (m.Length > 0)
+            {
+                var pen = new Pen(brush, Math.Max(0.5, m.R * 1.4))
+                { StartLineCap = PenLineCap.Round,
+                  EndLineCap = PenLineCap.Round };
+                pen.Freeze();
+                double ca = Math.Cos(m.Angle), sa = Math.Sin(m.Angle);
+                dc.DrawLine(pen,
+                    new Point(m.X - ca * m.Length / 2,
+                              m.Y - sa * m.Length / 2),
+                    new Point(m.X + ca * m.Length / 2,
+                              m.Y + sa * m.Length / 2));
+            }
+            else
+                dc.DrawEllipse(brush, null,
+                    new Point(m.X, m.Y), m.R, m.R);
+        }
     }
 
     /// <summary>
@@ -853,7 +964,14 @@ public sealed partial class PageCanvas
         var tipStartCap = atStart
             ? (centers[0].X, centers[0].Y, _livePrevHalf)
             : ((double, double, double)?)null;
-        if (!TryDrawD3DTip(lefts, rights, tipStartCap,
+        if (InkGeometry.IsTextureProfile(stroke.Profile))
+        {
+            var tipCenters = centers;
+            double tipArc = Math.Max(0, _liveArcLength - prevDist);
+            ShowTipVisual(dc => DrawTextureMarks(
+                dc, tipBrush, tipCenters, stroke, tipArc));
+        }
+        else if (!TryDrawD3DTip(lefts, rights, tipStartCap,
                 (end.X, end.Y, endHalf)))
             ShowTipVisual(dc => DrawRibbonPolygon(
                 dc, tipBrush, lefts, rights,
@@ -934,332 +1052,9 @@ public sealed partial class PageCanvas
         InvalidateVisual();
     }
 
-    // ----- Committed polish on the ink worker thread -----
-    //
-    // Live ink above stays immediate on the UI thread. What moves
-    // off it is committed-ink polish: outlining/simplifying the
-    // ribbon and rasterising the 2-3x supersampled bitmap, which
-    // used to run on the UI thread in idle batches
-    // (SupersampleUpgradeTick -> RecordStrokeVisual -> TryRender)
-    // and could still hitch a tool tap / next stroke on a weak
-    // board. Now the idle-pending freehand strokes are drained
-    // into InkWorkerThread (bounded, coalescing, finals never
-    // dropped) just before that idle timer would fire; the
-    // worker prepares a frozen bitmap from a stroke snapshot;
-    // the UI applies it at DispatcherPriority.Render in a small
-    // budgeted slice after re-validating stroke/visual/scale/
-    // budget, so stale results drop instead of painting.
-    //
-    // Scope, honestly: only freehand committed polish is wired
-    // (the heavy ribbon case). Shapes/text/subject/image/stamp
-    // stay on the existing synchronous idle batch (cheap, or
-    // image/text work that must not leave the UI thread), as do
-    // select-edit refreshes and the screen overlay. Any worker
-    // failure leaves the pending set untouched / re-queues the
-    // stroke, so the old idle path remains the fallback.
-    //
-    // _pendingSupersample / _supersampleTimer / QueueSupersample-
-    // Upgrade live in PageCanvas.ViewRender.cs (same partial
-    // class): this section only drains what that code queued.
-    // A cleaner future step is QueueSupersampleUpgrade enqueueing
-    // here directly; the drain keeps behaviour identical without
-    // touching that file.
-
-    private sealed record PolishJob(
-        Stroke Snapshot, DrawingVisual ExpectedVisual,
-        double DisplayScale, long BudgetPixels,
-        int Tier, double FactorCap, long Seq);
-
-    private sealed record PolishResult(
-        Stroke Stroke, PolishJob Job,
-        SupersampledInk.PreparedPolish? Prepared, Exception? Error);
-
-    private InkWorkerThread<Stroke, PolishJob,
-        SupersampledInk.PreparedPolish?>? _inkPolishWorker;
-    private bool _inkPolishWorkerFailed;
-    private readonly Dictionary<Stroke, long> _polishSeqByStroke = new();
-    private readonly Queue<PolishResult> _polishApplyQueue = new();
-    private readonly object _polishApplyGate = new();
-    private bool _polishApplyPosted;
-    private DispatcherTimer? _polishDrainTimer;
-    private DispatcherTimer? _polishApplyRetryTimer;
-
-    private InkWorkerBudget PolishBudget() => InkWorkerPolicy.For(
-        GraphicsSvc.Profile.IsWeak, GraphicsSvc.Profile.IsMid);
-
-    private InkWorkerThread<Stroke, PolishJob,
-        SupersampledInk.PreparedPolish?>? EnsurePolishWorker()
-    {
-        if (_inkPolishWorkerFailed) return null;
-        if (_inkPolishWorker != null) return _inkPolishWorker;
-        try
-        {
-            var dispatcher = Dispatcher;
-            _inkPolishWorker = new InkWorkerThread<Stroke, PolishJob,
-                SupersampledInk.PreparedPolish?>(
-                execute: entry => SupersampledInk.PreparePolish(
-                    dc => ExportSvc.DrawStrokeWpf(
-                        dc, entry.Payload.Snapshot, 1.0),
-                    entry.Payload.DisplayScale,
-                    entry.Payload.BudgetPixels,
-                    entry.Payload.Tier,
-                    entry.Payload.FactorCap),
-                onResult: (entry, prepared, error) =>
-                {
-                    // Worker thread: queue + post only. All
-                    // visual-tree work happens in the apply slice.
-                    lock (_polishApplyGate)
-                        _polishApplyQueue.Enqueue(new PolishResult(
-                            entry.Key, entry.Payload, prepared, error));
-                    PostPolishApply(dispatcher);
-                },
-                budget: PolishBudget);
-            return _inkPolishWorker;
-        }
-        catch
-        {
-            _inkPolishWorkerFailed = true;
-            return null;
-        }
-    }
-
-    /// <summary>Arm the one-shot drain just ahead of the idle
-    /// supersample timer, so freehand polish is prepared off
-    /// the UI thread instead of rasterised on it. If that timer
-    /// ever wins the race, its synchronous batch is the old
-    /// behaviour — a fallback, never a breakage.</summary>
-    private void ArmPolishDrainTimer(int? intervalMs = null)
-    {
-        if (_inkPolishWorkerFailed || !InkPolishEnabled) return;
-        _polishDrainTimer ??= new DispatcherTimer();
-        _polishDrainTimer.Stop();
-        int delay = GraphicsSvc.Profile.SupersampleUpgradeDelayMs;
-        _polishDrainTimer.Interval = TimeSpan.FromMilliseconds(
-            intervalMs ?? Math.Clamp(delay - 60, 40, delay));
-        _polishDrainTimer.Tick -= PolishDrainTick;
-        _polishDrainTimer.Tick += PolishDrainTick;
-        _polishDrainTimer.Start();
-    }
-
-    private void PolishDrainTick(object? sender, EventArgs e)
-    {
-        _polishDrainTimer?.Stop();
-        if (_inkPolishWorker != null)
-            _inkPolishWorker.Paused = _drag == DragMode.Draw;
-        DrainPendingPolishToWorker();
-    }
-
-    /// <summary>Move pending freehand polish into the worker as
-    /// Final jobs (committed ink: never dropped by queue
-    /// pressure, coalesced per stroke). Snapshot + expected
-    /// visual + scale/tier/budget are captured here on the UI
-    /// thread; the worker never reads live stroke state, the
-    /// render tier or the profile. Non-freehand pending entries
-    /// stay for the existing idle batch.</summary>
-    private void DrainPendingPolishToWorker()
-    {
-        if (_inkPolishWorkerFailed || !InkPolishEnabled
-            || _pendingSupersample.Count == 0)
-            return;
-        if (GraphicsSvc.Profile.InkSupersampleFactor(
-                GraphicsSvc.Tier) <= 1)
-            return; // vector is final quality on this profile
-        var worker = EnsurePolishWorker();
-        if (worker == null) return;
-        long budgetLeft = GraphicsSvc.Profile.InkBitmapBudgetPixels
-            - _inkBitmapPixels;
-        if (budgetLeft <= 0) return; // canvas budget full: vector
-        // Cap one drain (snapshot clones run on the UI thread):
-        // a dense page rebuild must not clone hundreds of
-        // strokes in one tick / at stroke begin. The remainder
-        // drains on the next drain-timer slice.
-        int maxDrain = Math.Max(4, PolishBudget().QueueCapacity / 3);
-        int drained = 0;
-        foreach (var stroke in _pendingSupersample
-                     .Where(s => s.Kind == ShapeKind.Freehand)
-                     .ToList())
-        {
-            if (drained >= maxDrain) break;
-            if (!_inkVisuals.TryGetValue(stroke, out var visual)
-                || (_visualMembers.TryGetValue(visual, out var members)
-                    && members.Count > 1))
-            {
-                // Gone, or a shared erase visual (replacing it
-                // would drop siblings): retire from pending like
-                // the idle tick does; a full rebuild re-queues.
-                _pendingSupersample.Remove(stroke);
-                continue;
-            }
-            long seq = _polishSeqByStroke.TryGetValue(stroke, out var prev)
-                ? prev + 1 : 1;
-            var job = new PolishJob(
-                Snapshot: stroke.Clone(),
-                ExpectedVisual: visual,
-                DisplayScale: InkDisplayScale,
-                BudgetPixels: budgetLeft,
-                Tier: GraphicsSvc.Tier,
-                FactorCap: GraphicsSvc.Profile
-                    .InkSupersampleFactorCap,
-                Seq: seq);
-            var result = worker.Enqueue(
-                stroke, job, InkJobKind.Final, seq);
-            if (result == InkEnqueueResult.WorkerUnavailable)
-            {
-                // Leave pending untouched: idle tick fallback.
-                _inkPolishWorkerFailed = true;
-                return;
-            }
-            _polishSeqByStroke[stroke] = seq;
-            _pendingSupersample.Remove(stroke);
-            drained++;
-        }
-        if (_pendingSupersample.Count == 0)
-            _supersampleTimer?.Stop();
-        else if (drained >= maxDrain
-                 && _pendingSupersample.Any(
-                     s => s.Kind == ShapeKind.Freehand))
-        {
-            // More freehand polish waiting: keep it off the
-            // synchronous idle timer and drain the next slice
-            // after the profile batch delay.
-            _supersampleTimer?.Stop();
-            ArmPolishDrainTimer(
-                GraphicsSvc.Profile.SupersampleUpgradeBatchDelayMs);
-        }
-    }
-
-    private void PostPolishApply(Dispatcher dispatcher)
-    {
-        lock (_polishApplyGate)
-        {
-            if (_polishApplyPosted) return;
-            _polishApplyPosted = true;
-        }
-        try
-        {
-            dispatcher.BeginInvoke(
-                DispatcherPriority.Render, ApplyPolishResults);
-        }
-        catch
-        {
-            // Dispatcher shutting down: drop the post; committed
-            // vector ink is already on screen.
-            lock (_polishApplyGate) _polishApplyPosted = false;
-        }
-    }
-
-    /// <summary>Apply worker-prepared polish on the UI thread in
-    /// one budgeted slice (weak profile: one swap per frame).
-    /// Never while a drag/erase is active: polish must not
-    /// compete with the hand, and swapping a visual mid-erase
-    /// would lose its per-visual mask.</summary>
-    private void ApplyPolishResults()
-    {
-        lock (_polishApplyGate) _polishApplyPosted = false;
-        int queued;
-        lock (_polishApplyGate) queued = _polishApplyQueue.Count;
-        if (queued == 0) return;
-        if (InkSvc.ShouldDeferUiWork(
-                WetInkSegmentLogic.UiWorkKind.PolishApply,
-                inkActive: _drag != DragMode.None
-                    || MultiTouchActive)
-            || _eraseSnapshot != null)
-        {
-            _polishApplyRetryTimer ??= new DispatcherTimer();
-            _polishApplyRetryTimer.Stop();
-            _polishApplyRetryTimer.Interval = TimeSpan.FromMilliseconds(
-                200); // one-path polish batch delay
-            _polishApplyRetryTimer.Tick -= PolishApplyRetryTick;
-            _polishApplyRetryTimer.Tick += PolishApplyRetryTick;
-            _polishApplyRetryTimer.Start();
-            return;
-        }
-        var budget = PolishBudget();
-        var sw = Stopwatch.StartNew();
-        int done = 0;
-        while (true)
-        {
-            PolishResult? result;
-            lock (_polishApplyGate)
-                result = _polishApplyQueue.Count > 0
-                    ? _polishApplyQueue.Dequeue() : null;
-            if (result == null) break;
-            ApplyPolishResult(result);
-            done++;
-            if (InkWorkerPolicy.SliceExhausted(
-                    done, sw.Elapsed.TotalMilliseconds,
-                    budget.UiApplyBudgetMs, budget.MaxApplyPerFrame))
-                break;
-        }
-        lock (_polishApplyGate) queued = _polishApplyQueue.Count;
-        if (queued > 0) PostPolishApply(Dispatcher);
-    }
-
-    private void PolishApplyRetryTick(object? sender, EventArgs e)
-    {
-        _polishApplyRetryTimer?.Stop();
-        ApplyPolishResults();
-    }
-
-    private void ApplyPolishResult(PolishResult result)
-    {
-        var stroke = result.Stroke;
-        var job = result.Job;
-        // A newer job for this stroke supersedes this result.
-        bool current = _polishSeqByStroke.TryGetValue(stroke, out var seq)
-            && seq == job.Seq;
-        if (current) _polishSeqByStroke.Remove(stroke);
-        if (!current || !InkPolishEnabled) return;
-        // Visual identity is the stale check: page change, undo,
-        // erase split or rebuild all replace/remove the visual,
-        // so a result prepared for the old slot drops here.
-        if (!_inkVisuals.TryGetValue(stroke, out var old)
-            || !ReferenceEquals(old, job.ExpectedVisual)
-            || (_visualMembers.TryGetValue(old, out var members)
-                && members.Count > 1))
-            return;
-        if (result.Error != null)
-        {
-            // Worker/driver failure for this stroke: one trip
-            // through the old synchronous idle path.
-            QueueSupersampleUpgrade(stroke);
-            return;
-        }
-        var prepared = result.Prepared;
-        if (prepared == null) return; // policy said stay vector
-        if (InkSupersample.NeedsReRender(
-                job.DisplayScale, InkDisplayScale))
-        {
-            // Zoom settled elsewhere while preparing: re-polish
-            // at the current scale instead of painting soft.
-            QueueSupersampleUpgrade(stroke);
-            ArmPolishDrainTimer();
-            return;
-        }
-        if (_inkBitmapPixels + prepared.Pixels
-            > GraphicsSvc.Profile.InkBitmapBudgetPixels)
-            return; // canvas budget filled meanwhile: stay vector
-        int index = _inkVisual.Children.IndexOf(old);
-        if (index < 0) return;
-        var visual = SupersampledInk.WrapPrepared(prepared);
-        if (_visualPixels.Remove(old, out long oldPixels))
-            _inkBitmapPixels -= oldPixels;
-        // Remove, then insert at the same index (z-order kept);
-        // never the VisualCollection indexer (board crash,
-        // v0.7.18 — see RefreshStrokeVisuals).
-        _inkVisual.Children.RemoveAt(index);
-        _inkVisual.Children.Insert(index, visual);
-        _inkVisuals[stroke] = visual;
-        _visualPixels[visual] = prepared.Pixels;
-        _inkBitmapPixels += prepared.Pixels;
-        _inkBitmapScale = job.DisplayScale;
-        if (_visualMembers.ContainsKey(old))
-        {
-            _visualMembers[visual] = _visualMembers[old];
-            _visualMembers.Remove(old);
-        }
-        InvalidateVisual();
-    }
+    // Trial7: committed-polish worker DELETED (drain /
+    // apply / bitmap swap ~190 ms after lift = blink).
+    // Vector committed ink is final.
 
     // ----- Velocity dynamics -----
 

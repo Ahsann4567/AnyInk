@@ -127,8 +127,8 @@ public static class MultiTouchModule
     // Two contacts NEVER cluster: two-finger writing is writing.
     // A palm split by a size-less board lands 3+ contacts.
     public const int ClusterMinContacts = 3;
-    public const double ClusterEdgeMm = 100.0;
-    public const double ClusterSpanMm = 180.0;
+    public const double ClusterEdgeMm = 58.0;
+    public const double ClusterSpanMm = 170.0;
     public const double ClusterRubMm = TesterFixModule.PalmRubProofMm;
 
     /// <summary>Indices of the largest close cluster among
@@ -166,7 +166,9 @@ public static class MultiTouchModule
             double maxY = group.Max(k => ptsDip[k].Y);
             double diag = Math.Sqrt((maxX - minX) * (maxX - minX)
                                   + (maxY - minY) * (maxY - minY));
-            if (diag <= span) best = group.ToArray();
+            if (diag <= span && PalmLogic.ClusterIsPalm(
+                    group.Select(k => ptsDip[k]).ToList(), dipPerMm))
+                best = group.ToArray();
         }
         return best;
     }

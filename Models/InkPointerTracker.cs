@@ -146,8 +146,59 @@ public sealed class InkPointerTracker
         }
     }
 
-    /// <summary>3+ pointers: palm erase with an ink tool.</summary>
-    public bool IsPalm => _entries.Count >= PalmPointerCount;
+    /// <summary>Minimum bounding-box diagonal (DIP) of the
+    /// contact cluster for the no-width fallback to call it a
+    /// palm. Three fingertips bunched in a small spot are not
+    /// a palm heel; a real palm wipe spreads contacts wider.</summary>
+    public const double ClusterMinSpreadDip = 95.0;
+
+    /// <summary>Cluster contacts must have reported within
+    /// this window: a stale pointer whose lift was missed
+    /// (board log 21:34:48, inkPointers stuck at 3) must not
+    /// combine with two fresh fingers into a phantom palm.</summary>
+    public const double ClusterFreshMs = 2000.0;
+
+    /// <summary>Pointer with no event for this long is a
+    /// missed-lift phantom and is pruned on the next event.</summary>
+    public const double StalePointerMs = 3000.0;
+
+    /// <summary>3+ pointers spread like a palm (no-width
+    /// cluster fallback). Count alone is NOT palm any more:
+    /// stale/bunched contacts caused two-finger eraser.</summary>
+    public bool IsPalm => ClusterQualified(LastActivityMs);
+
+    /// <summary>Cluster palm decision at a moment in time:
+    /// at least 3 FRESH contacts, spread at least
+    /// ClusterMinSpreadDip, and — while an established writer
+    /// is mid-stroke — a clearly palm-sized spread, so
+    /// writing is not interrupted by a small cluster.</summary>
+    public bool ClusterQualified(double nowMs,
+                                 double dipPerMm = 0.9)
+    {
+        var fresh = _entries
+            .Where(e => nowMs - e.LastMs <= ClusterFreshMs)
+            .ToList();
+        if (fresh.Count < PalmPointerCount) return false;
+        // Area/gap rule: large, dense, gap-less = palm;
+        // fingers (small/gapped) never erase, any count.
+        if (!PalmLogic.ClusterIsPalm(
+                fresh.Select(e => (e.X, e.Y)).ToList(), dipPerMm))
+            return false;
+        double minX = fresh.Min(e => e.X), maxX = fresh.Max(e => e.X);
+        double minY = fresh.Min(e => e.Y), maxY = fresh.Max(e => e.Y);
+        double diag = Dist(minX, minY, maxX, maxY);
+        // Writing protection: an established writer mid-stroke
+        // is never interrupted/erased by a cluster unless it
+        // is unmistakably a whole hand (very large span).
+        bool establishedWriter = fresh.Any(e =>
+            (nowMs - e.DownMs >= 800
+             && e.MaxTravelDip >= EstablishedWriterTravelDip)
+            || (nowMs - e.DownMs >= 400
+                && e.MaxTravelDip >= 60.0));
+        if (establishedWriter && diag < 170.0)
+            return false;
+        return true;
+    }
 
     /// <summary>Largest reported contact size among pointers
     /// (0 = no flavour reported a size).</summary>
@@ -198,8 +249,40 @@ public sealed class InkPointerTracker
     /// lifts). Returns pointers remaining.</summary>
     public int PruneStale(double nowMs, double idleMs)
     {
-        _entries.RemoveAll(e => nowMs - e.LastMs > idleMs);
+        // Trial6: synthetic mouse split entries (mouse:0#n)
+        // never receive an up; trial5 log shows them piling
+        // to #48 and holding two-finger inert / offsetting
+        // the eraser centroid. They expire fast.
+        _entries.RemoveAll(e =>
+            nowMs - e.LastMs > idleMs
+            || (e.PrimaryKey.Contains('#')
+                && nowMs - e.LastMs > 700));
         return _entries.Count;
+    }
+
+    /// <summary>Positions of pointers active within freshMs:
+    /// eraser centroid must follow the hand, not stale
+    /// synthetic entries left at old positions (trial5:
+    /// eraser lagged away from the hand). Trial7: window
+    /// 700 -&gt; 150 ms and synthetic mouse-split entries
+    /// (mouse:0#n, which never lift) never enter the
+    /// centroid at all; with nothing fresh, the single most
+    /// recent real pointer is the centre (held hand), never
+    /// the whole stale set.</summary>
+    public IReadOnlyList<(double X, double Y)> FreshPositions(
+        double nowMs, double freshMs = 150)
+    {
+        var real = _entries
+            .Where(e => !e.PrimaryKey.Contains('#'))
+            .ToList();
+        var fresh = real
+            .Where(e => nowMs - e.LastMs <= freshMs)
+            .Select(e => (e.X, e.Y)).ToList();
+        if (fresh.Count > 0) return fresh;
+        if (real.Count == 0)
+            return Array.Empty<(double, double)>();
+        var latest = real.MaxBy(e => e.LastMs)!;
+        return new[] { (latest.X, latest.Y) };
     }
 
     /// <summary>Drop every entry whose primary key is not in
@@ -244,15 +327,64 @@ public sealed class InkPointerTracker
                                   Dist(x, y, e.StartX, e.StartY));
     }
 
+
+    private int _mouseSyntheticSeq;
+
+    /// <summary>Trial3 (board log 00:00:30): the promoted mouse
+    /// (mouse:0) hops to each NEW finger before that finger's
+    /// stylus-down arrives. Moving the mouse entry there made the
+    /// stylus-down a "duplicate" of the mouse entry, so a 5-point
+    /// palm cluster never grew past 2 tracker entries and palm
+    /// erase never started; side-of-hand just wrote. A mouse hop
+    /// far from its entry AND far from every other entry, while
+    /// real stylus/touch fingers are tracked, is a new finger:
+    /// pin it as a synthetic entry (the coming stylus-down then
+    /// aliases onto it) and leave the mouse entry where it was.
+    /// Hop back onto a known finger stays a duplicate, so two
+    /// fingers can never invent a third. A lone real mouse
+    /// (no other flavour tracked) never splits.</summary>
+    private InkPointerEvent? MouseHop(string source, Entry entry,
+        double x, double y, double nowMs, double contactSizeDip)
+    {
+        if (source != "mouse") return null;
+        if (Dist(x, y, entry.X, entry.Y) <= DuplicateRadiusDip + 4)
+            return null;
+        bool realFingers = _entries.Any(e =>
+            e.Keys.Any(k => !k.StartsWith("mouse:")));
+        if (!realFingers) return null;
+        if (Nearest(x, y, DuplicateRadiusDip) is { } near)
+        {
+            Touch(near, x, y, nowMs, contactSizeDip);
+            return InkPointerEvent.Duplicate;
+        }
+        string synth = $"mouse:0#{++_mouseSyntheticSeq}";
+        _entries.Add(new Entry
+        {
+            PrimaryKey = synth,
+            Keys = { synth },
+            X = x, Y = y, PrevX = x, PrevY = y,
+            StartX = x, StartY = y,
+            SizeDip = contactSizeDip > 0 ? contactSizeDip : 0,
+            DownMs = nowMs, LastMs = nowMs,
+            AnchorX = x, AnchorY = y,
+        });
+        AnchorPairIfNeeded();
+        return InkPointerEvent.Added;
+    }
+
     /// <summary>Register a pointer-down. A second entry means a
     /// second finger is down while the first is still active.</summary>
     public InkPointerEvent Down(string source, int id,
                                 double x, double y, double nowMs,
                                 double contactSizeDip = 0)
     {
+        PruneStale(nowMs, StalePointerMs);
         string key = KeyOf(source, id);
         if (Find(key) is { } known)
         {
+            if (MouseHop(source, known, x, y, nowMs,
+                    contactSizeDip) is { } hop)
+                return hop;
             Touch(known, x, y, nowMs, contactSizeDip);
             return InkPointerEvent.Duplicate;
         }
@@ -290,6 +422,11 @@ public sealed class InkPointerTracker
                                 double contactSizeDip = 0,
                                 bool createUnknown = true)
     {
+        // Prune OTHER stale entries (missed lifts); the moving
+        // pointer itself is by definition alive.
+        _entries.RemoveAll(e =>
+            !e.Keys.Contains(KeyOf(source, id))
+            && nowMs - e.LastMs > StalePointerMs);
         string key = KeyOf(source, id);
         var entry = Find(key);
         if (entry == null)
@@ -306,6 +443,10 @@ public sealed class InkPointerTracker
             // a second finger the board never announced.
             return Down(source, id, x, y, nowMs, contactSizeDip);
         }
+
+        if (MouseHop(source, entry, x, y, nowMs,
+                contactSizeDip) is { } hop)
+            return hop;
 
         // Shared id already split: attribute to nearest pointer.
         // ONLY for split entries (synthetic # key): applying
@@ -357,8 +498,7 @@ public sealed class InkPointerTracker
     }
 
     /// <summary>Register a lift. Returns pointers remaining.
-    /// An entry survives until every flavour key for that finger
-    /// has lifted.</summary>
+    /// Any flavour lift removes the whole finger entry.</summary>
     public int Up(string source, int id)
     {
         string key = KeyOf(source, id);
@@ -367,6 +507,19 @@ public sealed class InkPointerTracker
         // the board sends one lift for the id).
         if (_entries.Any(e => e.PrimaryKey.StartsWith(key + "#")))
         {
+            // Trial3: a promoted-mouse lift is an alias lift.
+            // Synthetic mouse entries are real fingers waiting
+            // for their stylus alias; killing them on mouse-up
+            // dropped a held palm mid-rub. Only a pure mouse
+            // gesture (no stylus/touch tracked) ends wholesale.
+            bool realFingers = _entries.Any(e =>
+                e.Keys.Any(k => !k.StartsWith("mouse:")));
+            if (realFingers)
+            {
+                _entries.RemoveAll(e =>
+                    e.Keys.Count == 1 && e.Keys.Contains(key));
+                return _entries.Count;
+            }
             _entries.RemoveAll(e =>
                 e.PrimaryKey == key
                 || e.PrimaryKey.StartsWith(key + "#"));
@@ -374,9 +527,12 @@ public sealed class InkPointerTracker
         }
         var entry = Find(key);
         if (entry == null) return _entries.Count;
-        entry.Keys.Remove(key);
-        if (entry.Keys.Count == 0)
-            _entries.Remove(entry);
+        // Trial fix: ANY flavour lift ends the finger. Boards
+        // do not reliably send every alias lift (touch+stylus+
+        // mouse), so waiting for all flavours left phantom
+        // pointers stuck in the tracker (inkPointers=3 never
+        // returned to 0) and later fingers joined a ghost.
+        _entries.Remove(entry);
         return _entries.Count;
     }
 

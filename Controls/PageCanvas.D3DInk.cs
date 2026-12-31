@@ -18,9 +18,10 @@ namespace AhsAnnotate.Controls;
 // (policy in D3DInkLogic.Decide, logged once per stroke).
 public sealed partial class PageCanvas
 {
-    /// <summary>Settings: own D3D ink surface on/off.
-    /// Default off until board A/B verdict.</summary>
-    public bool D3DInkEnabled { get; set; }
+    /// <summary>Own D3D ink surface: THE fixed path on every
+    /// PC (trial3, Note-style). Not a user option; automatic
+    /// WPF fallback only on device failure.</summary>
+    public bool D3DInkEnabled { get; set; } = true;
 
     private static ID3DInkService? _d3dSvc;
     private static ID3DInkService D3DSvc =>
@@ -29,6 +30,14 @@ public sealed partial class PageCanvas
     private D3DInkSurface? _d3dSurface;
     private bool _d3dFailed;
     private bool _d3dActiveStroke;
+    // Trial7 async-clear blink: container hidden
+    // synchronously at commit, restored only on the
+    // surface clear ack (generation-matched). Group
+    // opacity is stored so a sync during the hidden
+    // window applies on ack, never un-hides early.
+    private int _d3dClearGen;
+    private bool _d3dHiddenForClear;
+    private double _d3dGroupOpacity = 1.0;
     private string _d3dDecisionLog = "";
     // Presenting visuals: segments under tip, group opacity
     // on the container (highlighter translucency once, joints
@@ -43,6 +52,12 @@ public sealed partial class PageCanvas
     {
         _d3dContainer.Children.Add(_d3dSegmentsVisual);
         _d3dContainer.Children.Add(_d3dTipVisual);
+        // Fant resample if the surface cap downscales on UHD;
+        // default filtering fringes the wet edge.
+        foreach (var v in new Visual[]
+                 { _d3dContainer, _d3dSegmentsVisual, _d3dTipVisual })
+            RenderOptions.SetBitmapScalingMode(
+                v, BitmapScalingMode.HighQuality);
         AddVisualChild(_d3dContainer);
     }
 
@@ -62,15 +77,48 @@ public sealed partial class PageCanvas
             DiagSvc.Log("d3d", $"surface {log}");
         }
         if (mode != D3DInkLogic.InkSurfaceMode.D3D) return;
+        // Trial10 blink root cause: at board size the D3D
+        // surface has NO MSAA (log: msaa=none feather=1px),
+        // so live ink edge (feathered D3D) differs from the
+        // committed WPF vector AA edge; swapping renderer at
+        // pen lift shudders the whole stroke. Note uses ONE
+        // renderer live+committed. Where MSAA cannot run,
+        // live ink uses the WPF vector segment path — the
+        // exact renderer/geometry that commits — so nothing
+        // swaps at lift. Automatic, logged, not an option.
+        {
+            double dpi0 = VisualTreeHelper.GetDpi(this).DpiScaleX;
+            var (pw, ph, _) = D3DInkLogic.SurfaceSize(
+                ActualWidth, ActualHeight, dpi0);
+            if (D3DInkLogic.MsaaLevelFor(pw, ph, 4) == 0)
+            {
+                string l2 = $"mode=Wpf reason=msaa-none-" +
+                    $"same-renderer surface={pw}x{ph}";
+                if (l2 != _d3dDecisionLog)
+                {
+                    _d3dDecisionLog = l2;
+                    DiagSvc.Log("d3d", $"surface {l2}");
+                }
+                return;
+            }
+        }
         try
         {
-            _d3dSurface ??= new D3DInkSurface(
-                Dispatcher,
-                detail => DiagSvc.Log("d3d", detail),
-                OnD3DSurfaceFailure);
+            if (_d3dSurface == null)
+            {
+                _d3dSurface = new D3DInkSurface(
+                    Dispatcher,
+                    detail => DiagSvc.Log("d3d", detail),
+                    OnD3DSurfaceFailure);
+                _d3dSurface.ClearCompleted +=
+                    OnD3DClearCompleted;
+            }
             double dpi = VisualTreeHelper.GetDpi(this).DpiScaleX;
             _d3dSurface.Resize(ActualWidth, ActualHeight, dpi);
-            _d3dSurface.BeginStroke();
+            // Hide until the begin-clear ack: stale texture
+            // from the last stroke must never flash under
+            // the new stroke's first segments.
+            HideD3DUntilClear(_d3dSurface.BeginStroke());
             PresentD3DImages();
             _d3dActiveStroke = _d3dSurface.IsHealthy;
             if (!_d3dActiveStroke) _d3dFailed = true;
@@ -96,14 +144,51 @@ public sealed partial class PageCanvas
             dc.DrawImage(_d3dSurface.TipImage, rect);
     }
 
-    private void SyncD3DGroupOpacity(double opacity) =>
-        _d3dContainer.Opacity = opacity;
+    private void SyncD3DGroupOpacity(double opacity)
+    {
+        _d3dGroupOpacity = opacity;
+        if (!_d3dHiddenForClear)
+            _d3dContainer.Opacity = opacity;
+    }
+
+    private void HideD3DUntilClear(int generation)
+    {
+        if (generation < 0)
+        {
+            // Surface failed/disposed: no ack coming, WPF
+            // path owns ink; keep stale texture hidden.
+            _d3dHiddenForClear = true;
+            _d3dContainer.Opacity = 0;
+            return;
+        }
+        _d3dClearGen = generation;
+        _d3dHiddenForClear = true;
+        _d3dContainer.Opacity = 0;
+    }
+
+    private void OnD3DClearCompleted(int generation)
+    {
+        if (!_d3dHiddenForClear
+            || generation < _d3dClearGen)
+            return; // stale ack for an older clear
+        _d3dHiddenForClear = false;
+        _d3dContainer.Opacity = _d3dGroupOpacity;
+    }
 
     private void ClearD3DInk()
     {
         _d3dActiveStroke = false;
-        _d3dContainer.Opacity = 1.0;
-        _d3dSurface?.Clear();
+        // Trial7: hide SYNCHRONOUSLY at commit. Clear is
+        // an async job; the live texture otherwise
+        // double-draws over the committed vector until it
+        // runs (blink/darken at lift). Ack restores.
+        if (_d3dSurface == null)
+        {
+            _d3dHiddenForClear = false;
+            _d3dContainer.Opacity = _d3dGroupOpacity;
+            return;
+        }
+        HideD3DUntilClear(_d3dSurface.Clear());
     }
 
     /// <summary>Device loss / queue wedge on the ink thread:
@@ -121,7 +206,10 @@ public sealed partial class PageCanvas
             if (!_d3dActiveStroke) return;
             _d3dActiveStroke = false;
             _d3dSurface?.Clear();
-            _d3dContainer.Opacity = 1.0;
+            // Stale texture stays hidden for the session
+            // (WPF replay owns ink; no ack on failure).
+            _d3dHiddenForClear = true;
+            _d3dContainer.Opacity = 0;
             if (_liveStroke == null || _drag != DragMode.Draw)
                 return;
             // Replay: FULL shared emission reset (arc length,
@@ -168,7 +256,10 @@ public sealed partial class PageCanvas
                sc.R * ViewScale)
             : null;
         _d3dSurface.DrawSegment(
-            ChainToDip(lefts), ChainToDip(rights), r, g, b, cap);
+            ChainToDip(lefts), ChainToDip(rights), r, g, b, cap,
+            // Same physical simplify tolerance as committed
+            // ink: 0.03 page-pt expressed in DIP.
+            InkGeometry.EdgeSimplifyTolerancePt * ViewScale);
         return true;
     }
 
@@ -189,7 +280,8 @@ public sealed partial class PageCanvas
             : null;
         _d3dSurface.DrawTip(
             ChainToDip(lefts), ChainToDip(rights), r, g, b,
-            Map(startCap), Map(endCap));
+            Map(startCap), Map(endCap),
+            InkGeometry.EdgeSimplifyTolerancePt * ViewScale);
         return true;
     }
 

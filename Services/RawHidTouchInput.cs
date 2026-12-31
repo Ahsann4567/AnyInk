@@ -12,7 +12,8 @@ namespace AhsAnnotate.Services;
 /// report values (0 on a lift/timeout end).</summary>
 public readonly record struct RawPalmDecision(
     bool PalmActive, string BoardType,
-    double Width, double Height, uint Contacts);
+    double Width, double Height, uint Contacts,
+    bool Heartbeat = false);
 
 /// <summary>
 /// Own-code raw HID digitizer reader (PalmFormula,
@@ -55,6 +56,7 @@ public sealed class RawHidTouchInput
     private const uint RIDI_PREPARSEDDATA = 0x20000005;
     private const uint RIM_TYPEHID = 2;
     private const ushort UsagePageDigitizer = 0x0D;
+    private const ushort UsagePen = 0x02;
     private const ushort UsageTouchScreen = 0x04;
     private const ushort UsageTouchPad = 0x05;
     private const ushort UsageWidth = 0x48;
@@ -77,6 +79,52 @@ public sealed class RawHidTouchInput
     /// Payload is the device that caused the change. The
     /// canvas owns the eraser cursor (90x135) and mode.</summary>
     public event Action<RawPalmDecision>? PalmDecisionChanged;
+
+    /// <summary>Trial7: fires once, the first time a sized
+    /// report proves HID contact size can drive the eraser
+    /// on this board (hid58 decode, or caps width on a
+    /// known-kind device). From then on the canvas makes
+    /// the multi-finger cluster trigger inert: palm erase
+    /// is the single big contact only.</summary>
+    public event Action? SizeDrivesEraserAvailable;
+
+    private bool _sizeAvailableFired;
+    private DateTime _lastPalmHeartbeatUtc = DateTime.MinValue;
+
+    private void NoteSizeAvailable()
+    {
+        if (_sizeAvailableFired) return;
+        _sizeAvailableFired = true;
+        DiagnosticsLog.Log("raw-palm",
+            "hid size drives eraser: cluster trigger inert");
+        try { SizeDrivesEraserAvailable?.Invoke(); }
+        catch (Exception ex) { LogFailureOnce(ex); }
+    }
+
+    /// <summary>Trial7: while palm stays active, re-fire
+    /// the decision as a heartbeat (throttled) so the
+    /// canvas refreshes palm activity from HID reports
+    /// themselves. Lift is owned here (tracker timeout /
+    /// below-threshold / device removal); the canvas
+    /// 80 ms reset timer must never kill a raw palm the
+    /// aggregate still holds (trial6: reset at 85-95 ms,
+    /// aggregate never re-fired, hand wrote instead).</summary>
+    private void MaybePalmHeartbeat(DeviceCaps caps,
+        double width, double height, uint contacts)
+    {
+        if (!caps.Tracker.PalmActive) return;
+        var now = DateTime.UtcNow;
+        if ((now - _lastPalmHeartbeatUtc)
+                .TotalMilliseconds < 250)
+            return;
+        _lastPalmHeartbeatUtc = now;
+        var decision = new RawPalmDecision(
+            true,
+            RawHidPalmLogic.BoardTypeName(caps.Kind),
+            width, height, contacts, Heartbeat: true);
+        try { PalmDecisionChanged?.Invoke(decision); }
+        catch (Exception ex) { LogFailureOnce(ex); }
+    }
 
     /// <summary>Settings board-type mode, default Auto.
     /// Changing it re-decides every known device at once and
@@ -204,6 +252,13 @@ public sealed class RawHidTouchInput
                     Flags = 0,
                     Target = source.Handle,
                 },
+                new RAWINPUTDEVICE
+                {
+                    UsagePage = UsagePageDigitizer,
+                    Usage = UsagePen,
+                    Flags = 0,
+                    Target = source.Handle,
+                },
             };
             bool ok = RegisterRawInputDevices(devices,
                 (uint)devices.Length,
@@ -263,6 +318,63 @@ public sealed class RawHidTouchInput
             $"(width/height absent = cluster fallback)");
     }
 
+    /// <summary>Native HIDP_VALUE_CAPS size on x64.</summary>
+    private const int ValueCapBytes = 72;
+
+    private HIDP_VALUE_CAPS[] ReadValueCaps(
+        IntPtr preparsed, ushort count)
+    {
+        if (count == 0) return Array.Empty<HIDP_VALUE_CAPS>();
+        IntPtr buffer = Marshal.AllocHGlobal(
+            count * ValueCapBytes);
+        try
+        {
+            ushort filled = count;
+            int status = HidP_GetValueCaps(
+                HidPInput, buffer, ref filled, preparsed);
+            DiagnosticsLog.Log("hid-size",
+                $"caps status=0x{status:X8} " +
+                $"requested={count} filled={filled}");
+            if (status < 0 || filled == 0)
+                return Array.Empty<HIDP_VALUE_CAPS>();
+            var result = new HIDP_VALUE_CAPS[
+                Math.Min(filled, count)];
+            for (int i = 0; i < result.Length; i++)
+            {
+                IntPtr p = buffer + i * ValueCapBytes;
+                result[i] = new HIDP_VALUE_CAPS
+                {
+                    UsagePage = (ushort)Marshal.ReadInt16(p, 0),
+                    ReportID = Marshal.ReadByte(p, 2),
+                    BitField = (ushort)Marshal.ReadInt16(p, 4),
+                    LinkCollection =
+                        (ushort)Marshal.ReadInt16(p, 6),
+                    LinkUsage = (ushort)Marshal.ReadInt16(p, 8),
+                    LinkUsagePage =
+                        (ushort)Marshal.ReadInt16(p, 10),
+                    IsRange = Marshal.ReadByte(p, 12) != 0,
+                    BitSize = (ushort)Marshal.ReadInt16(p, 18),
+                    ReportCount =
+                        (ushort)Marshal.ReadInt16(p, 20),
+                    UnitsExp = (uint)Marshal.ReadInt32(p, 32),
+                    Units = (uint)Marshal.ReadInt32(p, 36),
+                    LogicalMin = Marshal.ReadInt32(p, 40),
+                    LogicalMax = Marshal.ReadInt32(p, 44),
+                    PhysicalMin = Marshal.ReadInt32(p, 48),
+                    PhysicalMax = Marshal.ReadInt32(p, 52),
+                    // Range.NotRange share offset 56: UsageMin
+                    // is Usage when IsRange is false.
+                    UsageMin = (ushort)Marshal.ReadInt16(p, 56),
+                    UsageMax = (ushort)Marshal.ReadInt16(p, 58),
+                };
+                if (!result[i].IsRange)
+                    result[i].UsageMax = result[i].UsageMin;
+            }
+            return result;
+        }
+        finally { Marshal.FreeHGlobal(buffer); }
+    }
+
     private DeviceCaps? CapsFor(IntPtr device)
     {
         if (_caps.TryGetValue(device, out var cached))
@@ -284,17 +396,34 @@ public sealed class RawHidTouchInput
                     return null;
                 if (HidP_GetCaps(preparsed, out var caps) < 0)
                     return null;
+                // Trial4 evidence: every HID device's usage,
+                // so a board session proves which layer the
+                // board lives on (digitizer vs vendor/mouse).
+                DiagnosticsLog.Log("raw-hid",
+                    $"hid device usagePage=0x{caps.UsagePage:X2} " +
+                    $"usage=0x{caps.Usage:X2} " +
+                    $"reportLen={caps.InputReportByteLength} " +
+                    $"name={DeviceNameFor(device)}");
                 if (caps.UsagePage != UsagePageDigitizer)
                     return null;
-                var valueCaps =
-                    new HIDP_VALUE_CAPS[caps.NumberInputValueCaps];
-                ushort valueCount = caps.NumberInputValueCaps;
-                if (valueCount > 0
-                    && HidP_GetValueCaps(HidPInput, valueCaps,
-                        ref valueCount, preparsed) < 0)
-                    valueCount = 0;
-                if (valueCount < valueCaps.Length)
-                    Array.Resize(ref valueCaps, valueCount);
+                // Trial6 caps parse fix: trial5 dumped 35 caps
+                // all zero. HIDP_VALUE_CAPS contains ByValArray
+                // fields (non-blittable), so the P/Invoke
+                // marshaler never copied the filled array back.
+                // Fill a raw buffer and parse fields by offset
+                // (native layout, 72 bytes per cap).
+                var valueCaps = ReadValueCaps(
+                    preparsed, caps.NumberInputValueCaps);
+                // Trial5: dump every value cap so a board
+                // session shows whether width/height exist at
+                // all, and under which page/usage/link.
+                foreach (var vc in valueCaps)
+                    DiagnosticsLog.Log("hid-size",
+                        $"caps page=0x{vc.UsagePage:X2} " +
+                        $"usage=0x{vc.UsageMin:X2}-0x{vc.UsageMax:X2} " +
+                        $"link={vc.LinkCollection} " +
+                        $"bitSize={vc.BitSize} count={vc.ReportCount} " +
+                        $"logicalMax={vc.LogicalMax} units=0x{vc.Units:X}");
                 int LogicalMaxFor(ushort usage) => valueCaps
                     .Where(c => c.UsagePage == UsagePageDigitizer
                         && c.UsageMin <= usage
@@ -512,7 +641,10 @@ public sealed class RawHidTouchInput
                 IntPtr report = reports + (int)(r * sizeHid);
                 foreach (var cap in caps.ValueCaps)
                 {
-                    if (cap.UsagePage != UsagePageDigitizer)
+                    // Trial5: width/height may live on a vendor
+                    // page, not only digitizer 0x0D.
+                    if (cap.UsagePage != UsagePageDigitizer
+                        && cap.UsageMax < UsageWidth)
                         continue;
                     foreach (ushort usage in wanted)
                     {
@@ -565,6 +697,66 @@ public sealed class RawHidTouchInput
 
             if (pairs.Count == 0)
             {
+                // Trial6: fixed-offset size decode for this
+                // board's 58-byte report (byte7/9 = 70 finger,
+                // 110 palm in trial5 log). Palm drives the
+                // eraser through the same aggregate decision
+                // as caps-based width; flags byte logged so
+                // 0x04 vs 0x07 (tip bit) is provable.
+                if (sizeHid == HidReportSizeLogic.ReportLength)
+                {
+                    var raw = new byte[sizeHid];
+                    Marshal.Copy(reports, raw, 0, raw.Length);
+                    if (HidReportSizeLogic.TryDecode(
+                            raw, out var decoded))
+                    {
+                        NoteSizeAvailable();
+                        caps.LastWidth = decoded.Width;
+                        caps.LastHeight = decoded.Height;
+                        caps.LastContacts = 1;
+                        caps.ObservedMaxDimension = Math.Max(
+                            caps.ObservedMaxDimension,
+                            Math.Max(decoded.Width,
+                                     decoded.Height));
+                        var (_, decodedChanged) =
+                            caps.Tracker.ObserveDecoded(
+                                decoded.IsPalmSize, nowMs);
+                        string sig =
+                            $"hid58:{decoded.Flags}:" +
+                            $"{decoded.Width}x{decoded.Height}:" +
+                            $"{caps.Tracker.PalmActive}";
+                        if (sig != _lastSignature
+                            || (DateTime.UtcNow - _lastLogUtc)
+                                .TotalMilliseconds >= 500)
+                        {
+                            _lastSignature = sig;
+                            _lastLogUtc = DateTime.UtcNow;
+                            DiagnosticsLog.Log("hid-size",
+                                $"w={decoded.Width} " +
+                                $"h={decoded.Height} " +
+                                $"flags=0x{decoded.Flags:X2} " +
+                                $"tip={decoded.TipDown} " +
+                                $"palmSize={decoded.IsPalmSize} " +
+                                $"palm={caps.Tracker.PalmActive}");
+                        }
+                        if (decodedChanged)
+                        {
+                            LogDecision(caps, decoded.Width,
+                                decoded.Height, 1,
+                                "hid58-palm-change");
+                            PublishAggregate(caps,
+                                decoded.Width,
+                                decoded.Height, 1);
+                        }
+                        else
+                            MaybePalmHeartbeat(caps,
+                                decoded.Width,
+                                decoded.Height, 1);
+                        return;
+                    }
+                }
+                LogReportDiagnostic(caps, reports, sizeHid);
+
                 if (hasContactCount && contactCount == 0)
                 {
                     var (_, changed) = caps.Tracker.Observe(
@@ -585,6 +777,7 @@ public sealed class RawHidTouchInput
                 return;
             }
 
+            if (DrivesEraser(caps)) NoteSizeAvailable();
             caps.ObservedMaxDimension = Math.Max(
                 caps.ObservedMaxDimension, Math.Max(maxW, maxH));
             caps.LastWidth = maxW;
@@ -598,6 +791,8 @@ public sealed class RawHidTouchInput
                     "palm-change");
                 PublishAggregate(caps, maxW, maxH, contacts);
             }
+            else if (DrivesEraser(caps))
+                MaybePalmHeartbeat(caps, maxW, maxH, contacts);
 
             var (overIr, overCap) =
                 PalmFormulaModule.RawThresholdFlags(maxW, maxH);
@@ -613,6 +808,9 @@ public sealed class RawHidTouchInput
                 return;
             _lastSignature = signature;
             _lastLogUtc = now;
+            DiagnosticsLog.Log("hid-size",
+                $"contact width={maxW:0} height={maxH:0} " +
+                $"contacts={contacts} wouldPalm={wouldPalm}");
             DiagnosticsLog.Log("raw-hid",
                 $"contact width={maxW:0} height={maxH:0} " +
                 $"contacts={contacts} " +
@@ -708,6 +906,45 @@ public sealed class RawHidTouchInput
                 $"wasPalm={wasActive}");
             PublishAggregate(null, 0, 0, 0);
         }
+    }
+
+    private byte[]? _lastReportBytes;
+    private DateTime _lastHexLogUtc = DateTime.MinValue;
+
+    /// <summary>Trial5 diagnostic: board gives no width/height
+    /// usage values, so log the raw report hex + which bytes
+    /// changed vs the previous report (throttled). A palm vs
+    /// finger session then shows which byte carries size.</summary>
+    private void LogReportDiagnostic(DeviceCaps caps,
+        IntPtr reports, uint sizeHid)
+    {
+        try
+        {
+            int len = (int)Math.Min(sizeHid, 128);
+            if (len <= 0) return;
+            var bytes = new byte[len];
+            Marshal.Copy(reports, bytes, 0, len);
+            var now = DateTime.UtcNow;
+            bool changed = _lastReportBytes == null
+                || !_lastReportBytes.SequenceEqual(bytes);
+            if (!changed
+                || (now - _lastHexLogUtc).TotalMilliseconds < 250)
+            { _lastReportBytes = bytes; return; }
+            var diff = new List<string>();
+            if (_lastReportBytes != null)
+                for (int i = 0; i < len
+                        && i < _lastReportBytes.Length; i++)
+                    if (bytes[i] != _lastReportBytes[i])
+                        diff.Add($"{i}:{_lastReportBytes[i]}->{bytes[i]}");
+            _lastReportBytes = bytes;
+            _lastHexLogUtc = now;
+            DiagnosticsLog.Log("hid-size",
+                $"report len={sizeHid} hex=" +
+                $"{Convert.ToHexString(bytes)} " +
+                $"changed=[{string.Join(",", diff)}] " +
+                $"hasWidth={caps.HasWidth} hasHeight={caps.HasHeight}");
+        }
+        catch (Exception ex) { LogFailureOnce(ex); }
     }
 
     private void LogFailureOnce(Exception ex)
@@ -842,7 +1079,7 @@ public sealed class RawHidTouchInput
 
     [DllImport("hid.dll")]
     private static extern int HidP_GetValueCaps(
-        int reportType, HIDP_VALUE_CAPS[] valueCaps,
+        int reportType, IntPtr valueCaps,
         ref ushort valueCapsLength, IntPtr preparsed);
 
     [DllImport("hid.dll")]

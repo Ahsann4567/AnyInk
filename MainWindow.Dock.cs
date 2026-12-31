@@ -548,9 +548,7 @@ public partial class MainWindow
             double scale = _uiScale > 0 ? _uiScale : 1;
             w = DockLabel.DesiredSize.Width / scale;
         }
-        double dockW = DockOverlay?.ActualWidth > 0
-            ? DockOverlay.ActualWidth
-            : ToolbarContent?.ActualWidth ?? 0;
+        double dockW = ToolbarContent?.ActualWidth ?? DockOverlay?.ActualWidth ?? 0; // Trial15: CenterDock
         System.Windows.Controls.Canvas.SetLeft(DockLabel,
             DockSvc.LabelLeft(LiveCenterX(_dockLabelAnchor), w, dockW));
         System.Windows.Controls.Canvas.SetTop(DockLabel, -42);

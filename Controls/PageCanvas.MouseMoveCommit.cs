@@ -36,6 +36,10 @@ public sealed partial class PageCanvas
         if (_pinchCandidate || _pinchActive
             || (_panOwner?.StartsWith("touch:") ?? false))
         { e.Handled = true; return; }
+        // Stamp pen trail (trial21): sticker follows the pen.
+        if (_stampTrailActive && Tool == ToolKind.Stamp
+            && e.LeftButton == MouseButtonState.Pressed)
+        { StampTrailTo(e.GetPosition(this)); e.Handled = true; return; }
         // Live shape preview feeds from every flavour (see
         // stylus move): a touch-owned shape drag whose touch
         // moves stop must still preview from mouse moves.
@@ -79,8 +83,10 @@ public sealed partial class PageCanvas
         }
         if (GeometryMouseMove(pos, e.LeftButton == MouseButtonState.Pressed))
             return;
+        if (RubberDraftActive && e.LeftButton == MouseButtonState.Pressed)
+        { RubberDragTo(pos); return; }
         if (PolygonDraftActive && e.LeftButton != MouseButtonState.Pressed)
-        { PolygonHoverTo(pos); return; }
+        { RubberDragEnd(); PolygonHoverTo(pos); return; }
 
         switch (_drag)
         {
@@ -271,23 +277,54 @@ public sealed partial class PageCanvas
                 _diagShapeSamples, _diagShapePaints,
                 stroke.Points.Count, NowMs - _diagShapeStartMs);
         _liveStroke = null;
-        ClearLiveInk();
+        // Trial6 blink: live D3D ink stays until the committed
+        // visual is added (StrokeCompleted below); clearing
+        // first presented one frame with no stroke / a
+        // different-looking stroke at lift.
         // Table, area-first, no popup: release commits at
         // once in the exact area, last-used rows/cols.
         if (_drag == DragMode.Shape && !IntelligentShapes &&
             stroke.Kind == ShapeKind.Table)
         {
+            ClearLiveInk();
             CreateTableImmediately(stroke);
             InvalidateVisual();
             return;
         }
-        DrawLiveLayer(); // preview off: committed stroke replaces it
+        // (live layer cleared after commit, see below)
         bool bigEnough = stroke.Kind == ShapeKind.Freehand
             ? stroke.Points.Count > 0
             : ShapeSvc.Bounds(stroke) is var b &&
               (stroke.Kind == ShapeKind.Axes
                 ? AxesGridFillModule.AxesBoxBigEnough(b.MaxX-b.MinX,b.MaxY-b.MinY)
                 : b.MaxX - b.MinX > 2 || b.MaxY - b.MinY > 2);
+        // Tap on existing shape (not a drag): discard the tiny
+        // live shape, select the hit shape and arm double-tap
+        // options (Move/Copy/Duplicate/Delete) as before.
+        if (!bigEnough && _drag == DragMode.Shape
+            && _shapeTapCandidate is { } tap
+            && Strokes.Contains(tap.Hit))
+        {
+            _shapeTapCandidate = null;
+            SetSelection(new[] { tap.Hit },
+                showBar: RegisterExistingShapeTap(tap.Hit, tap.Pos));
+            ClearLiveInk();
+            InvalidateVisual();
+            return;
+        }
+        _shapeTapCandidate = null;
+        // Trial6 dot-line: a 1-2 point freehand landing during
+        // palm erase is a stray finger dot, never ink; it used
+        // to commit and link to remaining writing on release.
+        if (bigEnough && stroke.Kind == ShapeKind.Freehand
+            && stroke.Points.Count <= 2
+            && (_inkPalmActive || _palmActive
+                || _inkTwoFingerInert))
+        {
+            ClearLiveInk(); DrawLiveLayer();
+            InvalidateVisual();
+            return;
+        }
         if (bigEnough)
         {
             if (_drag == DragMode.Shape && IntelligentShapes)
@@ -355,7 +392,13 @@ public sealed partial class PageCanvas
                 DiagSvc.Artefact(
                     ToolArtefact.SubjectShapeCreated,
                     $"id={stroke.SubjectShapeId} box={ShapeSvc.Bounds(stroke)}");
+            DiagSvc.Log("lift",
+                $"commit kind={stroke.Kind} " +
+                $"points={stroke.Points.Count} " +
+                $"liveRenderer={(_d3dActiveStroke ? "D3D" : "WpfVector")}");
             StrokeCompleted?.Invoke(stroke);
+            ClearLiveInk();
+            DrawLiveLayer();
             // Shape stays selected until unselect: colour/thickness/
             // move/resize from the shape tool right away (priority).
             if (_drag == DragMode.Shape && stroke.IsShape)
@@ -367,11 +410,13 @@ public sealed partial class PageCanvas
         if (!bigEnough && stroke.Kind == ShapeKind.Line)
             DiagSvc.ArtefactCount(
                 ToolArtefact.LineShapeDiscarded);
+        if (!bigEnough) { ClearLiveInk(); DrawLiveLayer(); }
         InvalidateVisual();
     }
 
     protected override void OnMouseLeftButtonUp(MouseButtonEventArgs e)
     {
+        EndStampTrail();
         bool penMouseUp = e.StylusDevice?.TabletDevice?.Type
             == TabletDeviceType.Stylus;
         // Every lift releases mouse capture, even duplicate-
@@ -390,7 +435,8 @@ public sealed partial class PageCanvas
         if (MultiUp("mouse", e.GetPosition(this), 0,
                 PressureOf(e)))
         { ReleaseCapture(); e.Handled = true; return; }
-        if (!penMouseUp && InkPointerUp("mouse", 0))
+        if (!penMouseUp && InkPointerUp("mouse", 0,
+                e.GetPosition(this)))
         { ReleaseCapture(); e.Handled = true; return; }
         if (_pinchCandidate || _pinchActive
             || (_panOwner?.StartsWith("touch:") ?? false))

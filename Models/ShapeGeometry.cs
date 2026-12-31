@@ -129,6 +129,30 @@ public static class ShapeGeometry
                 }
                 break;
             }
+            case ShapeKind.DottedRubberBand:
+            {
+                // Dotted closed loop: dot segments along each edge.
+                int n = s.Points.Count;
+                for (int i = 0; i < n; i++)
+                {
+                    var pa = s.Points[i];
+                    var pb = s.Points[(i + 1) % n];
+                    if (n < 3 && i == n - 1) break;
+                    double len = Math.Sqrt((pb.X-pa.X)*(pb.X-pa.X)
+                                         + (pb.Y-pa.Y)*(pb.Y-pa.Y));
+                    if (len < 0.01) continue;
+                    double ux = (pb.X-pa.X)/len, uy = (pb.Y-pa.Y)/len;
+                    double dot = Math.Max(0.6, s.Width * 0.7);
+                    double step = Math.Max(4.5, s.Width * 3.0);
+                    for (double tt = 0; tt <= len; tt += step)
+                    {
+                        double t2 = Math.Min(len, tt + dot);
+                        segs.Add(new Seg(pa.X+ux*tt, pa.Y+uy*tt,
+                                         pa.X+ux*t2, pa.Y+uy*t2));
+                    }
+                }
+                break;
+            }
             case ShapeKind.Polygon:
             case ShapeKind.FillRegion:
                 for (int i = 1; i < s.Points.Count; i++)
@@ -442,6 +466,7 @@ public static class ShapeGeometry
             case ShapeKind.Polyline:
             case ShapeKind.Curve:
             case ShapeKind.Polygon:
+            case ShapeKind.DottedRubberBand:
             case ShapeKind.FillRegion:
                 return end; // circular / free path by construction
             default:
@@ -501,7 +526,7 @@ public static class ShapeGeometry
         if (includeTableInterior && TableContains(s, x, y))
             return true;
         if (DistanceToOutline(s, x, y) <= tolerancePt + s.Width / 2) return true;
-        if (s.Kind is ShapeKind.Polygon or ShapeKind.FillRegion)
+        if (s.Kind is ShapeKind.Polygon or ShapeKind.DottedRubberBand or ShapeKind.FillRegion)
             return PolygonFillModule.Contains(
                 PolygonFillModule.Outline(s), x, y);
         if (s.Kind is ShapeKind.Rectangle or ShapeKind.Square or ShapeKind.Trapezoid

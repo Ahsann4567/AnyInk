@@ -10,7 +10,25 @@ public enum InkProfile
     /// <summary>Brush: strong pressure width dynamics and long
     /// pointed tapers at both ends, like a real brush lifting off
     /// the paper (Note 3 brush pen). Colour stays fully opaque.</summary>
-    Brush
+    Brush,
+    /// <summary>Hard pen (Note): uniform width, no pressure, blunt
+    /// ends - the classic board marker feel.</summary>
+    Hard,
+    /// <summary>Bamboo pen (Note): flat-nib calligraphy feel -
+    /// strong pressure swell, medium pointed taper.</summary>
+    Bamboo,
+    /// <summary>Texture pen (Note): grainy edge - deterministic
+    /// arc-length width jitter, same live and committed.</summary>
+    Texture,
+    /// <summary>Magic pen (Note): width pulses gently along the
+    /// stroke arc, deterministic live and committed.</summary>
+    Magic,
+    // Custom textures (trial21, appended): same deterministic
+    // arc-length grain family, different grain character.
+    TextureChalk,
+    TextureCanvas,
+    TextureRough,
+    TextureDots
 }
 
 /// <summary>
@@ -36,12 +54,21 @@ public static class InkGeometry
     public static double WidthScale(double pressure, InkProfile profile)
     {
         double p = Math.Clamp(pressure, 0, 1);
-        return profile == InkProfile.Brush
+        return profile switch
+        {
             // Chinese brush (Note 3 video): hairline at a feather /
             // fast flick, swelling strongly as the brush presses and
             // slows (bristles splaying). Continuous, no step.
-            ? 0.16 + 1.58 * Math.Pow(p, 1.35)
-            : 0.55 + 0.85 * p;
+            InkProfile.Brush => 0.16 + 1.58 * Math.Pow(p, 1.35),
+            InkProfile.Hard => 1.0,
+            InkProfile.Bamboo => 0.30 + 1.35 * Math.Pow(p, 1.2),
+            InkProfile.Texture or InkProfile.TextureChalk
+                or InkProfile.TextureCanvas
+                or InkProfile.TextureRough
+                or InkProfile.TextureDots => 0.70 + 0.60 * p,
+            InkProfile.Magic => 0.65 + 0.75 * p,
+            _ => 0.55 + 0.85 * p
+        };
     }
 
     /// <summary>Half-width of the ribbon at one sample, before end taper.</summary>
@@ -51,9 +78,13 @@ public static class InkGeometry
 
     /// <summary>Arc length (pt) over which an end tapers to its point.</summary>
     public static double TaperLength(double baseWidth, InkProfile profile) =>
-        profile == InkProfile.Brush
-            ? Math.Clamp(baseWidth * 3.2, 9, 52)
-            : Math.Clamp(baseWidth * 1.1, 3, 16);
+        profile switch
+        {
+            InkProfile.Brush => Math.Clamp(baseWidth * 3.2, 9, 52),
+            InkProfile.Bamboo => Math.Clamp(baseWidth * 2.2, 6, 36),
+            InkProfile.Hard => Math.Clamp(baseWidth * 0.4, 1.5, 6),
+            _ => Math.Clamp(baseWidth * 1.1, 3, 16)
+        };
 
     /// <summary>
     /// End-taper factor (0..1) for a sample <paramref name="distFromEnd"/>
@@ -67,7 +98,13 @@ public static class InkGeometry
         double len = TaperLength(baseWidth, profile);
         double t = Math.Clamp(distFromEnd / len, 0, 1);
         double smooth = t * t * (3 - 2 * t);
-        double floor = profile == InkProfile.Brush ? 0.03 : 0.30;
+        double floor = profile switch
+        {
+            InkProfile.Brush => 0.03,
+            InkProfile.Bamboo => 0.10,
+            InkProfile.Hard => 0.85,
+            _ => 0.30
+        };
         return floor + (1 - floor) * smooth;
     }
 
@@ -88,10 +125,150 @@ public static class InkGeometry
         InkProfile profile, double distFromStart, double distFromEnd,
         bool pressureSensitive = true)
     {
-        if (!pressureSensitive) return Math.Max(0.12, baseWidth / 2);
+        if (!pressureSensitive && profile != InkProfile.Hard)
+            return Math.Max(0.12, baseWidth / 2);
+        double arc = distFromStart;
+        double grain = profile switch
+        {
+            // Deterministic in arc length: live tip, committed ink
+            // and export agree exactly (no blink, no re-roll).
+            InkProfile.Texture =>
+                1.0 + 0.16 * Math.Sin(arc * 2.1)
+                    + 0.10 * Math.Sin(arc * 5.7 + 1.3),
+            // Chalk: coarse, broken grain - deep slow undulation
+            // plus a fast bite, edges crumble like board chalk.
+            InkProfile.TextureChalk =>
+                1.0 + 0.30 * Math.Sin(arc * 1.1 + 0.6)
+                    + 0.22 * Math.Sin(arc * 4.3)
+                    + 0.10 * Math.Sin(arc * 11.0 + 2.0),
+            // Canvas weave: regular cross-hatch rhythm, even teeth.
+            InkProfile.TextureCanvas =>
+                1.0 + 0.20 * Math.Sin(arc * 3.6)
+                    + 0.20 * Math.Sin(arc * 3.6 + Math.PI / 2),
+            // Rough: sharp irregular teeth, dry-brush feel.
+            InkProfile.TextureRough =>
+                1.0 + 0.26 * Math.Sin(arc * 6.9 + 1.1)
+                    + 0.18 * Math.Sin(arc * 13.7)
+                    + 0.08 * Math.Sin(arc * 27.0 + 0.4),
+            // Dots: strong periodic pinch = dotted grain.
+            InkProfile.TextureDots =>
+                0.55 + 0.45 * Math.Abs(Math.Sin(arc * 0.9)),
+            InkProfile.Magic =>
+                1.0 + 0.28 * Math.Sin(arc * 0.55),
+            _ => 1.0
+        };
         return Math.Max(0.12, HalfWidth(baseWidth, pressure, profile)
+            * grain
             * TaperFactor(Math.Min(distFromStart, distFromEnd),
                           baseWidth, profile));
+    }
+
+    /// <summary>Trial24 texture ink: NO solid filled ribbon
+    /// (user: black shape/fill not needed, only texture/dots
+    /// on top). A texture stroke is deterministic grain marks
+    /// scattered across the stroke width along its arc: dots /
+    /// chalk bites / canvas weave / rough dashes, readable at
+    /// a glance, same live and committed (arc-index seeded,
+    /// no re-roll, no blink). Mark = centre, radius, dash
+    /// angle/length (Length 0 = round dot).</summary>
+    public readonly record struct TextureMark(
+        double X, double Y, double R, double Angle, double Length);
+
+    public static bool IsTextureProfile(InkProfile profile) =>
+        profile is InkProfile.Texture or InkProfile.TextureChalk
+            or InkProfile.TextureCanvas or InkProfile.TextureRough
+            or InkProfile.TextureDots;
+
+    public static List<TextureMark> TextureMarks(
+        IReadOnlyList<InkPoint> pts, double baseWidth,
+        InkProfile profile, double arcOffset = 0)
+    {
+        var marks = new List<TextureMark>();
+        if (pts.Count == 0 || !IsTextureProfile(profile))
+            return marks;
+        // Per-kind grain: spacing along arc, dot size factor,
+        // lateral spread, dash length factor. Distinct enough
+        // to read: Grain fine dots, Chalk coarse broken bites,
+        // Canvas regular weave rows, Rough angular dashes,
+        // Dots big clear dots.
+        var (spacing, rFactor, spread, dash) = profile switch
+        {
+            InkProfile.TextureChalk => (3.4, 0.30, 0.85, 0.0),
+            InkProfile.TextureCanvas => (3.0, 0.20, 0.80, 0.0),
+            InkProfile.TextureRough => (3.8, 0.16, 0.85, 1.6),
+            InkProfile.TextureDots => (5.2, 0.44, 0.55, 0.0),
+            _ => (2.6, 0.20, 0.80, 0.0), // Grain
+        };
+        double half = Math.Max(0.6, baseWidth / 2);
+        double step = Math.Max(1.6, spacing * Math.Clamp(baseWidth / 4, 0.7, 2.2));
+        // Walk the polyline at fixed arc steps; seed each mark
+        // from its global arc index so live chunks and the
+        // committed stroke place the same grain.
+        double arc = arcOffset;
+        double nextAt = Math.Ceiling(arc / step) * step;
+        for (int i = 0; i < pts.Count; i++)
+        {
+            var a = pts[Math.Max(0, i - 1)];
+            var b = pts[i];
+            double segLen = i == 0 ? 0 : Dist(a, b);
+            double segStart = arc;
+            arc += segLen;
+            while (nextAt <= arc || (i == pts.Count - 1 && marks.Count == 0))
+            {
+                double t = segLen > 1e-9
+                    ? Math.Clamp((nextAt - segStart) / segLen, 0, 1) : 0;
+                double cx = a.X + (b.X - a.X) * t;
+                double cy = a.Y + (b.Y - a.Y) * t;
+                double dx = b.X - a.X, dy = b.Y - a.Y;
+                double len = Math.Sqrt(dx * dx + dy * dy);
+                if (len < 1e-6) { dx = 1; dy = 0; len = 1; }
+                double nx = -dy / len, ny = dx / len;
+                long idx = (long)Math.Round(nextAt / step);
+                // Deterministic hash jitter (no Random state).
+                double h1 = Hash01(idx * 2 + (int)profile * 131);
+                double h2 = Hash01(idx * 2 + 1 + (int)profile * 131);
+                // Canvas weave: regular rows across the width.
+                double lateral = profile == InkProfile.TextureCanvas
+                    ? ((idx % 3) - 1) * 0.62
+                    : (h1 * 2 - 1) * spread;
+                double r = Math.Max(0.45,
+                    half * rFactor * (0.75 + 0.6 * h2));
+                double angle = Math.Atan2(dy, dx)
+                    + (profile == InkProfile.TextureRough
+                        ? (h1 - 0.5) * 1.2 : 0);
+                marks.Add(new TextureMark(
+                    cx + nx * lateral * half,
+                    cy + ny * lateral * half,
+                    r, angle, dash * half));
+                // Second offset dot per step for Grain/Chalk/
+                // Canvas density (still no solid fill).
+                if (profile is InkProfile.Texture
+                        or InkProfile.TextureChalk
+                        or InkProfile.TextureCanvas)
+                {
+                    double lat2 = profile == InkProfile.TextureCanvas
+                        ? (((idx + 1) % 3) - 1) * 0.62
+                        : (h2 * 2 - 1) * spread;
+                    marks.Add(new TextureMark(
+                        cx + nx * lat2 * half + dx / len * step * 0.45,
+                        cy + ny * lat2 * half + dy / len * step * 0.45,
+                        r * 0.8, angle, 0));
+                }
+                nextAt += step;
+                if (marks.Count > 20000) return marks; // safety cap
+            }
+        }
+        return marks;
+    }
+
+    private static double Hash01(long n)
+    {
+        unchecked
+        {
+            ulong x = (ulong)(n * 2654435761L + 1013904223L);
+            x ^= x >> 13; x *= 0x5bd1e995UL; x ^= x >> 15;
+            return (x & 0xFFFFFF) / 16777216.0;
+        }
     }
 
     public static List<RibbonSection> Sections(
@@ -103,7 +280,6 @@ public static class InkGeometry
     /// <summary>Sections for a window of a longer stroke: arcOffset
     /// is the arc length before pts[0], totalLength the whole
     /// stroke's arc length (live tip passes its current total, so
-    /// its end taper is already the final taper).</summary>
     public static List<RibbonSection> Sections(
         IReadOnlyList<InkPoint> pts, double baseWidth,
         InkProfile profile, double arcOffset, double? totalLength,
@@ -193,8 +369,10 @@ public static class InkGeometry
         // the edge TWICE, shrinking the ribbon inward on every
         // bend (wobbly, narrower, fringe against the live tip).
         // One smoothing only: simplify, then the Bezier fill.
-        var left = SimplifyChain(leftChain, 0.03);
-        var right = SimplifyChain(rightChain, 0.03);
+        var left = SimplifyChain(
+            leftChain, EdgeSimplifyTolerancePt);
+        var right = SimplifyChain(
+            rightChain, EdgeSimplifyTolerancePt);
         outline.AddRange(left);
         AddEndCap(outline, pts[^1], pts[^2], sections[^1], sections[^1].Left, profile);
         for (int i = right.Count - 1; i >= 0; i--) outline.Add(right[i]);
@@ -206,12 +384,23 @@ public static class InkGeometry
     /// simplified edge chains like committed ink, butt ends (no
     /// end caps, no midpoint-wrap pinch). Caller overlaps one
     /// quad into the next window to cover bitmap seams.</summary>
+    /// <summary>Edge simplify tolerance, page points.
+    /// Trial7: ONE tolerance in ONE unit for live and
+    /// committed ink. Committed chains are page-pt; live
+    /// D3D chains are DIP, so the caller passes
+    /// tolerancePt * ViewScale — same physical tolerance,
+    /// no live-vs-committed edge difference at lift.</summary>
+    public const double EdgeSimplifyTolerancePt = 0.03;
+
     public static (List<(double X, double Y)> Left,
                    List<(double X, double Y)> Right) OpenChains(
         IReadOnlyList<(double X, double Y)> lefts,
-        IReadOnlyList<(double X, double Y)> rights) =>
-        (SimplifyChain(new List<(double X, double Y)>(lefts), 0.03),
-         SimplifyChain(new List<(double X, double Y)>(rights), 0.03));
+        IReadOnlyList<(double X, double Y)> rights,
+        double tolerance = EdgeSimplifyTolerancePt) =>
+        (SimplifyChain(
+            new List<(double X, double Y)>(lefts), tolerance),
+         SimplifyChain(
+            new List<(double X, double Y)>(rights), tolerance));
 
     /// <summary>Douglas-Peucker simplification of one ribbon edge.
     /// Keeps endpoints and every point that bends the edge by more
@@ -268,7 +457,7 @@ public static class InkGeometry
         double len = Math.Sqrt(dx * dx + dy * dy);
         if (len < 1e-6) { dx = 1; dy = 0; len = 1; }
         dx /= len; dy /= len;
-        if (profile == InkProfile.Brush)
+        if (profile is InkProfile.Brush or InkProfile.Bamboo)
         {
             // Pointed flick: one tip point beyond the last sample.
             double reach = Math.Max(1.2, section.HalfWidth * 2.2);

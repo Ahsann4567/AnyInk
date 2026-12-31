@@ -79,98 +79,14 @@ public sealed class ScreenInkCanvas : FrameworkElement
         if (_visualPixels.Remove(v, out long px))
             _inkBitmapPixels = Math.Max(0, _inkBitmapPixels - px);
     }
-    private readonly HashSet<Stroke> _pendingSupersample = new();
-    private System.Windows.Threading.DispatcherTimer? _supersampleTimer;
-
-    private DrawingVisual RecordStrokeVisual(Stroke stroke,
-                                             bool supersample = true)
+    // Trial7: vector-final like PageCanvas — no deferred
+    // supersample queue/tick, no delayed bitmap swap.
+    private DrawingVisual RecordStrokeVisual(Stroke stroke)
     {
-        if (supersample &&
-            GraphicsSvc.Profile.InkSupersampleFactor(
-                GraphicsSvc.Tier) > 1 &&
-            _inkBitmapPixels <
-                GraphicsSvc.Profile.InkBitmapBudgetPixels)
-        {
-            var raster = SupersampledInk.TryRender(
-                dc => DrawStroke(dc, stroke),
-                SupersampledInk.DpiScale(this), out long pixels,
-                budgetPixels: GraphicsSvc.Profile.InkBitmapBudgetPixels - _inkBitmapPixels);
-            if (raster != null)
-            {
-                _inkBitmapPixels += pixels;
-                _visualPixels[raster] = pixels;
-                return raster;
-            }
-        }
         var visual = new DrawingVisual();
         using var dc = visual.RenderOpen();
         DrawStroke(dc, stroke);
         return visual;
-    }
-
-    /// <summary>Deferred supersample polish (perf trial, same
-    /// policy as PageCanvas): commit is vector-instant, bitmap
-    /// upgrade runs on idle in small batches.</summary>
-    private void QueueSupersampleUpgrade(Stroke stroke)
-    {
-        if (GraphicsSvc.Profile.InkSupersampleFactor(
-                GraphicsSvc.Tier) <= 1)
-            return; // weak PC / Tier 0: vector is the final quality
-        _pendingSupersample.Add(stroke);
-        _supersampleTimer ??=
-            new System.Windows.Threading.DispatcherTimer();
-        _supersampleTimer.Stop();
-        _supersampleTimer.Interval = TimeSpan.FromMilliseconds(
-            GraphicsSvc.Profile.SupersampleUpgradeDelayMs);
-        _supersampleTimer.Tick -= SupersampleUpgradeTick;
-        _supersampleTimer.Tick += SupersampleUpgradeTick;
-        _supersampleTimer.Start();
-    }
-
-    private void SupersampleUpgradeTick(object? sender, EventArgs e)
-    {
-        _supersampleTimer?.Stop();
-        if (!PerfPolicy.CanUpgradeSupersample(
-                dragActive: Current != null,
-                eraseActive: false,
-                pendingCount: _pendingSupersample.Count))
-        {
-            if (_pendingSupersample.Count > 0)
-            {
-                _supersampleTimer!.Interval = TimeSpan.FromMilliseconds(
-                    GraphicsSvc.Profile.SupersampleUpgradeDelayMs);
-                _supersampleTimer.Start();
-            }
-            return;
-        }
-        var batch = _pendingSupersample
-            .Take(GraphicsSvc.Profile.SupersampleUpgradeBatch).ToList();
-        foreach (var st in batch) _pendingSupersample.Remove(st);
-        foreach (var st in batch)
-        {
-            if (!_strokeVisuals.TryGetValue(st, out var old)) continue;
-            if (_visualMembers.TryGetValue(old, out var m) &&
-                m.Count > 1) continue; // shared erase visual
-            int index = _committedVisual.Children.IndexOf(old);
-            if (index < 0) continue;
-            var visual = RecordStrokeVisual(st, supersample: true);
-            CreditVisual(old);
-            _committedVisual.Children.RemoveAt(index);
-            _committedVisual.Children.Insert(index, visual);
-            _strokeVisuals[st] = visual;
-            if (_visualMembers.ContainsKey(old))
-            {
-                _visualMembers[visual] = _visualMembers[old];
-                _visualMembers.Remove(old);
-            }
-        }
-        InvalidateVisual();
-        if (_pendingSupersample.Count > 0)
-        {
-            _supersampleTimer!.Interval = TimeSpan.FromMilliseconds(
-                GraphicsSvc.Profile.SupersampleUpgradeBatchDelayMs);
-            _supersampleTimer.Start();
-        }
     }
 
     private void SyncCommittedKey()
@@ -965,12 +881,10 @@ public sealed class ScreenInkCanvas : FrameworkElement
                 _committedVisual.Children.Add(kept);
                 continue;
             }
-            // New ink: vector now, supersample polish on idle.
-            var visual = RecordStrokeVisual(stroke,
-                                            supersample: false);
+            // New ink: vector final (trial7, no polish swap).
+            var visual = RecordStrokeVisual(stroke);
             _strokeVisuals[stroke] = visual;
             _committedVisual.Children.Add(visual);
-            QueueSupersampleUpgrade(stroke);
         }
     }
 

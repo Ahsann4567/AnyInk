@@ -50,6 +50,7 @@
     <Compile Remove="Models\**\*.cs" />
     <Compile Remove="Services\**\*.cs" />
     <Page Remove="MainWindow.xaml" />
+    <Page Remove="Resources\Icons3D\Icons3D.xaml" />
     <Page Remove="ScreenAnnotateWindow.xaml" />
     <Page Remove="BubbleWindow.xaml" />
     <Compile Remove="Models\AxesGridFillModule.cs" />
@@ -157,6 +158,7 @@
          types, so it loads only on a UHD panel via
          IUhdResourceService (by name, with default fallback). -->
     <ProjectReference Include="modules\resource-uhd\AnyInk.Resource.Uhd.csproj" />
+    <ProjectReference Include="modules\shell\AnyInk.Shell.csproj" />
   </ItemGroup>
 
   <!-- Theme/icon/logo resources live in AnyInk.Resource.dll

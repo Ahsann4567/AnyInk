@@ -92,6 +92,8 @@ public sealed class InkSettings
     public StampKind Stamp { get; set; } = StampKind.Star;
     /// <summary>Stamp half-size (own slider, wide range).</summary>
     public double StampSize { get; set; } = InkPalette.StampSizeDefault;
+    /// <summary>Last custom texture chosen for the Texture pen.</summary>
+    public TextureKind TextureKind { get; set; } = TextureKind.Grain;
 
     /// <summary>Text annotation default size (Gemini trial).</summary>
     public double TextSize { get; set; } =

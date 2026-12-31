@@ -131,6 +131,53 @@ public sealed class EraseWorkQueue
                 radius, partial, _nextSeq++,
                 maxMerged, mergeTolerance));
         }
+        if (_queue.Count > CoalesceBacklogThreshold)
+            CoalesceBacklog();
+    }
+
+    /// <summary>Queue depth where stale intermediate samples
+    /// start being coalesced at enqueue (board log queue max
+    /// was 54 during fast erase).</summary>
+    public const int CoalesceBacklogThreshold = 24;
+
+    /// <summary>Merge consecutive queued chunks into longer
+    /// capsules, dropping intermediate joints whose deviation
+    /// from the merged axis is at most 2 units (invisible
+    /// against an eraser radius). Same partial/radius and
+    /// exact continuation required, so a lift/re-touch path
+    /// is never merged across. Order and last Seq preserved.</summary>
+    public void CoalesceBacklog()
+    {
+        if (_queue.Count < 2) return;
+        var items = _queue.ToArray();
+        _queue.Clear();
+        Chunk cur = items[0];
+        for (int i = 1; i < items.Length; i++)
+        {
+            var next = items[i];
+            double mergedLen = Math.Sqrt(
+                (next.Bx - cur.Ax) * (next.Bx - cur.Ax) +
+                (next.By - cur.Ay) * (next.By - cur.Ay));
+            bool canMerge =
+                next.Partial == cur.Partial
+                && Math.Abs(next.Radius - cur.Radius) <= 0.01
+                && Math.Abs(next.Ax - cur.Bx) <= 0.01
+                && Math.Abs(next.Ay - cur.By) <= 0.01
+                && mergedLen <= Math.Min(cur.MaxMerged,
+                                         next.MaxMerged) * 2
+                && EraserGeometry.DistToSegment(
+                       cur.Bx, cur.By, cur.Ax, cur.Ay,
+                       next.Bx, next.By) <= 2.0;
+            if (canMerge)
+                cur = cur with
+                { Bx = next.Bx, By = next.By, Seq = next.Seq };
+            else
+            {
+                _queue.Enqueue(cur);
+                cur = next;
+            }
+        }
+        _queue.Enqueue(cur);
     }
 
     public bool TryDequeue(out Chunk chunk) => _queue.TryDequeue(out chunk);

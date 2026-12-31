@@ -34,6 +34,7 @@ public static class ThemeModule
         ["AccentSoftBrush"] = "#D8E4F8", ["TextBrush"] = "#1B2430",
         ["MutedBrush"] = "#3F4C61", ["HoverBrush"] = "#D8E4F8",
         ["IconSurfaceBrush"] = "#E1E8F1", ["IconBorderBrush"] = "#5B6B82",
+        ["DockBrush"] = "#EFF4FA", ["DockBorderBrush"] = "#C9D4E2",
     };
 
     private static readonly Dictionary<string, string> DarkPalette = new()
@@ -46,5 +47,6 @@ public static class ThemeModule
         ["AccentSoftBrush"] = "#243A5E", ["TextBrush"] = "#FFFFFF",
         ["MutedBrush"] = "#CBD5E1", ["HoverBrush"] = "#2E3A4D",
         ["IconSurfaceBrush"] = "#323B49", ["IconBorderBrush"] = "#9FB0C6",
+        ["DockBrush"] = "#16213A", ["DockBorderBrush"] = "#33415E",
     };
 }

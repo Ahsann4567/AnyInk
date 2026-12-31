@@ -914,12 +914,24 @@ public partial class MainWindow
         bool eligible = Canvas != null &&
             SelectionBarModule.IsEligible(Canvas.SelectedStrokes, _tool);
         var actions = SelectionBarModule.For(
-            eligible, Canvas?.SelectionBarArmed ?? false);
+            eligible, Canvas?.SelectionBarArmed ?? false,
+            moveVisible: _tool == ToolKind.Shapes);
         SyncCopyPasteSlot();
         SyncShapeStyleFromSelection();
         SelectionBar.Visibility = actions.Count > 0 && _doc != null
             ? Visibility.Visible : Visibility.Collapsed;
         UpdateShapesPasteButton();
+        if (MoveSelectionBtn != null)
+        {
+            MoveSelectionBtn.Visibility = actions.Move
+                ? Visibility.Visible : Visibility.Collapsed;
+            MoveSelectionBtn.Content = MakeGlossyToolIcon("Move");
+            MoveSelectionBtn.Opacity =
+                Canvas?.ShapeMoveArmed == true ? 1.0 : 0.55;
+            MoveSelectionBtn.ToolTip = Canvas?.ShapeMoveArmed == true
+                ? "Move ON: drag the shape to move it (tap to turn off)"
+                : "Move shape: tap, then drag the shape to move it";
+        }
         if (CopySelectionBtn != null)
         {
             CopySelectionBtn.Visibility = actions.Copy
@@ -1184,6 +1196,15 @@ public partial class MainWindow
 
     private void DuplicateSelection_Click(object sender, RoutedEventArgs e) =>
         DuplicateSelection(showBar: true);
+
+    /// <summary>Move option in double-tap options: while ON,
+    /// dragging a shape with the Shapes tool moves it; while
+    /// OFF, Shapes drag always draws a new shape.</summary>
+    private void MoveSelection_Click(object sender, RoutedEventArgs e)
+    {
+        Canvas?.ToggleShapeMove();
+        UpdateSelectionBar();
+    }
 
     /// <summary>Adds already-placed copies on the current page
     /// (undoable), selects them again.</summary>

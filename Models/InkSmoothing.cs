@@ -60,7 +60,37 @@ public static class InkSmoothing
             result.AddRange(SegmentSamples(
                 pts[i - 1], pts[i], pts[i + 1], isFirst: i == 1));
         result.Add(pts[^1].Clone());
-        return result;
+        return ThinStored(result);
+    }
+
+    /// <summary>Stored-point thinning (trial): the curve
+    /// subdivision above emits ~0.3 pt steps — board log had
+    /// ~3,900 stored points per stroke, which made eraser
+    /// cutting, autosave JSON and GC all heavy. Stored ink
+    /// only needs ~1.2 pt spacing (render geometry is a
+    /// ribbon through these points; corners and pressure
+    /// changes are kept). File format unchanged: old files
+    /// with dense points still load, new strokes are lean.</summary>
+    public const double StoredMinSpacingPt = 1.2;
+
+    public static List<InkPoint> ThinStored(
+        IReadOnlyList<InkPoint> pts)
+    {
+        if (pts.Count < 3)
+            return pts.Select(p => p.Clone()).ToList();
+        var kept = new List<InkPoint> { pts[0].Clone() };
+        for (int i = 1; i < pts.Count - 1; i++)
+        {
+            var last = kept[^1];
+            double d = Dist(last, pts[i]);
+            bool corner = IsSharpCorner(last, pts[i], pts[i + 1]);
+            bool pressureStep =
+                Math.Abs(pts[i].P - last.P) >= 0.08;
+            if (d >= StoredMinSpacingPt || corner || pressureStep)
+                kept.Add(pts[i].Clone());
+        }
+        kept.Add(pts[^1].Clone());
+        return kept;
     }
 
     /// <summary>True when b is an intentional corner: the hand

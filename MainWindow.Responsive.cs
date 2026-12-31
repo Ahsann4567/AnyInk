@@ -25,6 +25,7 @@ public partial class MainWindow
     private double _topBarNaturalWidth;
     private double _toolbarNaturalWidth;
     private double _uiScale = 1;
+    private (double W, double H, double Scale) _lastResponsive;
 
     private void InitResponsive()
     {
@@ -72,6 +73,12 @@ public partial class MainWindow
             _uiScale = ChromeLogic.UiScale(winW, winH,
                                            _topBarNaturalWidth,
                                            _toolbarNaturalWidth);
+            // Note idle-UI: unchanged size+scale = no relayout
+            // work at all (SizeChanged storms during annotation
+            // must not re-transform 22 chrome elements).
+            if (!force && _lastResponsive == (winW, winH, _uiScale))
+                return;
+            _lastResponsive = (winW, winH, _uiScale);
             var transform = Math.Abs(_uiScale - 1) < 0.001
                 ? Transform.Identity
                 : new ScaleTransform(_uiScale, _uiScale);

@@ -112,11 +112,9 @@ public sealed partial class PageCanvas
                     SendEraseJob(new EraseJob(
                         EraseJobKind.Adopt, Adopted: st));
                     if (_inkVisuals.ContainsKey(st)) continue;
-                    var visual = RecordStrokeVisual(
-                        st, supersample: false);
+                    var visual = RecordStrokeVisual(st);
                     _inkVisuals[st] = visual;
                     _inkVisual.Children.Add(visual);
-                    QueueSupersampleUpgrade(st);
                 }
                 InvalidateVisual();
                 return;
@@ -162,12 +160,11 @@ public sealed partial class PageCanvas
             for (int i = old.Count; i < strokes.Count; i++)
             {
                 if (_inkVisuals.ContainsKey(strokes[i])) continue;
-                // Vector now (no lift hitch), supersample on idle.
-                var visual = RecordStrokeVisual(
-                    strokes[i], supersample: false);
+                // Trial7: vector visual at commit is final
+                // (no delayed supersample swap = no blink).
+                var visual = RecordStrokeVisual(strokes[i]);
                 _inkVisuals[strokes[i]] = visual;
                 _inkVisual.Children.Add(visual);
-                QueueSupersampleUpgrade(strokes[i]);
             }
             Strokes = strokes;
             return true;
@@ -199,81 +196,11 @@ public sealed partial class PageCanvas
 
     public void RefreshInk() { MarkInkDirty(); InvalidateVisual(); }
 
-    // ----- Deferred supersample polish (perf trial) -----
-    // Stroke lift used to rasterise a 3x bitmap synchronously:
-    // the hitch landed exactly when the hand lifts, delaying the
-    // next stroke and the next tool tap. Now commit records plain
-    // vector instantly (same geometry, GPU AA) and the bitmap
-    // upgrade runs on idle in small batches (PerfPolicy). Polish
-    // never competes with the hand.
-    private readonly HashSet<Stroke> _pendingSupersample = new();
-    private DispatcherTimer? _supersampleTimer;
-
-    private void QueueSupersampleUpgrade(Stroke stroke)
-    {
-        if (!InkPolishEnabled) return;
-        if (GraphicsSvc.Profile.InkSupersampleFactor(
-                GraphicsSvc.Tier) <= 1)
-            return; // weak PC / Tier 0: vector is the final quality
-        _pendingSupersample.Add(stroke);
-        _supersampleTimer ??= new DispatcherTimer();
-        _supersampleTimer.Stop();
-        _supersampleTimer.Interval = TimeSpan.FromMilliseconds(
-            GraphicsSvc.Profile.SupersampleUpgradeDelayMs);
-        _supersampleTimer.Tick -= SupersampleUpgradeTick;
-        _supersampleTimer.Tick += SupersampleUpgradeTick;
-        _supersampleTimer.Start();
-    }
-
-    private void SupersampleUpgradeTick(object? sender, EventArgs e)
-    {
-        _supersampleTimer?.Stop();
-        bool inertiaWheel = _inertiaTimer.IsEnabled
-            || LagFixPolicy.WheelRecentlyActive(
-                (DateTime.UtcNow - _lastWheelUtc).TotalMilliseconds);
-        if (inertiaWheel && _pendingSupersample.Count > 0)
-            DiagSvc.ArtefactCount(
-                ToolArtefact.SupersampleBlockedInertiaWheel);
-        if (!PerfPolicy.CanUpgradeSupersample(
-                dragActive: _drag != DragMode.None
-                    || MultiTouchActive,
-                eraseActive: _eraseSnapshot != null,
-                inertiaActive: _inertiaTimer.IsEnabled,
-                wheelActive: LagFixPolicy.WheelRecentlyActive(
-                    (DateTime.UtcNow - _lastWheelUtc)
-                        .TotalMilliseconds),
-                pendingCount: _pendingSupersample.Count))
-        {
-            if (_pendingSupersample.Count > 0)
-            {
-                _supersampleTimer!.Interval = TimeSpan.FromMilliseconds(
-                    GraphicsSvc.Profile.SupersampleUpgradeDelayMs);
-                _supersampleTimer.Start();
-            }
-            return;
-        }
-        var batch = _pendingSupersample
-            .Take(GraphicsSvc.Profile.SupersampleUpgradeBatch).ToList();
-        foreach (var st in batch) _pendingSupersample.Remove(st);
-        // Only strokes still on the page with a sole visual:
-        // shared erase visuals keep vector until a full rebuild
-        // (replacing one would drop its siblings).
-        var ready = batch.Where(st =>
-            _inkVisuals.TryGetValue(st, out var v) &&
-            (!_visualMembers.TryGetValue(v, out var m) ||
-             m.Count <= 1)).ToList();
-        if (ready.Count > 0)
-        {
-            RefreshStrokeVisuals(ready, supersample: true);
-            InvalidateVisual();
-        }
-        if (_pendingSupersample.Count > 0)
-        {
-            _supersampleTimer!.Interval = TimeSpan.FromMilliseconds(
-                GraphicsSvc.Profile.SupersampleUpgradeBatchDelayMs);
-            _supersampleTimer.Start();
-        }
-    }
+    // Trial7: deferred supersample polish DELETED. The
+    // vector DrawingVisual recorded at commit is final;
+    // the old idle queue replaced it ~190-250 ms after
+    // lift (vector->bitmap / vector->vector swap = blink).
+    // No delayed swap exists any more, at any tier.
 
     // ----- View transform (user-controlled only) -----
 
@@ -556,8 +483,6 @@ public sealed partial class PageCanvas
             _eraseDirtyVisuals.Clear();
             _eraseDirtyVisualSet.Clear();
             _visualMembers.Clear();
-            _pendingSupersample.Clear();
-            _supersampleTimer?.Stop();
             _eraseMaskShown = false;
             return;
         }
@@ -571,34 +496,15 @@ public sealed partial class PageCanvas
     private double InkDisplayScale =>
         ViewScale * SupersampledInk.DpiScale(this);
 
-    private DrawingVisual RecordStrokeVisual(Stroke stroke,
-                                             bool supersample = true)
+    /// <summary>Trial7: committed ink is a VECTOR
+    /// DrawingVisual with WPF AA, final at commit. No
+    /// supersampled bitmap, no delayed swap: bitmap final
+    /// differed from live D3D ink (blink at lift) and
+    /// scaled soft/stair-stepped at 300% panel scale;
+    /// vector stays sharp at any zoom and matches live
+    /// geometry.</summary>
+    private DrawingVisual RecordStrokeVisual(Stroke stroke)
     {
-        // Supersampled bitmap of the exact same geometry when the
-        // tier and canvas budget allow; plain vector otherwise
-        // (Tier 0 weak PC). Stroke data/export never change.
-        // Tier pre-check: TryRender records the whole stroke just
-        // to learn bounds, so on Tier 0 every stroke was outlined
-        // twice per rebuild on exactly the weak PCs it protects.
-        if (supersample &&
-            GraphicsSvc.Profile.InkSupersampleFactor(
-                GraphicsSvc.Tier) > 1 &&
-            _inkBitmapPixels <
-                GraphicsSvc.Profile.InkBitmapBudgetPixels)
-        {
-            var raster = SupersampledInk.TryRender(
-                dc => ExportSvc.DrawStrokeWpf(dc, stroke, 1.0),
-                InkDisplayScale, out long pixels,
-                budgetPixels: GraphicsSvc.Profile.InkBitmapBudgetPixels - _inkBitmapPixels);
-            if (raster != null && _inkBitmapPixels + pixels <=
-                    GraphicsSvc.Profile.InkBitmapBudgetPixels)
-            {
-                _inkBitmapPixels += pixels;
-                _visualPixels[raster] = pixels;
-                _inkBitmapScale = InkDisplayScale;
-                return raster;
-            }
-        }
         var visual = new DrawingVisual();
         using var dc = visual.RenderOpen();
         ExportSvc.DrawStrokeWpf(dc, stroke, 1.0);
@@ -615,6 +521,8 @@ public sealed partial class PageCanvas
     private void RefreshSelectedVisuals(bool supersample) =>
         RefreshStrokeVisuals(_selected, supersample);
 
+    // supersample arg kept for call-site compatibility;
+    // trial7 vector-final: re-record is always vector.
     private void RefreshStrokeVisuals(IEnumerable<Stroke> strokes,
                                       bool supersample)
     {
@@ -634,7 +542,7 @@ public sealed partial class PageCanvas
             if (index < 0) { MarkInkDirty(); continue; }
             if (_visualPixels.Remove(old, out long oldPixels))
                 _inkBitmapPixels -= oldPixels;
-            var visual = RecordStrokeVisual(stroke, supersample);
+            var visual = RecordStrokeVisual(stroke);
             if (ReferenceEquals(visual, old) ||
                 VisualTreeHelper.GetParent(visual) != null)
             { MarkInkDirty(); continue; }
@@ -656,8 +564,6 @@ public sealed partial class PageCanvas
 
     private void RebuildInkVisuals()
     {
-        _pendingSupersample.Clear();
-        _supersampleTimer?.Stop();
         _inkBitmapPixels = 0;
         _visualPixels.Clear();
         // Always stamp the scale, even if zero bitmaps survived
@@ -683,14 +589,11 @@ public sealed partial class PageCanvas
         }
         foreach (var stroke in Strokes)
         {
-            // Vector first, supersample polish on idle: page
-            // switch/undo used to rasterise every stroke
-            // synchronously before the page could paint.
-            var visual = RecordStrokeVisual(stroke,
-                                            supersample: false);
+            // Vector final (trial7): page switch/undo
+            // records vector visuals only, no idle polish.
+            var visual = RecordStrokeVisual(stroke);
             _inkVisuals[stroke] = visual;
             _inkVisual.Children.Add(visual);
-            QueueSupersampleUpgrade(stroke);
         }
     }
 
