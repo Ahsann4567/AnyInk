@@ -55,8 +55,8 @@
                 <GeometryDrawing>
                     <GeometryDrawing.Brush>
                         <LinearGradientBrush StartPoint="0,0" EndPoint="0,1" po:Freeze="True">
-                            <GradientStop Color="#4BA3FF" Offset="0"/>
-                            <GradientStop Color="#1E6FE8" Offset="1"/>
+                            <GradientStop Color="#1C9C73" Offset="0"/>
+                            <GradientStop Color="#06523E" Offset="1"/>
                         </LinearGradientBrush>
                     </GeometryDrawing.Brush>
                     <GeometryDrawing.Geometry>
@@ -75,8 +75,8 @@
                 <GeometryDrawing>
                     <GeometryDrawing.Brush>
                         <LinearGradientBrush StartPoint="0,0" EndPoint="0,1" po:Freeze="True">
-                            <GradientStop Color="#FFA94D" Offset="0"/>
-                            <GradientStop Color="#E86A17" Offset="1"/>
+                            <GradientStop Color="#1C9C73" Offset="0"/>
+                            <GradientStop Color="#06523E" Offset="1"/>
                         </LinearGradientBrush>
                     </GeometryDrawing.Brush>
                     <GeometryDrawing.Geometry>
@@ -100,8 +100,8 @@
                 <GeometryDrawing>
                     <GeometryDrawing.Brush>
                         <LinearGradientBrush StartPoint="0,0" EndPoint="0,1" po:Freeze="True">
-                            <GradientStop Color="#8496AE" Offset="0"/>
-                            <GradientStop Color="#54687F" Offset="1"/>
+                            <GradientStop Color="#1C9C73" Offset="0"/>
+                            <GradientStop Color="#06523E" Offset="1"/>
                         </LinearGradientBrush>
                     </GeometryDrawing.Brush>
                     <GeometryDrawing.Geometry>
@@ -124,8 +124,8 @@
                 <GeometryDrawing>
                     <GeometryDrawing.Brush>
                         <LinearGradientBrush StartPoint="0,0" EndPoint="0,1" po:Freeze="True">
-                            <GradientStop Color="#818CF8" Offset="0"/>
-                            <GradientStop Color="#4F46E5" Offset="1"/>
+                            <GradientStop Color="#1C9C73" Offset="0"/>
+                            <GradientStop Color="#06523E" Offset="1"/>
                         </LinearGradientBrush>
                     </GeometryDrawing.Brush>
                     <GeometryDrawing.Geometry>
@@ -150,66 +150,66 @@
 
     <!-- Remaining dock icons, same style (trial17) -->
     <DrawingImage x:Key="Icon3D_Eraser" po:Freeze="True"><DrawingImage.Drawing><DrawingGroup>
-        <GeometryDrawing><GeometryDrawing.Brush><LinearGradientBrush StartPoint="0,0" EndPoint="0,1" po:Freeze="True"><GradientStop Color="#FF8FA3" Offset="0"/><GradientStop Color="#E11D48" Offset="1"/></LinearGradientBrush></GeometryDrawing.Brush><GeometryDrawing.Geometry><RectangleGeometry Rect="0,0,48,48" RadiusX="11" RadiusY="11"/></GeometryDrawing.Geometry></GeometryDrawing>
+        <GeometryDrawing><GeometryDrawing.Brush><LinearGradientBrush StartPoint="0,0" EndPoint="0,1" po:Freeze="True"><GradientStop Color="#1C9C73" Offset="0"/><GradientStop Color="#06523E" Offset="1"/></LinearGradientBrush></GeometryDrawing.Brush><GeometryDrawing.Geometry><RectangleGeometry Rect="0,0,48,48" RadiusX="11" RadiusY="11"/></GeometryDrawing.Geometry></GeometryDrawing>
         <GeometryDrawing Brush="#FFFFFF" Geometry="M30,13 L37,20 L24,33 L15,33 L12,30 Z"/>
         <GeometryDrawing Brush="#FECDD3" Geometry="M15,33 L24,33 L19,28 Z"/>
     </DrawingGroup></DrawingImage.Drawing></DrawingImage>
 
     <DrawingImage x:Key="Icon3D_Undo" po:Freeze="True"><DrawingImage.Drawing><DrawingGroup>
-        <GeometryDrawing><GeometryDrawing.Brush><LinearGradientBrush StartPoint="0,0" EndPoint="0,1" po:Freeze="True"><GradientStop Color="#8496AE" Offset="0"/><GradientStop Color="#54687F" Offset="1"/></LinearGradientBrush></GeometryDrawing.Brush><GeometryDrawing.Geometry><RectangleGeometry Rect="0,0,48,48" RadiusX="11" RadiusY="11"/></GeometryDrawing.Geometry></GeometryDrawing>
+        <GeometryDrawing><GeometryDrawing.Brush><LinearGradientBrush StartPoint="0,0" EndPoint="0,1" po:Freeze="True"><GradientStop Color="#1C9C73" Offset="0"/><GradientStop Color="#06523E" Offset="1"/></LinearGradientBrush></GeometryDrawing.Brush><GeometryDrawing.Geometry><RectangleGeometry Rect="0,0,48,48" RadiusX="11" RadiusY="11"/></GeometryDrawing.Geometry></GeometryDrawing>
         <GeometryDrawing Geometry="M18,15 L12,21 L18,27 M13,21 H27 A7,7 0 0 1 27,35 H20"><GeometryDrawing.Pen><Pen Brush="#7DD3FC" Thickness="3" StartLineCap="Round" EndLineCap="Round" LineJoin="Round"/></GeometryDrawing.Pen></GeometryDrawing>
     </DrawingGroup></DrawingImage.Drawing></DrawingImage>
 
     <DrawingImage x:Key="Icon3D_Redo" po:Freeze="True"><DrawingImage.Drawing><DrawingGroup>
-        <GeometryDrawing><GeometryDrawing.Brush><LinearGradientBrush StartPoint="0,0" EndPoint="0,1" po:Freeze="True"><GradientStop Color="#8496AE" Offset="0"/><GradientStop Color="#54687F" Offset="1"/></LinearGradientBrush></GeometryDrawing.Brush><GeometryDrawing.Geometry><RectangleGeometry Rect="0,0,48,48" RadiusX="11" RadiusY="11"/></GeometryDrawing.Geometry></GeometryDrawing>
+        <GeometryDrawing><GeometryDrawing.Brush><LinearGradientBrush StartPoint="0,0" EndPoint="0,1" po:Freeze="True"><GradientStop Color="#1C9C73" Offset="0"/><GradientStop Color="#06523E" Offset="1"/></LinearGradientBrush></GeometryDrawing.Brush><GeometryDrawing.Geometry><RectangleGeometry Rect="0,0,48,48" RadiusX="11" RadiusY="11"/></GeometryDrawing.Geometry></GeometryDrawing>
         <GeometryDrawing Geometry="M30,15 L36,21 L30,27 M35,21 H21 A7,7 0 0 0 21,35 H28"><GeometryDrawing.Pen><Pen Brush="#FCA5A5" Thickness="3" StartLineCap="Round" EndLineCap="Round" LineJoin="Round"/></GeometryDrawing.Pen></GeometryDrawing>
     </DrawingGroup></DrawingImage.Drawing></DrawingImage>
 
     <DrawingImage x:Key="Icon3D_CollapseLeft" po:Freeze="True"><DrawingImage.Drawing><DrawingGroup>
-        <GeometryDrawing><GeometryDrawing.Brush><LinearGradientBrush StartPoint="0,0" EndPoint="0,1" po:Freeze="True"><GradientStop Color="#8496AE" Offset="0"/><GradientStop Color="#54687F" Offset="1"/></LinearGradientBrush></GeometryDrawing.Brush><GeometryDrawing.Geometry><RectangleGeometry Rect="0,0,48,48" RadiusX="11" RadiusY="11"/></GeometryDrawing.Geometry></GeometryDrawing>
+        <GeometryDrawing><GeometryDrawing.Brush><LinearGradientBrush StartPoint="0,0" EndPoint="0,1" po:Freeze="True"><GradientStop Color="#1C9C73" Offset="0"/><GradientStop Color="#06523E" Offset="1"/></LinearGradientBrush></GeometryDrawing.Brush><GeometryDrawing.Geometry><RectangleGeometry Rect="0,0,48,48" RadiusX="11" RadiusY="11"/></GeometryDrawing.Geometry></GeometryDrawing>
         <GeometryDrawing Geometry="M16,14 V34 M32,15 L22,24 L32,33"><GeometryDrawing.Pen><Pen Brush="#FFFFFF" Thickness="3" StartLineCap="Round" EndLineCap="Round" LineJoin="Round"/></GeometryDrawing.Pen></GeometryDrawing>
     </DrawingGroup></DrawingImage.Drawing></DrawingImage>
 
     <DrawingImage x:Key="Icon3D_CollapseRight" po:Freeze="True"><DrawingImage.Drawing><DrawingGroup>
-        <GeometryDrawing><GeometryDrawing.Brush><LinearGradientBrush StartPoint="0,0" EndPoint="0,1" po:Freeze="True"><GradientStop Color="#8496AE" Offset="0"/><GradientStop Color="#54687F" Offset="1"/></LinearGradientBrush></GeometryDrawing.Brush><GeometryDrawing.Geometry><RectangleGeometry Rect="0,0,48,48" RadiusX="11" RadiusY="11"/></GeometryDrawing.Geometry></GeometryDrawing>
+        <GeometryDrawing><GeometryDrawing.Brush><LinearGradientBrush StartPoint="0,0" EndPoint="0,1" po:Freeze="True"><GradientStop Color="#1C9C73" Offset="0"/><GradientStop Color="#06523E" Offset="1"/></LinearGradientBrush></GeometryDrawing.Brush><GeometryDrawing.Geometry><RectangleGeometry Rect="0,0,48,48" RadiusX="11" RadiusY="11"/></GeometryDrawing.Geometry></GeometryDrawing>
         <GeometryDrawing Geometry="M32,14 V34 M16,15 L26,24 L16,33"><GeometryDrawing.Pen><Pen Brush="#FFFFFF" Thickness="3" StartLineCap="Round" EndLineCap="Round" LineJoin="Round"/></GeometryDrawing.Pen></GeometryDrawing>
     </DrawingGroup></DrawingImage.Drawing></DrawingImage>
 
     <DrawingImage x:Key="Icon3D_Screen" po:Freeze="True"><DrawingImage.Drawing><DrawingGroup>
-        <GeometryDrawing><GeometryDrawing.Brush><LinearGradientBrush StartPoint="0,0" EndPoint="0,1" po:Freeze="True"><GradientStop Color="#8496AE" Offset="0"/><GradientStop Color="#54687F" Offset="1"/></LinearGradientBrush></GeometryDrawing.Brush><GeometryDrawing.Geometry><RectangleGeometry Rect="0,0,48,48" RadiusX="11" RadiusY="11"/></GeometryDrawing.Geometry></GeometryDrawing>
+        <GeometryDrawing><GeometryDrawing.Brush><LinearGradientBrush StartPoint="0,0" EndPoint="0,1" po:Freeze="True"><GradientStop Color="#1C9C73" Offset="0"/><GradientStop Color="#06523E" Offset="1"/></LinearGradientBrush></GeometryDrawing.Brush><GeometryDrawing.Geometry><RectangleGeometry Rect="0,0,48,48" RadiusX="11" RadiusY="11"/></GeometryDrawing.Geometry></GeometryDrawing>
         <GeometryDrawing Geometry="M12,14 H36 V31 H12 Z M19,37 H29 M24,31 V37"><GeometryDrawing.Pen><Pen Brush="#FFFFFF" Thickness="2.6" StartLineCap="Round" EndLineCap="Round" LineJoin="Round"/></GeometryDrawing.Pen></GeometryDrawing>
         <GeometryDrawing Brush="#F472B6" Geometry="M27,18 L33,23 L28,24 L30,28 L28,29 L26,25 L23,28 Z"/>
     </DrawingGroup></DrawingImage.Drawing></DrawingImage>
 
     <DrawingImage x:Key="Icon3D_PrevTab" po:Freeze="True"><DrawingImage.Drawing><DrawingGroup>
-        <GeometryDrawing><GeometryDrawing.Brush><LinearGradientBrush StartPoint="0,0" EndPoint="0,1" po:Freeze="True"><GradientStop Color="#8496AE" Offset="0"/><GradientStop Color="#54687F" Offset="1"/></LinearGradientBrush></GeometryDrawing.Brush><GeometryDrawing.Geometry><RectangleGeometry Rect="0,0,48,48" RadiusX="11" RadiusY="11"/></GeometryDrawing.Geometry></GeometryDrawing>
+        <GeometryDrawing><GeometryDrawing.Brush><LinearGradientBrush StartPoint="0,0" EndPoint="0,1" po:Freeze="True"><GradientStop Color="#1C9C73" Offset="0"/><GradientStop Color="#06523E" Offset="1"/></LinearGradientBrush></GeometryDrawing.Brush><GeometryDrawing.Geometry><RectangleGeometry Rect="0,0,48,48" RadiusX="11" RadiusY="11"/></GeometryDrawing.Geometry></GeometryDrawing>
         <GeometryDrawing Geometry="M13,16 H32 V33 H13 Z M13,21 H32"><GeometryDrawing.Pen><Pen Brush="#FFFFFF" Thickness="2.4" LineJoin="Round"/></GeometryDrawing.Pen></GeometryDrawing>
         <GeometryDrawing Geometry="M26,24 L21,27 L26,30"><GeometryDrawing.Pen><Pen Brush="#FFFFFF" Thickness="2.4" StartLineCap="Round" EndLineCap="Round" LineJoin="Round"/></GeometryDrawing.Pen></GeometryDrawing>
     </DrawingGroup></DrawingImage.Drawing></DrawingImage>
 
     <DrawingImage x:Key="Icon3D_NextTab" po:Freeze="True"><DrawingImage.Drawing><DrawingGroup>
-        <GeometryDrawing><GeometryDrawing.Brush><LinearGradientBrush StartPoint="0,0" EndPoint="0,1" po:Freeze="True"><GradientStop Color="#8496AE" Offset="0"/><GradientStop Color="#54687F" Offset="1"/></LinearGradientBrush></GeometryDrawing.Brush><GeometryDrawing.Geometry><RectangleGeometry Rect="0,0,48,48" RadiusX="11" RadiusY="11"/></GeometryDrawing.Geometry></GeometryDrawing>
+        <GeometryDrawing><GeometryDrawing.Brush><LinearGradientBrush StartPoint="0,0" EndPoint="0,1" po:Freeze="True"><GradientStop Color="#1C9C73" Offset="0"/><GradientStop Color="#06523E" Offset="1"/></LinearGradientBrush></GeometryDrawing.Brush><GeometryDrawing.Geometry><RectangleGeometry Rect="0,0,48,48" RadiusX="11" RadiusY="11"/></GeometryDrawing.Geometry></GeometryDrawing>
         <GeometryDrawing Geometry="M16,16 H35 V33 H16 Z M16,21 H35"><GeometryDrawing.Pen><Pen Brush="#FFFFFF" Thickness="2.4" LineJoin="Round"/></GeometryDrawing.Pen></GeometryDrawing>
         <GeometryDrawing Geometry="M22,24 L27,27 L22,30"><GeometryDrawing.Pen><Pen Brush="#FFFFFF" Thickness="2.4" StartLineCap="Round" EndLineCap="Round" LineJoin="Round"/></GeometryDrawing.Pen></GeometryDrawing>
     </DrawingGroup></DrawingImage.Drawing></DrawingImage>
 
     <DrawingImage x:Key="Icon3D_AddPage" po:Freeze="True"><DrawingImage.Drawing><DrawingGroup>
-        <GeometryDrawing><GeometryDrawing.Brush><LinearGradientBrush StartPoint="0,0" EndPoint="0,1" po:Freeze="True"><GradientStop Color="#8496AE" Offset="0"/><GradientStop Color="#54687F" Offset="1"/></LinearGradientBrush></GeometryDrawing.Brush><GeometryDrawing.Geometry><RectangleGeometry Rect="0,0,48,48" RadiusX="11" RadiusY="11"/></GeometryDrawing.Geometry></GeometryDrawing>
+        <GeometryDrawing><GeometryDrawing.Brush><LinearGradientBrush StartPoint="0,0" EndPoint="0,1" po:Freeze="True"><GradientStop Color="#1C9C73" Offset="0"/><GradientStop Color="#06523E" Offset="1"/></LinearGradientBrush></GeometryDrawing.Brush><GeometryDrawing.Geometry><RectangleGeometry Rect="0,0,48,48" RadiusX="11" RadiusY="11"/></GeometryDrawing.Geometry></GeometryDrawing>
         <GeometryDrawing Geometry="M24,15 V33 M15,24 H33"><GeometryDrawing.Pen><Pen Brush="#FFFFFF" Thickness="3.2" StartLineCap="Round" EndLineCap="Round"/></GeometryDrawing.Pen></GeometryDrawing>
     </DrawingGroup></DrawingImage.Drawing></DrawingImage>
 
     <DrawingImage x:Key="Icon3D_PrevPage" po:Freeze="True"><DrawingImage.Drawing><DrawingGroup>
-        <GeometryDrawing><GeometryDrawing.Brush><LinearGradientBrush StartPoint="0,0" EndPoint="0,1" po:Freeze="True"><GradientStop Color="#8496AE" Offset="0"/><GradientStop Color="#54687F" Offset="1"/></LinearGradientBrush></GeometryDrawing.Brush><GeometryDrawing.Geometry><RectangleGeometry Rect="0,0,48,48" RadiusX="11" RadiusY="11"/></GeometryDrawing.Geometry></GeometryDrawing>
+        <GeometryDrawing><GeometryDrawing.Brush><LinearGradientBrush StartPoint="0,0" EndPoint="0,1" po:Freeze="True"><GradientStop Color="#1C9C73" Offset="0"/><GradientStop Color="#06523E" Offset="1"/></LinearGradientBrush></GeometryDrawing.Brush><GeometryDrawing.Geometry><RectangleGeometry Rect="0,0,48,48" RadiusX="11" RadiusY="11"/></GeometryDrawing.Geometry></GeometryDrawing>
         <GeometryDrawing Geometry="M29,15 L20,24 L29,33"><GeometryDrawing.Pen><Pen Brush="#FFFFFF" Thickness="3.2" StartLineCap="Round" EndLineCap="Round" LineJoin="Round"/></GeometryDrawing.Pen></GeometryDrawing>
     </DrawingGroup></DrawingImage.Drawing></DrawingImage>
 
     <DrawingImage x:Key="Icon3D_NextPage" po:Freeze="True"><DrawingImage.Drawing><DrawingGroup>
-        <GeometryDrawing><GeometryDrawing.Brush><LinearGradientBrush StartPoint="0,0" EndPoint="0,1" po:Freeze="True"><GradientStop Color="#8496AE" Offset="0"/><GradientStop Color="#54687F" Offset="1"/></LinearGradientBrush></GeometryDrawing.Brush><GeometryDrawing.Geometry><RectangleGeometry Rect="0,0,48,48" RadiusX="11" RadiusY="11"/></GeometryDrawing.Geometry></GeometryDrawing>
+        <GeometryDrawing><GeometryDrawing.Brush><LinearGradientBrush StartPoint="0,0" EndPoint="0,1" po:Freeze="True"><GradientStop Color="#1C9C73" Offset="0"/><GradientStop Color="#06523E" Offset="1"/></LinearGradientBrush></GeometryDrawing.Brush><GeometryDrawing.Geometry><RectangleGeometry Rect="0,0,48,48" RadiusX="11" RadiusY="11"/></GeometryDrawing.Geometry></GeometryDrawing>
         <GeometryDrawing Geometry="M19,15 L28,24 L19,33"><GeometryDrawing.Pen><Pen Brush="#FFFFFF" Thickness="3.2" StartLineCap="Round" EndLineCap="Round" LineJoin="Round"/></GeometryDrawing.Pen></GeometryDrawing>
     </DrawingGroup></DrawingImage.Drawing></DrawingImage>
 
     <DrawingImage x:Key="Icon3D_Fullscreen" po:Freeze="True"><DrawingImage.Drawing><DrawingGroup>
-        <GeometryDrawing><GeometryDrawing.Brush><LinearGradientBrush StartPoint="0,0" EndPoint="0,1" po:Freeze="True"><GradientStop Color="#8496AE" Offset="0"/><GradientStop Color="#54687F" Offset="1"/></LinearGradientBrush></GeometryDrawing.Brush><GeometryDrawing.Geometry><RectangleGeometry Rect="0,0,48,48" RadiusX="11" RadiusY="11"/></GeometryDrawing.Geometry></GeometryDrawing>
+        <GeometryDrawing><GeometryDrawing.Brush><LinearGradientBrush StartPoint="0,0" EndPoint="0,1" po:Freeze="True"><GradientStop Color="#1C9C73" Offset="0"/><GradientStop Color="#06523E" Offset="1"/></LinearGradientBrush></GeometryDrawing.Brush><GeometryDrawing.Geometry><RectangleGeometry Rect="0,0,48,48" RadiusX="11" RadiusY="11"/></GeometryDrawing.Geometry></GeometryDrawing>
         <GeometryDrawing Geometry="M14,20 V14 H20 M34,20 V14 H28 M14,28 V34 H20 M34,28 V34 H28"><GeometryDrawing.Pen><Pen Brush="#FFFFFF" Thickness="2.8" StartLineCap="Round" EndLineCap="Round" LineJoin="Round"/></GeometryDrawing.Pen></GeometryDrawing>
     </DrawingGroup></DrawingImage.Drawing></DrawingImage>
 

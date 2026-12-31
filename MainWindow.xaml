@@ -22,12 +22,12 @@
             <GradientStop Color="#F2E2EAF3" Offset="1"/>
         </LinearGradientBrush>
         <!-- Trial16 screenshot tiles: frozen gradients, white glyphs -->
-        <LinearGradientBrush x:Key="TileSlateBrush" StartPoint="0,0" EndPoint="0,1"><GradientStop Color="#FF8A9BB3" Offset="0"/><GradientStop Color="#FF647891" Offset="0.55"/><GradientStop Color="#FF4A5E76" Offset="1"/></LinearGradientBrush>
-        <LinearGradientBrush x:Key="TileBlueBrush" StartPoint="0,0" EndPoint="0,1"><GradientStop Color="#FF4FA3FF" Offset="0"/><GradientStop Color="#FF1E7FE8" Offset="0.55"/><GradientStop Color="#FF0F63C4" Offset="1"/></LinearGradientBrush>
-        <LinearGradientBrush x:Key="TileOrangeBrush" StartPoint="0,0" EndPoint="0,1"><GradientStop Color="#FFFFB03A" Offset="0"/><GradientStop Color="#FFF5871F" Offset="0.55"/><GradientStop Color="#FFDD6A08" Offset="1"/></LinearGradientBrush>
-        <LinearGradientBrush x:Key="TilePinkBrush" StartPoint="0,0" EndPoint="0,1"><GradientStop Color="#FFFF7FA8" Offset="0"/><GradientStop Color="#FFF24E86" Offset="0.55"/><GradientStop Color="#FFD92F68" Offset="1"/></LinearGradientBrush>
-        <LinearGradientBrush x:Key="TileRoseBrush" StartPoint="0,0" EndPoint="0,1"><GradientStop Color="#FFFF8FA3" Offset="0"/><GradientStop Color="#FFF45B78" Offset="0.55"/><GradientStop Color="#FFD93A58" Offset="1"/></LinearGradientBrush>
-        <LinearGradientBrush x:Key="TilePurpleBrush" StartPoint="0,0" EndPoint="0,1"><GradientStop Color="#FF9B7BFF" Offset="0"/><GradientStop Color="#FF7B5CE0" Offset="0.55"/><GradientStop Color="#FF5F3FC4" Offset="1"/></LinearGradientBrush>
+        <LinearGradientBrush x:Key="TileSlateBrush" StartPoint="0,0" EndPoint="0,1"><GradientStop Color="#FF2FA880" Offset="0"/><GradientStop Color="#FF087053" Offset="0.55"/><GradientStop Color="#FF06523E" Offset="1"/></LinearGradientBrush>
+        <LinearGradientBrush x:Key="TileBlueBrush" StartPoint="0,0" EndPoint="0,1"><GradientStop Color="#FF2FA880" Offset="0"/><GradientStop Color="#FF087053" Offset="0.55"/><GradientStop Color="#FF06523E" Offset="1"/></LinearGradientBrush>
+        <LinearGradientBrush x:Key="TileOrangeBrush" StartPoint="0,0" EndPoint="0,1"><GradientStop Color="#FF2FA880" Offset="0"/><GradientStop Color="#FF087053" Offset="0.55"/><GradientStop Color="#FF06523E" Offset="1"/></LinearGradientBrush>
+        <LinearGradientBrush x:Key="TilePinkBrush" StartPoint="0,0" EndPoint="0,1"><GradientStop Color="#FF2FA880" Offset="0"/><GradientStop Color="#FF087053" Offset="0.55"/><GradientStop Color="#FF06523E" Offset="1"/></LinearGradientBrush>
+        <LinearGradientBrush x:Key="TileRoseBrush" StartPoint="0,0" EndPoint="0,1"><GradientStop Color="#FF2FA880" Offset="0"/><GradientStop Color="#FF087053" Offset="0.55"/><GradientStop Color="#FF06523E" Offset="1"/></LinearGradientBrush>
+        <LinearGradientBrush x:Key="TilePurpleBrush" StartPoint="0,0" EndPoint="0,1"><GradientStop Color="#FF2FA880" Offset="0"/><GradientStop Color="#FF087053" Offset="0.55"/><GradientStop Color="#FF06523E" Offset="1"/></LinearGradientBrush>
         <Style x:Key="DockPill" TargetType="Border">
             <Setter Property="Background" Value="{DynamicResource DockBrush}"/>
             <Setter Property="BorderBrush" Value="{DynamicResource DockBorderBrush}"/>
@@ -489,20 +489,20 @@
                                 <ColumnDefinition Width="*"/>
                                 <ColumnDefinition Width="*"/>
                             </Grid.ColumnDefinitions>
-                            <Button x:Name="ThumbDuplicateBtn" Style="{StaticResource LabelButton}"
+                            <Button x:Name="ThumbDuplicateBtn" Padding="2,0" Style="{StaticResource LabelButton}"
                                     MinHeight="40" FontSize="12.5" Margin="0,0,3,0"
                                     ToolTip="Duplicate checked slide(s) with their ink (or the selected slide); Ctrl+Z undoes"
                                     Click="ThumbDuplicate_Click">
                                 <TextBlock x:Name="ThumbDuplicateText" Text="Duplicate"/>
                             </Button>
-                            <Button x:Name="ThumbExportBtn" Grid.Column="1"
+                            <Button x:Name="ThumbExportBtn" Padding="2,0" Grid.Column="1"
                                     Style="{StaticResource LabelButton}" MinHeight="40"
                                     FontSize="12.5" Margin="3,0,3,0"
                                     ToolTip="Export checked slide(s) only as an annotated PDF (or the selected slide)"
                                     Click="ThumbExportSelected_Click">
                                 <TextBlock x:Name="ThumbExportText" Text="Export"/>
                             </Button>
-                            <Button x:Name="ThumbAllBtn" Grid.Column="2"
+                            <Button x:Name="ThumbAllBtn" Padding="2,0" Grid.Column="2"
                                     Style="{StaticResource LabelButton}" Content="All"
                                     MinHeight="40" FontSize="12.5" Margin="3,0,0,0"
                                     ToolTip="Check every slide; tap again to clear the checks"

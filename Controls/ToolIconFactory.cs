@@ -358,44 +358,14 @@ public static class ToolIconFactory
 
     private static readonly Dictionary<Button, bool> _toolBtnState = new();
 
-    private static readonly Dictionary<string, Color> ToolHues = new()
-    {
-        ["Pointer"] = Color.FromRgb(30, 127, 232),     // screenshot blue
-        ["Pen"] = Color.FromRgb(242, 78, 134),        // screenshot pink
-        ["Highlighter"] = Color.FromRgb(250, 204, 21), // yellow
-        ["Eraser"] = Color.FromRgb(244, 91, 120),     // screenshot rose
-        ["Shapes"] = Color.FromRgb(123, 92, 224),      // screenshot purple
-        ["Lasso"] = Color.FromRgb(251, 146, 60),       // orange
-        ["Select"] = Color.FromRgb(251, 146, 60),
-        ["Thickness"] = Color.FromRgb(34, 211, 238),   // cyan
-        ["Lock"] = Color.FromRgb(251, 191, 36),        // amber
-        ["Fullscreen"] = Color.FromRgb(129, 140, 248), // indigo
-        ["Fit"] = Color.FromRgb(96, 165, 250),         // blue
-        ["Laser"] = Color.FromRgb(248, 113, 113),      // red
-        ["Undo"] = Color.FromRgb(96, 165, 250),
-        ["Clear"] = Color.FromRgb(251, 113, 133),      // rose
-        ["Export"] = Color.FromRgb(34, 211, 238),      // cyan
-        ["Slide"] = Color.FromRgb(74, 222, 128),       // green
-        ["Bubble"] = Color.FromRgb(129, 140, 248),     // indigo
-        ["Close"] = Color.FromRgb(248, 113, 113),
-        ["Geometry"] = Color.FromRgb(74, 222, 128),
-        ["Text"] = Color.FromRgb(96, 165, 250),
-        ["Screen"] = Color.FromRgb(74, 222, 128),
-    };
+
+    // AnyInk refresh: one tile colour, one highlight colour.
+    private static readonly Color ActiveHue = Color.FromRgb(217, 130, 0); // amber
+    private static readonly Color TileHue = Color.FromRgb(8, 112, 83);    // emerald
 
     private static Color HueFor(Button button)
     {
-        string key = button.Tag as string ?? "";
-        if (ToolHues.TryGetValue(key, out var hue)) return hue;
-        string name = button.Name ?? "";
-        foreach (var (k, v) in ToolHues)
-            if (name.Contains(k, StringComparison.OrdinalIgnoreCase))
-                return v;
-        if (name.Contains("Ruler") || name.Contains("Compass")
-            || name.Contains("Divider") || name.Contains("Square")
-            || name.Contains("Drafter") || name.Contains("Protractor"))
-            return Color.FromRgb(74, 222, 128); // geometry green
-        return Color.FromRgb(129, 140, 248);
+        return TileHue;
     }
 
     private static readonly Dictionary<(Color, bool), Brush> _chipCache = new();
@@ -464,7 +434,7 @@ public static class ToolIconFactory
         {
             // Pre-interface-update toolbar vibe: colourful 3D hue
             // chip, white icon, thick white ring when selected.
-            var hue = HueFor(button);
+            var hue = active ? ActiveHue : HueFor(button);
             button.Background = ChipBrush(hue, active);
             button.Foreground = active
                 ? Brushes.White
