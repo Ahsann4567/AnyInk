@@ -447,10 +447,15 @@ public static class AnnotationStore
             if (doc == null) return null;
             savedUtcTicks = doc.SavedUtcTicks;
             var strokes = Sanitize(doc.Strokes);
-            PageSequence.AssignStrokePageIds(strokes);
+            // EXP-H3: pass the strokes into the page-sequence
+            // sanitize so a rewritten page id (stale GUID ->
+            // "orig:N") remaps Stroke.PageId with it; a stroke
+            // left pointing at the old id would be silently
+            // dropped from export by StrokesFor.
             var pages = originalSizes.Count > 0
-                ? PageSequence.Sanitize(doc.Pages, originalSizes)
+                ? PageSequence.Sanitize(doc.Pages, originalSizes, strokes)
                 : new List<PageEntry>();
+            PageSequence.AssignStrokePageIds(strokes);
             return new LoadedAnnotations(pages, strokes);
         }
         catch
@@ -675,10 +680,21 @@ public static class AnnotationStore
                 DateTime.UtcNow.Ticks);
             try
             {
-                if (File.Exists(file))
+                if (!File.Exists(file))
+                    File.Move(tmp, file);
+                else if (ExistingAutosaveParses(file))
                     File.Replace(tmp, file, file + ".bak");
                 else
-                    File.Move(tmp, file);
+                    // EXP-H4: the main file on disk is corrupt /
+                    // unparseable, so its .bak may hold the last
+                    // good copy (recovered from it on load). Do NOT
+                    // let File.Replace overwrite .bak with the
+                    // corrupt main — land this (hash-verified below)
+                    // snapshot with a plain move instead, leaving
+                    // .bak untouched. Once this save verifies, the
+                    // next save sees a usable main and resumes the
+                    // normal Replace-to-.bak rotation.
+                    File.Move(tmp, file, overwrite: true);
             }
             catch
             {
@@ -700,6 +716,24 @@ public static class AnnotationStore
         {
             try { if (File.Exists(tmp)) File.Delete(tmp); } catch { }
         }
+    }
+
+    /// <summary>True when the autosave file on disk parses as an
+    /// annotation document (valid JSON, non-null strokes list).
+    /// Used by TrySaveFile (EXP-H4): a file that fails this check
+    /// is the corrupt main whose .bak must not be overwritten
+    /// with it. A JSON that parses but carries garbage pages is
+    /// still "usable" here — Sanitize repairs those on load — so
+    /// this is a corruption screen, not a full validation.</summary>
+    private static bool ExistingAutosaveParses(string file)
+    {
+        try
+        {
+            string json = File.ReadAllText(file);
+            var doc = JsonSerializer.Deserialize<AnnotationDocument>(json, JsonOptions);
+            return doc != null && doc.Strokes != null;
+        }
+        catch { return false; }
     }
 
     /// <summary>Disk-full relief: stale tmp/journal files and the

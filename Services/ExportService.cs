@@ -159,9 +159,31 @@ public static class ExportService
             .PageImagePath(doc.SourcePath, entry);
                 if (imagePath != null && File.Exists(imagePath))
                 {
-                    byte[] png = File.ReadAllBytes(imagePath);
-                    using var xImage = XImage.FromStream(() => new MemoryStream(png));
-                    gfx.DrawImage(xImage, 0, 0, entry.WidthPt, entry.HeightPt);
+                    // F-PERS-2: a locked, truncated or undecodable
+                    // PNG must not abort the whole export. Mirror
+                    // the try/catch fallback already used on the
+                    // shape-image paths (DrawShapePdf): fall back
+                    // to the fill below, keep the page's ink, and
+                    // continue with the remaining pages.
+                    bool imageDrawn = false;
+                    try
+                    {
+                        byte[] png = File.ReadAllBytes(imagePath);
+                        using var xImage = XImage.FromStream(() => new MemoryStream(png));
+                        gfx.DrawImage(xImage, 0, 0, entry.WidthPt, entry.HeightPt);
+                        imageDrawn = true;
+                    }
+                    catch (Exception ex)
+                    {
+                        ErrorLog.Append(ex,
+                            "ExportService.ExportPdf:image-page " + imagePath);
+                    }
+                    if (!imageDrawn)
+                    {
+                        var (_, fr, fg, fb) = ColorMath.SplitHex(entry.FillColor);
+                        gfx.DrawRectangle(new XSolidBrush(XColor.FromArgb(255, fr, fg, fb)),
+                            0, 0, entry.WidthPt, entry.HeightPt);
+                    }
                 }
                 else
                 {
@@ -301,9 +323,10 @@ public static class ExportService
     }
 
     /// <summary>Text annotation in PDF export: wrapped lines,
-    /// rotation preserved. Segoe UI when the system resolver has
-    /// it (Bangla-capable via fallback on Windows), else Helvetica
-    /// so Latin text never silently disappears.</summary>
+    /// rotation preserved. Bangla text tries the installed
+    /// Bangla-capable fonts (Nirmala UI, Hind Siliguri, Noto Sans
+    /// Bengali) first; Latin text tries Segoe UI, then Helvetica
+    /// so it never silently disappears.</summary>
     private static void DrawTextPdf(XGraphics gfx, Stroke shape,
                                     XColor color)
     {
@@ -316,9 +339,38 @@ public static class ExportService
         double angle = Math.Atan2(tr.Y - tl.Y, tr.X - tl.X) *
                        180 / Math.PI;
         double size = TextAnnotationModule.ClampSize(shape.TextSize);
-        XFont font;
-        try { font = new XFont("Segoe UI", size, XFontStyle.Bold); }
-        catch { font = new XFont("Helvetica", size, XFontStyle.Bold); }
+        // EXP-H2: Bangla text must not vanish in PDF export. The
+        // old code tried only "Segoe UI" and fell back to Helvetica,
+        // which has no Bangla glyphs. For text containing Bengali
+        // characters (U+0980–U+09FF) try the Bangla-capable Windows
+        // fonts the WPF path (DrawTextWpf) and the PPTX path
+        // (PptxService.ComplexScriptFamily) already rely on, in
+        // the same order, before falling back to Segoe UI /
+        // Helvetica for Latin text. No font is bundled in this
+        // repo — these are installed system fonts, so on a PC
+        // without any of them the Helvetica fallback (and the
+        // vanishing glyphs) still applies.
+        // Limitation, not fixed here: PdfSharpCore draws unshaped
+        // glyphs (see PptxService.DrawComplexLine), so Bangla
+        // conjuncts / vowel-sign reordering may still render
+        // imperfectly even with a Bangla font; the full fix is
+        // rasterising complex-script lines the way PptxService
+        // does with SkiaSharp.
+        static bool HasBengali(string text) =>
+            text.Any(c => c >= '\u0980' && c <= '\u09FF');
+        string[] families = HasBengali(shape.Text)
+            ? new[] { "Nirmala UI", "Hind Siliguri",
+                      "Noto Sans Bengali", "Segoe UI", "Helvetica" }
+            : new[] { "Segoe UI", "Helvetica" };
+        XFont? font = null;
+        foreach (string family in families[..^1])
+        {
+            try { font = new XFont(family, size, XFontStyle.Bold); break; }
+            catch { /* try the next family */ }
+        }
+        // Last family is the final fallback: if it also fails,
+        // let its exception propagate, as the old code did.
+        font ??= new XFont(families[^1], size, XFontStyle.Bold);
         var brush = new XSolidBrush(color);
         var state = gfx.Save();
         try

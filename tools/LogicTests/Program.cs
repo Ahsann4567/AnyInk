@@ -481,13 +481,20 @@ Check(DockLogic.LabelLeft(890, 110, 900) == 790,
     }
     var hl = new Stroke { Opacity = 0.45, IsHighlighter = true,
                           PressureSensitive = false };
-    Check(hl.IsHighlighterInk && hl.EffectiveOpacity == HighlighterModule.Opacity,
-          "highlighter remains translucent");
+    // TS-11: the stored opacity is preserved — legacy 0.45 is
+    // NOT raised to 0.55 on load/render/export any more.
+    Check(hl.IsHighlighterInk && hl.EffectiveOpacity == 0.45,
+          "highlighter remains translucent at its stored opacity");
     var legacyHl = new Stroke { Opacity = 0.45,
                                 PressureSensitive = false };
     Check(legacyHl.IsHighlighterInk &&
-          legacyHl.EffectiveOpacity == HighlighterModule.Opacity,
-          "legacy highlighter (no flag) remains translucent");
+          legacyHl.EffectiveOpacity == 0.45,
+          "legacy highlighter (no flag) keeps stored 0.45");
+    var newHl = new Stroke { Opacity = HighlighterModule.Opacity,
+                             IsHighlighter = true,
+                             PressureSensitive = false };
+    Check(newHl.EffectiveOpacity == HighlighterModule.Opacity,
+          "new highlighter still exports at 0.55");
     var legacyPencil = new Stroke { Pen = PenType.Pencil,
         Opacity = 0.75, PressureSensitive = true };
     Check(legacyPencil.EffectiveOpacity == 1.0,
@@ -5363,6 +5370,36 @@ Check(new InkSettings { ThumbEraserEnabled = true,
     Check(sanitized.Count == 3 && sanitized[1].Id == dups[0].Entry.Id
           && sanitized[1].OriginalIndex == 0,
           "multi-duplicate: duplicated original survives reload sanitize");
+
+    // EXP-H3: sanitize rewrites stale page ids AND remaps the
+    // strokes that pointed at them, so the ink is not orphaned
+    // out of the export plan.
+    {
+        var stalePages = new List<PageEntry?>
+        {
+            new PageEntry { Id = "stale-guid-1", OriginalIndex = 0,
+                            WidthPt = 595, HeightPt = 842 },
+            new PageEntry { Id = "stale-guid-2", OriginalIndex = 1,
+                            WidthPt = 595, HeightPt = 842 },
+        };
+        var staleInk = new List<Stroke>
+        {
+            new Stroke { PageId = "stale-guid-1", Page = 0,
+                         Points = { new InkPoint(1, 1, 0.5) } },
+            new Stroke { PageId = "stale-guid-2", Page = 1,
+                         Points = { new InkPoint(2, 2, 0.5) } },
+        };
+        var fixedPages = PageSequence.Sanitize(stalePages,
+            new List<(double, double)> { (595, 842), (595, 842) },
+            staleInk);
+        Check(fixedPages[0].Id == "orig:0" && fixedPages[1].Id == "orig:1"
+              && staleInk[0].PageId == "orig:0"
+              && staleInk[1].PageId == "orig:1",
+              "sanitize: stale page ids remap strokes to orig:N");
+        var plan = PageSequence.BuildExportPlan(fixedPages, staleInk);
+        Check(plan[0].Strokes.Count == 1 && plan[1].Strokes.Count == 1,
+              "sanitize: remapped ink survives in the export plan");
+    }
 
     // Export selected: subset only, sequence order, no leaked ink.
     var (expPages, expStrokes) = ThumbnailMultiSelectModule.ExportSubset(

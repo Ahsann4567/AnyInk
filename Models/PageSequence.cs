@@ -141,7 +141,47 @@ public static class PageSequence
     /// </summary>
     public static List<PageEntry> Sanitize(
         IEnumerable<PageEntry?>? pages,
-        IReadOnlyList<(double WidthPt, double HeightPt)> originalSizes)
+        IReadOnlyList<(double WidthPt, double HeightPt)> originalSizes) =>
+        Sanitize(pages, originalSizes, strokes: null);
+
+    /// <summary>
+    /// Same repair as the two-argument Sanitize overload, plus
+    /// remapping <see cref="Stroke.PageId"/> onto the repaired ids
+    /// (EXP-H3).
+    /// The plain overload rewrote page ids (stale GUID → "orig:N")
+    /// but left strokes pointing at the old ids, so
+    /// <see cref="StrokesFor"/> silently dropped that ink from
+    /// export. Here every old id that is rewritten is recorded
+    /// first and strokes carrying it are re-pointed at the new id.
+    /// Strokes whose page was dropped (source shrank) keep their
+    /// id and stay orphans, excluded from export by design; blank
+    /// PageIds are left for <see cref="AssignStrokePageIds"/>.
+    /// Pure logic, headless-testable.
+    /// </summary>
+    public static List<PageEntry> Sanitize(
+        IEnumerable<PageEntry?>? pages,
+        IReadOnlyList<(double WidthPt, double HeightPt)> originalSizes,
+        IEnumerable<Stroke>? strokes)
+    {
+        var remap = new Dictionary<string, string>(StringComparer.Ordinal);
+        var clean = SanitizeCore(pages, originalSizes, remap);
+        if (strokes != null)
+        {
+            foreach (var s in strokes)
+            {
+                if (s == null) continue;
+                if (!string.IsNullOrWhiteSpace(s.PageId) &&
+                    remap.TryGetValue(s.PageId, out string? next))
+                    s.PageId = next;
+            }
+        }
+        return clean;
+    }
+
+    private static List<PageEntry> SanitizeCore(
+        IEnumerable<PageEntry?>? pages,
+        IReadOnlyList<(double WidthPt, double HeightPt)> originalSizes,
+        Dictionary<string, string> remap)
     {
         var clean = new List<PageEntry>();
         var seen = new HashSet<string>(StringComparer.Ordinal);
@@ -150,6 +190,7 @@ public static class PageSequence
             foreach (var p in pages)
             {
                 if (p == null) continue;
+                string oldId = p.Id ?? "";
                 if (p.OriginalIndex is int oi)
                 {
                     if (oi < 0 || oi >= originalSizes.Count) continue; // source shrank
@@ -181,6 +222,10 @@ public static class PageSequence
                         ? Math.Clamp(p.HeightPt, 1, 5000) : 540;
                     p.FillColor = string.IsNullOrWhiteSpace(p.FillColor) ? "#FFFFFFFF" : p.FillColor;
                 }
+                if (!string.IsNullOrWhiteSpace(oldId) &&
+                    !string.Equals(oldId, p.Id, StringComparison.Ordinal) &&
+                    !remap.ContainsKey(oldId))
+                    remap[oldId] = p.Id;
                 if (!seen.Add(p.Id)) continue; // duplicate identity: keep first
                 clean.Add(p);
             }
