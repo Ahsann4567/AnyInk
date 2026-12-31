@@ -133,8 +133,20 @@ public sealed partial class PageCanvas : FrameworkElement
             _tool = value;
             _shapeMoveArmed = false;
             _shapeTapCandidate = null;
+            // TS-10: the laser trail belongs to the Laser tool;
+            // it must not linger (or keep growing, see
+            // FinishLiveDragForSwitch) under the new tool.
+            _laser.Clear();
+            _laserTimer.Stop();
+            // TS-18: an open polygon/rubber-band draft is not a
+            // stroke; it must not survive the switch and resume
+            // under a new tool.
+            CancelPolygonDraft();
             // Tool change mid-contact: no stale touch/palm state may
             // leak into the new tool (v0.7.5 analysis patch).
+            // ResetTouchInput(commitLive: true) now also finishes
+            // a live mouse/stylus Draw/Shape/Erase/Laser drag
+            // exactly as lift would (TS-01/TS-05/TS-08).
             ResetTouchInput(commitLive: true);
         }
     }

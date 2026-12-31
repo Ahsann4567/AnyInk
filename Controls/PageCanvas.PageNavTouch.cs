@@ -264,6 +264,12 @@ public sealed partial class PageCanvas
             _pointerOwner.Release();
         if (_drag == DragMode.Draw)
             FinishLiveStroke();
+        else if (_drag == DragMode.Shape)
+            // TS-07: a touch shape drag used to be dropped here
+            // with _drag None but _liveStroke orphaned (never
+            // committed, live visuals never cleared). Commit it
+            // as a shape, exactly like a Draw drag.
+            FinishLiveStroke();
         else if (_drag == DragMode.Erase)
         {
             CommitEraseSession();

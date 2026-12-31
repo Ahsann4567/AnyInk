@@ -792,10 +792,21 @@ public sealed partial class PageCanvas
                 _touchWritingId = null;
                 _liveStroke = null;
                 ClearLiveInk();
-                if (_drag is DragMode.Draw or DragMode.Erase)
+                if (_drag is DragMode.Draw or DragMode.Shape
+                        or DragMode.Erase)
                     _drag = DragMode.None;
             }
         }
+        // Mouse/stylus live drag (TS-01/TS-05/TS-08/TS-10): the
+        // touch path above commits via EndTouchInk, but a mouse/
+        // stylus Draw/Shape/Erase/Laser drag used to survive a
+        // tool change or deactivation and commit under the new
+        // tool on lift. Finish it exactly as lift would, before
+        // the new tool (or the deactivated window) can observe
+        // it. Touch writing is excluded: _touchWriting drags
+        // commit via EndTouchInk above.
+        if (commitLive && !_touchWriting)
+            FinishLiveDragForSwitch();
         if (_drag is DragMode.TableLine or DragMode.SelectMove
                 or DragMode.SelectScale or DragMode.SelectFree or DragMode.SelectRotate)
         {
@@ -825,6 +836,50 @@ public sealed partial class PageCanvas
         _palmRub.Clear();
         ReleaseCanvasCapture(clearOwner: true);
         _swipeGate.Lift();
+    }
+
+    /// <summary>Central finish-or-discard point for a live
+    /// mouse/stylus drag (TS-01/TS-02/TS-03/TS-05/TS-08/TS-10):
+    /// tool switch, window deactivation and page/tab swap all
+    /// land here. Finishes the drag exactly as lift would —
+    /// Draw/Shape commit via FinishLiveStroke (old style
+    /// snapshot, stamped to the still-current page by
+    /// StrokeCompleted), Laser ends its trail — so no drag can
+    /// survive into a new tool/page and commit under the wrong
+    /// one. Touch writing is excluded: it commits via
+    /// EndTouchInk. No-op when nothing is live; safe to call
+    /// twice (second call sees _drag None / no snapshot).</summary>
+    public void FinishLiveDragForSwitch()
+    {
+        if (_touchWriting) return;
+        bool eraseWasLive = _drag == DragMode.Erase;
+        if (_drag is DragMode.Draw or DragMode.Shape)
+        {
+            FinishLiveStroke();
+            _drag = DragMode.None;
+        }
+        else if (_drag == DragMode.Erase)
+        {
+            CommitEraseSession();
+            _drag = DragMode.None;
+        }
+        else if (_drag == DragMode.Laser)
+        {
+            _laser.Clear();
+            _laserTimer.Stop();
+            _drag = DragMode.None;
+        }
+        // Erase session with no live _drag (palm rub, or a lift
+        // whose drain is still pending): committing is what lift
+        // does, and CommitEraseSession is idempotent — a second
+        // call while the drain is pending only re-marks it
+        // pending, and a drained session finalises at once.
+        // This also covers a palm-erase snapshot that used to
+        // survive a reset and re-join on the next page/tool
+        // (TS-08 residual). Skipped when the live Erase drag
+        // above already committed it.
+        if (_eraseSnapshot != null && !eraseWasLive)
+            CommitEraseSession();
     }
 
     private void LogInput(string what, bool force = false)

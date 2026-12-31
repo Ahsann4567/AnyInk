@@ -1505,6 +1505,10 @@ public partial class MainWindow
         ClearRenderCache();
         _displayedDoc = null;
         _displayedPageId = null;
+        // TS-03: commit a live stroke before the close swaps
+        // the page away, instead of letting SetPage below
+        // silently discard it (no undo, no autosave copy).
+        Canvas?.FinishLiveDragForSwitch();
         Canvas.SetPage(null, new Size(0, 0), Array.Empty<Models.Stroke>());
         RefreshRecentGrid();
         StartScreen.Visibility = Visibility.Visible;

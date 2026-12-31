@@ -1143,6 +1143,12 @@ public partial class ScreenAnnotateWindow : Window
         }
     }
 
+    /// <summary>TS-12: end/commit any active stroke/erase
+    /// before the overlay hides (minimise/exit), so no stroke
+    /// resumes stale on re-show. Safe when idle (EndInput is
+    /// a no-op then, apart from a repaint).</summary>
+    public void FinishActiveInput() => EndInput();
+
     private void EndInput()
     {
         Ink.Cursor = Cursors.Arrow;
@@ -1294,7 +1300,17 @@ public partial class ScreenAnnotateWindow : Window
         _inkPalmSuppressed = false;
         _inkTwoFingerInert = false;
         _inkPalmSuppressedSinceUtc = DateTime.MinValue;
-        if (_touchDrawing) EndInput();
+        // TS-12: tool switch / deactivation must end the MOUSE
+        // stroke/erase too, not only the touch one — otherwise a
+        // pen stroke started before the switch keeps inking (and
+        // an erase keeps erasing) under the new tool, and the
+        // laser trail keeps growing. EndInput commits the stroke
+        // / erase exactly as lift would; the trail itself is
+        // cleared so it does not linger under the new tool.
+        if (_touchDrawing || _drawing || _erasing || _laserActive)
+            EndInput();
+        Ink.LaserTrail.Clear();
+        _laserTimer.Stop();
         _touchDrawing = false;
         _touchDrawingId = null;
         _touchResumeGap = false;

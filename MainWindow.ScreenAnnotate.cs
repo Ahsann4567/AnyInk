@@ -350,6 +350,9 @@ public partial class MainWindow
     {
         if (!_screenAnnotateMode || _overlay == null || _bubble == null) return;
         ReleaseOverlayGestureHold();
+        // TS-12: end/commit any active stroke/erase before the
+        // overlay hides, so it cannot resume stale on re-show.
+        _overlay.FinishActiveInput();
         _overlay.Hide(); // ink preserved inside the overlay window
         _bubble.Show();
         // Give focus back to the app the teacher was using, best effort.
@@ -362,6 +365,9 @@ public partial class MainWindow
         if (!_screenAnnotateMode) return;
         _screenAnnotateMode = false;
         ReleaseOverlayGestureHold();
+        // TS-12: end/commit any active stroke/erase before the
+        // overlay hides, so it cannot resume stale on re-show.
+        _overlay?.FinishActiveInput();
         _overlay?.Hide();
         _bubble?.Hide();
         // Return exactly where the teacher was: the window was only

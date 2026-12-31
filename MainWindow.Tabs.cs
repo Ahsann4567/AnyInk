@@ -124,6 +124,15 @@ public partial class MainWindow
             RefreshTabBar(revealOpen: true);
             return;
         }
+        // TS-02/TS-03: commit the live stroke to the outgoing
+        // document BEFORE SaveCurrentSync/CaptureActiveTab swap
+        // _strokes — otherwise the lift stamps it into the new
+        // tab's list, at old-page coordinates.
+        Canvas?.FinishLiveDragForSwitch();
+        // TS-06: clear the selection synchronously, mirroring
+        // GoToPage — Copy/Delete in the gap before SetPage runs
+        // must not act on the outgoing tab's strokes.
+        Canvas?.ClearSelection();
         SaveCurrentSync(); // outgoing ink is safe before the switch
         CaptureActiveTab();
         _activeTab = tab;

@@ -773,6 +773,12 @@ public partial class MainWindow : Window
         page = Math.Clamp(page, 0, LivePageCount - 1);
         if (page == _page && ReferenceEquals(_displayedDoc, _doc) &&
             _displayedPageId == CurrentEntry?.Id) return;
+        // TS-02/TS-03: finish-or-discard the live stroke BEFORE
+        // _page changes, so it commits to the outgoing page (its
+        // StrokeCompleted stamps the still-current _page) instead
+        // of landing on the new page on lift — or vanishing in
+        // SetPage if the swap lands first.
+        Canvas?.FinishLiveDragForSwitch();
         int fromPage = _page;
         _slideChangeStartTicks =
             System.Diagnostics.Stopwatch.GetTimestamp();
@@ -2473,6 +2479,12 @@ public partial class MainWindow : Window
 
     private void Undo_Click(object sender, RoutedEventArgs e)
     {
+        // TS-09: defer while a live stroke is in flight.
+        // Finishing it here would push its undo entry on top
+        // and the Pop below would immediately undo the stroke
+        // the teacher is still drawing; and NavigateToUndoPage
+        // can GoToPage and discard it (TS-03). Lift, then Ctrl+Z.
+        if (Canvas?.IsInkActive == true) return;
         FlushDeferredUndoCommits();
         if (_undo.Count == 0) return;
         var entry = _undo.Pop();
@@ -2544,6 +2556,9 @@ public partial class MainWindow : Window
 
     private void Redo_Click(object sender, RoutedEventArgs e)
     {
+        // TS-09: same defer as Undo_Click — a redo that swaps
+        // strokes/pages under a live stroke corrupts its commit.
+        if (Canvas?.IsInkActive == true) return;
         FlushDeferredUndoCommits();
         if (_redo.Count == 0) return;
         var entry = _redo.Pop();
@@ -2875,6 +2890,15 @@ public partial class MainWindow : Window
                 else if (Canvas?.DismissOverlays() == true)
                 {
                     SyncGeometryButtons();
+                }
+                else if (Canvas?.RubberDraftActive == true)
+                {
+                    // TS-18: Esc cancels an open polygon /
+                    // rubber-band draft (nothing committed,
+                    // preview cleared). The draft lives in
+                    // _liveStroke with _drag None, so lift never
+                    // commits it and Esc is its only way out.
+                    Canvas.CancelPolygonDraft();
                 }
                 else if (RadialCanvas?.Visibility == Visibility.Visible ||
                     PenPop?.Visibility == Visibility.Visible ||

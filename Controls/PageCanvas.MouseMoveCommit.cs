@@ -155,6 +155,17 @@ public sealed partial class PageCanvas
                     ShapeDragTo(pos, PressureOf(e));
                 return;
             case DragMode.Draw:
+                // TS-04: hover must never extend a live stroke.
+                // After a deactivation (or any lost lift) the
+                // drag can outlive the button: only feed points
+                // while the button — or a real pen tip — is
+                // actually down. Genuine stylus strokes are
+                // unaffected: in-contact promoted moves carry
+                // LeftButton pressed, and the direct stylus path
+                // (OnStylusMove → MoveTouchInk) never comes here.
+                if (e.LeftButton != MouseButtonState.Pressed
+                    && !_realPenDown)
+                    return;
                 // Single-owner feed: promoted mouse duplicates of a
                 // stylus/touch/raw-fed stroke drop out here, before
                 // pressure/time (silence takeover inside).
