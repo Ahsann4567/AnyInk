@@ -6960,7 +6960,13 @@ Check(new InkSettings { ThumbEraserEnabled = true,
     // CPU-only re-baseline: GPU/panel/RAM DO select quality now.
     long GiB2=HardwareProfile.GiB, MiB2=1024L*1024;
     var board=HardwareProfile.For(2,64*GiB2,16,false,128*MiB2,3840L*2160,3);
-    var pc=HardwareProfile.For(2,64*GiB2,16,false,6*GiB2,1920L*1080,1);
+    // NOTE: For() positional args are (tier, ramBytes, cores,
+    // isX86, gpuMemoryBytes, displayPixels, dpiScale) — the
+    // "6GB PC" is weak by RAM (6 GiB), not by GPU memory,
+    // which IsWeakHardware never considers. The previous
+    // version passed 64 GiB RAM + 6 GiB GPU memory and
+    // wrongly expected "weak" for a 64 GiB Tier-2 PC.
+    var pc=HardwareProfile.For(2,6*GiB2,16,false,0,1920L*1080,1);
     var tiny=HardwareProfile.For(0,4*GiB2,2,true,0,3840L*2160,3);
     Check(board.InkSupersampleFactorCap==3.0
           && pc.InkSupersampleFactorCap==1.0
@@ -6973,7 +6979,7 @@ Check(new InkSettings { ThumbEraserEnabled = true,
           && board.Describe().Contains("-> strong")
           && pc.Describe().Contains("-> weak")
           && tiny.Describe().Contains("-> weak"),
-        "cpu-only: 128MiB 4K board strong, 6GB GPU PC and tiny PC weak");
+        "cpu-only: 128MiB 4K board strong, 6GB RAM PC and tiny PC weak");
     // Two-finger combine guard.
     Check(AdaptiveBoardPolicy.IsStrokeJump(200,0,0.67)
           && !AdaptiveBoardPolicy.IsStrokeJump(10,0,0.67),
@@ -8692,11 +8698,22 @@ Check(ResourceModule.ThemeDictionaryUri
 
 // ----- D3D ink surface policy + geometry -----
 {
-    Check(D3DInkLogic.Decide(false, 0, false, false).Mode
+    // NOTE: this replaced the trial3 expectation "fixed path
+    // every PC, no option no tier". D3D is now opt-in (default
+    // Off) and Tier 1+ only — Decide(false, 0, ...) and
+    // Decide(true, 0, ...) must fall back to WPF, and only an
+    // enabled Tier-2 PC gets D3D. See Models/D3DInkLogic.cs.
+    Check(D3DInkLogic.Decide(true, 2, false, false).Mode
               == D3DInkLogic.InkSurfaceMode.D3D
-          && D3DInkLogic.Decide(true, 2, false, false).Mode
-              == D3DInkLogic.InkSurfaceMode.D3D,
-        "trial3 d3d: fixed path every PC, no option no tier");
+          && D3DInkLogic.Decide(false, 0, false, false).Mode
+              == D3DInkLogic.InkSurfaceMode.Wpf
+          && D3DInkLogic.Decide(true, 0, false, false).Mode
+              == D3DInkLogic.InkSurfaceMode.Wpf
+          && D3DInkLogic.Decide(false, 2, false, false).Reason
+              == D3DInkLogic.FallbackReason.DisabledInSettings
+          && D3DInkLogic.Decide(true, 0, false, false).Reason
+              == D3DInkLogic.FallbackReason.SoftwareRenderTier,
+        "cpu-only d3d: opt-in, Tier 1+ only — disabled/Tier 0 fall back to WPF");
     Check(D3DInkLogic.Decide(true, 2, true, false).Reason
               == D3DInkLogic.FallbackReason.DeviceFailed
           && D3DInkLogic.Decide(true, 2, false, true).Reason
