@@ -383,6 +383,41 @@
         <Setter Property="FontSize" Value="12.5"/>
     </Style>
 
+    <!-- Plain-text top-left button: just the text, flat — no
+         border/box, no background colour. Hover/pressed feedback
+         is opacity only, like IconOnlyButton. -->
+    <Style x:Key="TopBarTextButton" TargetType="Button">
+        <Setter Property="Background" Value="Transparent"/>
+        <Setter Property="BorderThickness" Value="0"/>
+        <Setter Property="Foreground" Value="{DynamicResource TextBrush}"/>
+        <Setter Property="FontSize" Value="12.5"/>
+        <Setter Property="FontWeight" Value="SemiBold"/>
+        <Setter Property="Cursor" Value="Hand"/>
+        <Setter Property="FocusVisualStyle" Value="{StaticResource AppFocusVisual}"/>
+        <Setter Property="FontFamily" Value="{StaticResource AppFontFamily}"/>
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="Button">
+                    <Border Background="Transparent">
+                        <ContentPresenter x:Name="Cp" Margin="{TemplateBinding Padding}"
+                                          HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                    </Border>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsMouseOver" Value="True">
+                            <Setter TargetName="Cp" Property="Opacity" Value="0.75"/>
+                        </Trigger>
+                        <Trigger Property="IsPressed" Value="True">
+                            <Setter TargetName="Cp" Property="Opacity" Value="0.55"/>
+                        </Trigger>
+                        <Trigger Property="IsEnabled" Value="False">
+                            <Setter Property="Opacity" Value="0.35"/>
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
     <!-- Corner File menu (professional clean top bar).
          Touch-friendly: 44px items, shortcuts at the right.
          About is always the word "About", never an icon. -->
@@ -594,6 +629,10 @@
     <Geometry x:Key="IconTrash">M4,7 L20,7 M9,7 L9,4 L15,4 L15,7 M6,7 L7,20 a1.5,1.5 0 0 0 1.5,1.4 L15.5,21.4 A1.5,1.5 0 0 0 17,20 L18,7 M10,11 L10,17 M14,11 L14,17</Geometry>
     <Geometry x:Key="IconScreen">M3,4.5 L21,4.5 a1,1 0 0 1 1,1 L22,15.5 a1,1 0 0 1 -1,1 L3,16.5 a1,1 0 0 1 -1,-1 L2,5.5 a1,1 0 0 1 1,-1 Z M5.5,7.5 L18.5,7.5 L18.5,13.5 L5.5,13.5 Z M12,16.5 L12,20 M8,21 L16,21</Geometry>
     <Geometry x:Key="IconFit">M4,9 L4,4 L9,4 M15,4 L20,4 L20,9 M20,15 L20,20 L15,20 M9,20 L4,20 L4,15 M8,12 L16,12 M8,12 L10.5,9.5 M8,12 L10.5,14.5 M16,12 L13.5,9.5 M16,12 L13.5,14.5</Geometry>
+    <!-- Fit Width: page outline, arrows pulling out left/right only. -->
+    <Geometry x:Key="IconFitWidth">M7,4 L17,4 L17,20 L7,20 Z M2,12 L6,12 M2,12 L4.5,9.5 M2,12 L4.5,14.5 M22,12 L18,12 M22,12 L19.5,9.5 M22,12 L19.5,14.5</Geometry>
+    <!-- Fit Page: expand corners around a small page. -->
+    <Geometry x:Key="IconFitPage">M3,8 L3,3 L8,3 M16,3 L21,3 L21,8 M21,16 L21,21 L16,21 M8,21 L3,21 L3,16 M8,9 L16,9 L16,15 L8,15 Z</Geometry>
     <Geometry x:Key="IconCompass">M12,2 L12,5 M12,5 a2.2,2.2 0 1 0 0.01,0 M10.8,6.8 L5.5,20 M13.2,6.8 L17,17.5 L19.5,20.5 L16.8,15 M4,21.5 a9.5,4.5 0 0 0 16,0</Geometry>
     <Geometry x:Key="IconDivider">M12,2.5 L12,6 M9,6 L15,6 M10,6 L4.5,21.5 M14,6 L19.5,21.5 M4.5,21.5 L4.5,18.5 M19.5,21.5 L19.5,18.5 M7.5,13.5 L16.5,13.5</Geometry>
     <Geometry x:Key="IconSetSquare45">M3.5,20.5 L20.5,20.5 L3.5,3.5 Z M8,16 L14,16 L8,10 Z M3.5,16.5 L5.5,16.5 M3.5,12.5 L5.5,12.5</Geometry>

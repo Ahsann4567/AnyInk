@@ -443,46 +443,66 @@ public partial class MainWindow
         {
             var captured = tab;
             bool active = ReferenceEquals(tab, _activeTab);
-            var title = new Button
+            // ONE button per tab: the page name, with a small ×
+            // close button INSIDE it on the right. Clicking the
+            // name area activates the tab; clicking the × closes
+            // it (the × marks the click Handled so it does not
+            // also activate). Previously this was two separate
+            // side-by-side buttons (name button + × button).
+            var tabButton = new Button
             {
                 Style = (Style)Application.Current.Resources["LabelButton"],
-                Content = TabLogic.TitleFor(tab.Doc.DisplayName,
-                                            tab.IsProject),
                 ToolTip = tab.IsProject
                     ? tab.ProjectPath + "\nAnyInk project — annotations stay editable"
                     : tab.Doc.SourcePath,
-                Margin = new Thickness(0, 0, 2, 0),
-                Padding = new Thickness(12, 6, 8, 6),
+                Margin = new Thickness(0, 0, 8, 0),
+                Padding = new Thickness(10, 4, 6, 4),
+                MinHeight = 32,
                 FontSize = 12.5,
             };
             if (active)
             {
-                title.Background = (System.Windows.Media.Brush)
+                tabButton.Background = (System.Windows.Media.Brush)
                     Application.Current.Resources["ActivePillBrush"];
-                title.Foreground = (System.Windows.Media.Brush)
+                tabButton.Foreground = (System.Windows.Media.Brush)
                     Application.Current.Resources["AccentBrush"];
-                title.BorderBrush = (System.Windows.Media.Brush)
+                tabButton.BorderBrush = (System.Windows.Media.Brush)
                     Application.Current.Resources["AccentBrush"];
             }
-            title.Click += async (_, _) => await ActivateTabAsync(captured);
+            var titleText = new TextBlock
+            {
+                Text = TabLogic.TitleFor(tab.Doc.DisplayName,
+                                         tab.IsProject),
+                VerticalAlignment = VerticalAlignment.Center,
+            };
             var close = new Button
             {
-                Style = (Style)Application.Current.Resources["LabelButton"],
+                Style = (Style)Application.Current.Resources["IconOnlyButton"],
+                Width = 22,
+                Height = 22,
                 Content = "✕",
-                FontSize = 11,
-                Padding = new Thickness(6, 6, 8, 6),
-                Margin = new Thickness(0, 0, 8, 0),
+                FontSize = 10,
+                Margin = new Thickness(6, 0, 0, 0),
+                VerticalAlignment = VerticalAlignment.Center,
                 ToolTip = "Close tab (annotations autosaved)",
             };
-            close.Click += async (_, _) => await CloseTabAsync(captured);
-            var panel = new StackPanel
+            close.Click += async (s, e) =>
+            {
+                // Stop the click bubbling up to the tab button:
+                // closing must not also activate this tab.
+                e.Handled = true;
+                await CloseTabAsync(captured);
+            };
+            var content = new StackPanel
             {
                 Orientation = Orientation.Horizontal,
                 VerticalAlignment = VerticalAlignment.Center,
             };
-            panel.Children.Add(title);
-            panel.Children.Add(close);
-            panel.PreviewMouseDown += async (_, e) =>
+            content.Children.Add(titleText);
+            content.Children.Add(close);
+            tabButton.Content = content;
+            tabButton.Click += async (_, _) => await ActivateTabAsync(captured);
+            tabButton.PreviewMouseDown += async (_, e) =>
             {
                 if (e.ChangedButton == MouseButton.Middle)
                 {
@@ -490,7 +510,7 @@ public partial class MainWindow
                     await CloseTabAsync(captured);
                 }
             };
-            TabStrip.Children.Add(panel);
+            TabStrip.Children.Add(tabButton);
         }
         if (revealOpen) RevealTabPlus();
     }

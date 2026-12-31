@@ -298,7 +298,9 @@ public partial class MainWindow : Window
     // Trial15: removed from docks (colour/thickness/Fit/Zoom and
     // grouped Highlighter/Geometry/Text buttons); fields stay null,
     // all uses are null-guarded.
-    private Button? HighlighterBtn, GeometryBtn, TextBtn, ToolbarFitBtn, ZoomInBtn, ZoomOutBtn;
+    // ZoomIn/ZoomOut are XAML-named again (top-bar + / −), so they
+    // are generated fields, not manual ones.
+    private Button? HighlighterBtn, GeometryBtn, TextBtn, ToolbarFitBtn;
     private StackPanel? ColorPanel, ThicknessPanel;
     private TextBlock? ZoomLabel;
     // Trial21: colour wheel panel restored in PenPop, so
@@ -354,7 +356,6 @@ public partial class MainWindow : Window
         ProtractorBtn ??= FindName("ProtractorBtn") as Button;
         FitWidthBtn ??= FindName("FitWidthBtn") as Button;
         FitPageBtn ??= FindName("FitPageBtn") as Button;
-        FreeZoomBtn ??= FindName("FreeZoomBtn") as Button;
         ToolbarFitBtn ??= FindName("ToolbarFitBtn") as Button;
         PrevTabBtn ??= FindName("PrevTabBtn") as Button;
         NextTabBtn ??= FindName("NextTabBtn") as Button;
@@ -444,7 +445,6 @@ public partial class MainWindow : Window
         ToolbarPill ??= FindName("ToolbarPill") as Border;
         ClockText ??= FindName("ClockText") as OutlinedText;
         ClockBtn ??= FindName("ClockBtn") as Button;
-        ClockBtnText ??= FindName("ClockBtnText") as TextBlock;
         TopBarContent ??= FindName("TopBarContent") as Grid;
         ToolbarContent ??= FindName("ToolbarContent") as StackPanel;
         ToolbarGlass ??= FindName("ToolbarGlass") as Border;
@@ -1772,13 +1772,6 @@ public partial class MainWindow : Window
     private void FitWidth_Click(object sender, RoutedEventArgs e) => ApplyFit(ViewMode.FitWidth);
     private void FitPage_Click(object sender, RoutedEventArgs e) => ApplyFit(ViewMode.FitPage);
 
-    private void FreeZoom_Click(object sender, RoutedEventArgs e)
-    {
-        _mode = ViewMode.Free;
-        UpdateSegButtons();
-        SelectTool(ToolKind.Pointer);
-    }
-
     /// <summary>Toolbar Fit (fullscreen): cycles Fit Width / Fit Page
     /// so the teacher can refit mid-presentation without exiting.</summary>
     private void ToolbarFit_Click(object sender, RoutedEventArgs e) =>
@@ -1793,7 +1786,8 @@ public partial class MainWindow : Window
                 : "Fit: tap for Fit Width, tap again for Fit Page";
         SetSeg(FitWidthBtn, _mode == ViewMode.FitWidth);
         SetSeg(FitPageBtn, _mode == ViewMode.FitPage);
-        SetSeg(FreeZoomBtn, _mode == ViewMode.Free);
+        // No FreeZoom segment any more: zoom + / − in the top bar
+        // put the page in Free mode automatically (ViewChanged).
     }
 
     private static void SetSeg(Button? button, bool active)

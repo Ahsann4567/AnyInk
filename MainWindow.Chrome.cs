@@ -373,12 +373,17 @@ public partial class MainWindow
         if (ClockText != null)
             ClockText.Visibility = _clockEnabled
                 ? Visibility.Visible : Visibility.Collapsed;
-        if (ClockBtnText != null)
-            ClockBtnText.Text = _clockEnabled ? "Clock: On" : "Clock: Off";
         if (ClockBtn != null)
+        {
             ClockBtn.ToolTip = _clockEnabled
                 ? "Clock is ON — shows top-right, also in fullscreen. Click to turn off."
                 : "Clock is OFF — click to show the time top-right (also in fullscreen).";
+            // Icon-only clock button: on vs off is shown by colour
+            // (accent = on, muted = off), never by text.
+            ClockBtn.Foreground = _clockEnabled
+                ? (System.Windows.Media.Brush)Application.Current.Resources["AccentBrush"]
+                : (System.Windows.Media.Brush)Application.Current.Resources["MutedBrush"];
+        }
     }
 
     private string _lastClockText = "";
