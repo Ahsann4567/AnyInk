@@ -1,0 +1,103 @@
+<!doctype html><html lang="bn"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>AnyInk Dashboard</title>
+<style>
+body{font-family:system-ui,sans-serif;margin:0;background:#0f172a;color:#e2e8f0}main{max-width:1100px;margin:auto;padding:20px}
+.card{background:#1e293b;border-radius:14px;padding:16px;margin:14px 0}input,select,button,textarea{padding:9px;border-radius:8px;border:1px solid #475569;background:#0f172a;color:#fff;margin:4px}
+button{background:#2563eb;cursor:pointer;border:0}button.ghost{background:#334155}canvas{background:#fff;border-radius:10px;width:100%;height:360px}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:10px}.num{font-size:28px;font-weight:700}
+table{width:100%;border-collapse:collapse}td,th{border-bottom:1px solid #334155;padding:7px;text-align:left;font-size:14px}
+small{color:#94a3b8}.easy{color:#4ade80}.medium{color:#facc15}.hard{color:#f87171}
+</style></head><body><main>
+<h1>AnyInk Dashboard</h1>
+<p><small>Blank, manually maintained. Native AnyInk (Windows/WPF) cannot run inside a browser, so draw/erase tests run as Canvas simulation of AnyInk-style work on this device. Same device + same cases = comparable numbers. Anyone can add cases and run tests; data stays in this browser (export/import JSON to share).</small></p>
+
+<div class="card"><h2>Version / Run</h2>
+<label>Version <input id="version" value="1.0.16" size="10"></label>
+<label>Note <input id="note" placeholder="what changed" size="28"></label>
+<button onclick="runAll()">▶ Run all tests</button>
+<button class="ghost" onclick="runLevel('easy')">Easy</button><button class="ghost" onclick="runLevel('medium')">Medium</button><button class="ghost" onclick="runLevel('hard')">Hard</button>
+<button class="ghost" onclick="exportJSON()">Export history</button>
+<label class="ghost" style="padding:9px;border-radius:8px">Import <input type="file" accept=".json" onchange="importJSON(event)" style="width:130px"></label>
+</div>
+
+<div class="card"><h2>Summary (5 numbers)</h2><div class="grid" id="summary">
+<div>Total time<div class="num" id="sTotal">–</div><small>ms</small></div>
+<div>Avg / case<div class="num" id="sAvg">–</div><small>ms</small></div>
+<div>p95 frame<div class="num" id="sP95">–</div><small>ms</small></div>
+<div>Throughput<div class="num" id="sOps">–</div><small>ops/sec</small></div>
+<div>Score<div class="num" id="sScore">–</div><small>100 = baseline-ish, higher better</small></div>
+</div><p id="delta"></p></div>
+
+<div class="card"><canvas id="cv" width="1600" height="720"></canvas><p id="status">Ready. No test cases yet — add your own below, or load starter cases.</p>
+<button class="ghost" onclick="loadStarters()">Load starter cases (easy/medium/hard)</button></div>
+
+<div class="card"><h2>Add test case (manual)</h2>
+<input id="cName" placeholder="Name e.g. Pen 500 strokes">
+<select id="cLevel"><option>easy</option><option>medium</option><option>hard</option></select>
+<select id="cType"><option value="pen">Pen draw</option><option value="highlighter">Highlighter</option><option value="eraser">Palm eraser</option><option value="shape">Shapes+fill</option><option value="stamp">Stamp/texture</option><option value="redraw">Full redraw</option></select>
+<label>Strokes <input id="cStrokes" type="number" value="100" min="1" style="width:80px"></label>
+<label>Points/stroke <input id="cPoints" type="number" value="60" min="2" style="width:80px"></label>
+<label>Width <input id="cWidth" type="number" value="4" min="1" style="width:60px"></label>
+<button onclick="addCase()">Add case</button>
+<table><thead><tr><th>Name</th><th>Level</th><th>Type</th><th>Strokes×Points</th><th>Width</th><th>Last ms</th><th></th></tr></thead><tbody id="cases"></tbody></table></div>
+
+<div class="card"><h2>History (version-wise)</h2>
+<table><thead><tr><th>Date</th><th>Version</th><th>Note</th><th>Cases</th><th>Total ms</th><th>Avg</th><th>p95</th><th>Ops/s</th><th>Score</th><th>vs previous</th><th></th></tr></thead><tbody id="history"></tbody></table>
+<button class="ghost" onclick="if(confirm('Clear history?')){localStorage.removeItem('anyink_hist');render()}">Clear history</button></div>
+</main>
+<script>
+const $=id=>document.getElementById(id), cv=$('cv'), ctx=cv.getContext('2d');
+let cases=JSON.parse(localStorage.getItem('anyink_cases')||'[]');
+let hist=JSON.parse(localStorage.getItem('anyink_hist')||'[]');
+const save=()=>{localStorage.setItem('anyink_cases',JSON.stringify(cases));localStorage.setItem('anyink_hist',JSON.stringify(hist))};
+function loadStarters(){cases.push(
+{name:'Pen light',level:'easy',type:'pen',strokes:50,points:40,width:3},
+{name:'Highlighter',level:'easy',type:'highlighter',strokes:30,points:60,width:24},
+{name:'Pen medium',level:'medium',type:'pen',strokes:300,points:80,width:4},
+{name:'Palm eraser',level:'medium',type:'eraser',strokes:120,points:60,width:60},
+{name:'Shapes+fill',level:'medium',type:'shape',strokes:150,points:8,width:3},
+{name:'Pen heavy 4K',level:'hard',type:'pen',strokes:1500,points:120,width:5},
+{name:'Stamp/texture heavy',level:'hard',type:'stamp',strokes:800,points:40,width:10},
+{name:'Full redraw heavy',level:'hard',type:'redraw',strokes:1000,points:80,width:4});save();render()}
+function addCase(){const n=$('cName').value.trim();if(!n)return alert('Name দাও');
+cases.push({name:n,level:$('cLevel').value,type:$('cType').value,strokes:+$('cStrokes').value,points:+$('cPoints').value,width:+$('cWidth').value});save();render()}
+function rnd(s){return()=>{s=(s*1103515245+12345)%2147483648;return s/2147483648}}
+async function runCase(c){
+ const r=rnd(42), frames=[]; ctx.clearRect(0,0,cv.width,cv.height); ctx.fillStyle='#fff';ctx.fillRect(0,0,cv.width,cv.height);
+ const t0=performance.now(); let ops=0;
+ for(let i=0;i<c.strokes;i++){
+   const f0=performance.now(); let x=r()*cv.width,y=r()*cv.height;
+   ctx.beginPath();ctx.moveTo(x,y);
+   ctx.strokeStyle=c.type==='eraser'?'#fff':`hsl(${r()*360} 80% 45%)`;
+   ctx.globalAlpha=c.type==='highlighter'?0.35:1; ctx.lineWidth=c.width;ctx.lineCap='round';ctx.lineJoin='round';
+   for(let p=0;p<c.points;p++){x+=(r()-.5)*60;y+=(r()-.5)*40;ctx.lineTo(x,y);ops++}
+   if(c.type==='shape'){ctx.closePath();ctx.globalAlpha=.5;ctx.fillStyle=ctx.strokeStyle;ctx.fill()}
+   if(c.type==='stamp'){for(let p=0;p<c.points;p+=4){ctx.beginPath();ctx.arc(r()*cv.width,r()*cv.height,c.width,0,7);ctx.fillStyle='#f59e0b';ctx.fill();ops++}}
+   ctx.stroke();ctx.globalAlpha=1;
+   if(i%20===19){frames.push(performance.now()-f0);await new Promise(requestAnimationFrame)}
+ }
+ if(c.type==='redraw'){const img=ctx.getImageData(0,0,cv.width,cv.height);for(let k=0;k<5;k++){ctx.putImageData(img,0,0);ops+=cv.width}}
+ const ms=performance.now()-t0; c.last=Math.round(ms*10)/10;
+ return {ms,ops,frames}}
+async function runList(list,label){
+ if(!list.length)return alert('কোনো case নেই — আগে case add করো');
+ $('status').textContent='Running '+label+'…'; let total=0,ops=0,frames=[];
+ for(const c of list){$('status').textContent='Running: '+c.name;const r=await runCase(c);total+=r.ms;ops+=r.ops;frames.push(...r.frames);render()}
+ frames.sort((a,b)=>a-b); const p95=frames.length?frames[Math.floor(frames.length*.95)]:0;
+ const avg=total/list.length, opss=ops/(total/1000), score=Math.round(10000/Math.max(avg,1)*10)/10;
+ $('sTotal').textContent=Math.round(total);$('sAvg').textContent=avg.toFixed(1);$('sP95').textContent=p95.toFixed(1);
+ $('sOps').textContent=Math.round(opss).toLocaleString();$('sScore').textContent=score;
+ const prev=hist[hist.length-1];
+ const delta=prev?Math.round((prev.total-total)/prev.total*1000)/10:null;
+ $('delta').textContent=prev?`Previous v${prev.version}: ${Math.round(prev.total)} ms → now ${Math.round(total)} ms (${delta>=0?'+':''}${delta}% ${delta>=0?'improvement':'slower'})`:'First run — no previous version to compare.';
+ hist.push({date:new Date().toISOString(),version:$('version').value,note:$('note').value,cases:list.length,total,avg,p95,ops:opss,score,delta});
+ save();render();$('status').textContent='Done: '+label+' — '+Math.round(total)+' ms'}
+const runAll=()=>runList(cases,'all cases');
+const runLevel=l=>runList(cases.filter(c=>c.level===l),l);
+function render(){
+ $('cases').innerHTML=cases.map((c,i)=>`<tr><td>${c.name}</td><td class="${c.level}">${c.level}</td><td>${c.type}</td><td>${c.strokes}×${c.points}</td><td>${c.width}</td><td>${c.last??'–'}</td><td><button class="ghost" onclick="runList([cases[${i}]],'${c.name.replace(/'/g,'')}')">Run</button> <button class="ghost" onclick="cases.splice(${i},1);save();render()">✕</button></td></tr>`).join('')||'<tr><td colspan="7">Blank — no cases yet.</td></tr>';
+ $('history').innerHTML=[...hist].reverse().map((h,i)=>`<tr><td>${h.date.slice(0,16).replace('T',' ')}</td><td>${h.version}</td><td>${h.note||''}</td><td>${h.cases}</td><td>${Math.round(h.total)}</td><td>${h.avg.toFixed(1)}</td><td>${h.p95.toFixed(1)}</td><td>${Math.round(h.ops).toLocaleString()}</td><td>${h.score}</td><td>${h.delta==null?'–':(h.delta>=0?'+':'')+h.delta+'%'}</td><td><button class="ghost" onclick="hist.splice(hist.length-1-${i},1);save();render()">✕</button></td></tr>`).join('')||'<tr><td colspan="11">No history yet.</td></tr>'}
+function exportJSON(){const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([JSON.stringify({cases,hist},null,2)],{type:'application/json'}));a.download='anyink-dashboard-history.json';a.click()}
+function importJSON(e){e.target.files[0].text().then(t=>{const d=JSON.parse(t);cases=d.cases||cases;hist=d.hist||hist;save();render()})}
+render();
+</script></body></html>
