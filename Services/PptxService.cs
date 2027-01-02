@@ -1147,16 +1147,6 @@ public static class PptxService
         return map;
     }
 
-    private static string? RelatedPart(
-        Dictionary<string, ZipArchiveEntry> parts, string ownerPart,
-        string typeSuffix)
-    {
-        foreach (var (_, (part, type)) in RelationshipsTyped(parts, ownerPart))
-            if (type.EndsWith(typeSuffix, StringComparison.OrdinalIgnoreCase))
-                return part;
-        return null;
-    }
-
     // ── Embedded fonts ───────────────────────────────────────────────
     // Decks may embed their fonts (ppt/fonts/*.fntdata). When present
     // and readable they win over substitution, so the deck looks as
@@ -1869,6 +1859,7 @@ public static class PptxService
             var dest = crop is { } c
                 ? PptxLogic.CroppedImageDest(rect, c.L, c.T, c.R, c.B)
                 : rect;
+            if (IsOversizedImage(bytes)) return false;
             bytes = PrepareImage(bytes, dest.Width) ?? bytes;
             bool Draw(byte[] data)
             {
@@ -1903,6 +1894,22 @@ public static class PptxService
                 try { return Draw(png); }
                 catch { return false; }
             }
+        }
+
+        /// <summary>A few-KB file can declare a huge pixel size and
+        /// need gigabytes to decode; the zip byte caps do not
+        /// catch that.</summary>
+        private static bool IsOversizedImage(byte[] bytes)
+        {
+            const long MaxPixels = 100_000_000;
+            if (!TryImageSize(bytes, out int w, out int h))
+            {
+                using var codec = SKCodec.Create(new MemoryStream(bytes));
+                if (codec == null) return false;
+                w = codec.Info.Width;
+                h = codec.Info.Height;
+            }
+            return (long)w * h > MaxPixels;
         }
 
         /// <summary>a:srcRect crop fractions (XML units are

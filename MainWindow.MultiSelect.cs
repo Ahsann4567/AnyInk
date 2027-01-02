@@ -1225,24 +1225,6 @@ public partial class MainWindow
         UpdateSelectionBar();
     }
 
-    private void FlipLeft_Click(object sender, RoutedEventArgs e) =>
-        FlipSelection(FlipDirection.Left);
-    private void FlipRight_Click(object sender, RoutedEventArgs e) =>
-        FlipSelection(FlipDirection.Right);
-    private void FlipUp_Click(object sender, RoutedEventArgs e) =>
-        FlipSelection(FlipDirection.Up);
-    private void FlipDown_Click(object sender, RoutedEventArgs e) =>
-        FlipSelection(FlipDirection.Down);
-
-    private void FlipSelection(FlipDirection direction)
-    {
-        if (Canvas == null || !Canvas.HasSelection ||
-            CurrentEntry == null) return;
-        var copies = Canvas.CreateFlipAdjacent(direction);
-        if (copies.Count == 0) { UpdateSelectionBar(); return; }
-        AddPlacedCopies(copies, showBar: true);
-    }
-
     private void DeleteSelection_Click(object sender, RoutedEventArgs e)
     {
         if (Canvas == null || !Canvas.HasSelection) return;

@@ -800,6 +800,10 @@ public partial class MainWindow
                 Directory.CreateDirectory(dir);
                 foreach (var (name, bytes) in project.PageImages)
                 {
+                    // Project files are untrusted: page images
+                    // are always PNG, never write anything else.
+                    if (!name.EndsWith(".png", StringComparison.OrdinalIgnoreCase))
+                        continue;
                     string target = Path.Combine(
                         dir, Path.GetFileName(name));
                     string tmp = target + ".tmp";

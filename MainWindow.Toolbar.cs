@@ -2538,32 +2538,6 @@ public partial class MainWindow
             _ => "Shapes",
         };
 
-    private static void SetSubtypeBadge(Button? button, FrameworkElement glyph,
-                                        string ringHex)
-    {
-        if (button?.Content is not System.Windows.Controls.Canvas canvas)
-            return;
-        // Drop the previous badge (disc + glyph), keep the family icon.
-        for (int i = canvas.Children.Count - 1; i >= 0; i--)
-            if (canvas.Children[i] is FrameworkElement fe &&
-                fe.Name.StartsWith("SubtypeBadge", StringComparison.Ordinal))
-                canvas.Children.RemoveAt(i);
-        var disc = new Ellipse
-        {
-            Name = "SubtypeBadgeDisc",
-            Width = 16, Height = 16,
-            Fill = Brushes.White,
-            Stroke = Solid(ringHex),
-            StrokeThickness = 1.4,
-        };
-        // Canvas is 26x26 inside the 40px button; the badge may
-        // overflow the canvas corner a few px and still sit inside
-        // the button (WPF does not clip canvas children by default).
-        Place(canvas, disc, 12.5, 12.5);
-        glyph.Name = "SubtypeBadgeGlyph";
-        Place(canvas, glyph, 14.5, 14.5);
-    }
-
     /// <summary>Zoomed head crop of a tall tray visual (teacher
     /// 2026-12-24 07:07): only the head/point part fills the
     /// toolbar icon, never the whole pen squeezed in tiny. The
@@ -3496,12 +3470,6 @@ PenBtn.Content = MakeExactPickerIcon(penKey);
         DismissStickyGeometryForOtherGeometry();
         Canvas.ProtractorVisible = !Canvas.ProtractorVisible;
         SetToolButtonActive(ProtractorBtn, Canvas.ProtractorVisible);
-        ClosePopovers();
-    }
-
-    private void Laser_Click(object sender, RoutedEventArgs e)
-    {
-        SelectTool(ToolKind.Laser);
         ClosePopovers();
     }
 
