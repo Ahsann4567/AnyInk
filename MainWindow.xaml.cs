@@ -1502,7 +1502,6 @@ public partial class MainWindow : Window
     }
 
     private void AddPage_Click(object sender, RoutedEventArgs e) => AddPageAfterCurrent();
-    private void DeletePage_Click(object sender, RoutedEventArgs e) => DeletePageAt(_page);
 
     // Thumbnail panel header (smartboard touch): Add after the selected
     // slide; Delete removes the selected slide. Selection follows the
@@ -1772,11 +1771,6 @@ public partial class MainWindow : Window
         SelectTool(ToolKind.Pointer);
     }
 
-    /// <summary>Toolbar Fit (fullscreen): cycles Fit Width / Fit Page
-    /// so the teacher can refit mid-presentation without exiting.</summary>
-    private void ToolbarFit_Click(object sender, RoutedEventArgs e) =>
-        ApplyFit(_mode == ViewMode.FitWidth ? ViewMode.FitPage : ViewMode.FitWidth);
-
     /// <summary>Middle dock zoom button (previous dock style):
     /// freehand pinch zoom, tap to lock zoom when satisfied,
     /// tap again to unlock. Only zoom locks — pan (two-finger
@@ -1871,18 +1865,6 @@ public partial class MainWindow : Window
         // percent = ViewScale * 75 (matches Canvas.ZoomPercent).
         double percent = Canvas.ViewScale * 75.0;
         Canvas.ZoomCenter(ZoomStepLogic.ClickFactor(percent, direction));
-    }
-
-    private void ZoomIn_Click(object sender, RoutedEventArgs e)
-    {
-        if (_zoomSuppress.ConsumeClick(+1)) return;
-        ZoomStepOnce(+1);
-    }
-
-    private void ZoomOut_Click(object sender, RoutedEventArgs e)
-    {
-        if (_zoomSuppress.ConsumeClick(-1)) return;
-        ZoomStepOnce(-1);
     }
 
     private void WireZoomHoldButtons()

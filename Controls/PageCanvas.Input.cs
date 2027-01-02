@@ -797,20 +797,19 @@ public sealed partial class PageCanvas
         LogInput($"twoFinger inert pointers={_inkPointers.Count}" +
                  $"[{string.Join(",", _inkPointers.Keys)}] " +
                  $"discardZigzag={discardZigzag}", force: true);
-        // Young stroke = palm landing scribble: discard, so
-        // finger1->finger2->finger3 never commits stray ink
-        // outside the erased area. Established stroke commits.
-        // Two fingers NEVER erase and never destroy writing:
-        // the stroke always commits (only a shared-id zigzag,
-        // already corrupted, is discarded).
+        // Two fingers NEVER erase and never destroy writing. A
+        // brand-new short mark is not writing yet (the fingers
+        // landed together): discard it, like a shared-id zigzag.
+        // An established stroke commits.
+        bool stray = discardZigzag || LiveStrokeIsProvisional();
         if (_touchWriting)
         {
-            if (discardZigzag) CancelTouchInk();
+            if (stray) CancelTouchInk();
             else EndTouchInk();
         }
         else if (_drag == DragMode.Draw)
         {
-            if (discardZigzag)
+            if (stray)
             { _liveStroke = null; ClearLiveInk(); }
             else FinishLiveStroke();
             _drag = DragMode.None;
@@ -831,6 +830,21 @@ public sealed partial class PageCanvas
         _touchId = null;
         _touchVelocity = new Vector(0, 0);
         _inertiaTimer.Stop();
+    }
+
+    /// <summary>Live stroke still too young and short to be
+    /// deliberate writing (see FingerStrokeGate).</summary>
+    private bool LiveStrokeIsProvisional()
+    {
+        if (_liveStroke == null || _liveStroke.Points.Count == 0)
+            return false;
+        var first = _liveStroke.Points[0];
+        var start = PageToScreen(first.X, first.Y);
+        double travel = _liveStroke.Points
+            .Max(p => (PageToScreen(p.X, p.Y) - start).Length);
+        return FingerStrokeGate.IsProvisional(true,
+            (DateTime.UtcNow - _liveStrokeStartedUtc).TotalMilliseconds,
+            travel);
     }
 
     /// <summary>Register an ink pointer move. True = handled here

@@ -1140,7 +1140,7 @@
                                  Foreground="{DynamicResource AccentBrush}"
                                  Background="{DynamicResource PanelAltBrush}"/>
                     <Button Style="{StaticResource LabelButton}" Content="Cancel"
-                            HorizontalAlignment="Right" Margin="0,16,0,0" Click="BatchOpenCancel_Click"/>
+                            HorizontalAlignment="Right" Margin="0,16,0,0" Click="BatchCancel_Click"/>
                 </StackPanel>
             </Border>
 

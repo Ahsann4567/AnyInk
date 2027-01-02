@@ -271,9 +271,15 @@ public static class BackendWorker
         _process = null;
     }
 
+    /// <summary>Never waits out a running job (up to 10 min), which
+    /// would leave a windowless process holding the single-instance
+    /// mutex. If busy, just return: the worker finishes the job and
+    /// exits when it finds the pipe closed.</summary>
     public static void Shutdown()
     {
-        lock (Gate) Teardown();
+        if (!Monitor.TryEnter(Gate, TimeSpan.FromSeconds(2))) return;
+        try { Teardown(); }
+        finally { Monitor.Exit(Gate); }
     }
 
     // ----- Worker side (same exe, no window ever shown) -----
